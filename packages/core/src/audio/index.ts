@@ -123,6 +123,15 @@ export function createChordClip(freqsHz: readonly number[], durationSec: number,
 // ECS Audio Components
 // ---------------------------------------------------------------------------
 
+export class AudioBus {
+  static readonly Master = new AudioBus("master");
+  static readonly Sfx = new AudioBus("sfx");
+  static readonly Music = new AudioBus("music");
+  static readonly Ui = new AudioBus("ui");
+
+  constructor(readonly name: string) {}
+}
+
 export type AudioPlaybackMode = "once" | "loop" | "despawn";
 
 export const AudioPlayer = Component.Struct("AudioPlayer", {
@@ -130,7 +139,7 @@ export const AudioPlayer = Component.Struct("AudioPlayer", {
   mode: managed<AudioPlaybackMode>(() => "once"),
   volume: f32(1.0),
   pitch: f32(1.0),
-  bus: managed<string>(() => "sfx"),
+  bus: managed<AudioBus>(() => AudioBus.Sfx),
   playing: bool(true),
   paused: bool(false)
 });
@@ -160,10 +169,10 @@ export interface AudioBusState {
 
 export class AudioBusesState {
   private readonly buses = new Map<string, AudioBusState>([
-    ["master", { volume: 1.0, muted: false }],
-    ["sfx", { volume: 1.0, muted: false }],
-    ["music", { volume: 0.8, muted: false }],
-    ["ui", { volume: 1.0, muted: false }]
+    [AudioBus.Master.name, { volume: 1.0, muted: false }],
+    [AudioBus.Sfx.name, { volume: 1.0, muted: false }],
+    [AudioBus.Music.name, { volume: 0.8, muted: false }],
+    [AudioBus.Ui.name, { volume: 1.0, muted: false }]
   ]);
 
   private ensure(name: string): AudioBusState {
@@ -175,27 +184,27 @@ export class AudioBusesState {
     return bus;
   }
 
-  setVolume(bus: string, volume: number): void {
-    this.ensure(bus).volume = Math.max(0, volume);
+  setVolume(bus: AudioBus, volume: number): void {
+    this.ensure(bus.name).volume = Math.max(0, volume);
   }
 
-  getVolume(bus: string): number {
-    return this.ensure(bus).volume;
+  getVolume(bus: AudioBus): number {
+    return this.ensure(bus.name).volume;
   }
 
-  setMuted(bus: string, muted: boolean): void {
-    this.ensure(bus).muted = muted;
+  setMuted(bus: AudioBus, muted: boolean): void {
+    this.ensure(bus.name).muted = muted;
   }
 
-  isMuted(bus: string): boolean {
-    return this.ensure(bus).muted;
+  isMuted(bus: AudioBus): boolean {
+    return this.ensure(bus.name).muted;
   }
 
-  effectiveVolume(bus: string): number {
-    const master = this.ensure("master");
+  effectiveVolume(bus: AudioBus): number {
+    const master = this.ensure(AudioBus.Master.name);
     if(master.muted || master.volume <= 0) return 0;
-    if(bus === "master") return master.volume;
-    const b = this.ensure(bus);
+    if(bus.name === AudioBus.Master.name) return master.volume;
+    const b = this.ensure(bus.name);
     if(b.muted || b.volume <= 0) return 0;
     return master.volume * b.volume;
   }

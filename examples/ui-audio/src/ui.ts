@@ -1,5 +1,5 @@
 import { read, system } from "sdl-ts/app";
-import { AudioBuses, AudioPlayer } from "sdl-ts/audio";
+import { AudioBus, AudioBuses, AudioPlayer } from "sdl-ts/audio";
 import { Commands, Component, managed, mut, query } from "sdl-ts/ecs";
 import { Color } from "sdl-ts/math";
 import { ChildOf } from "sdl-ts/transform";
@@ -161,16 +161,16 @@ export const handleButtonClicks = system(
       changed = true;
 
       if(kind === "chime" && state.chimeClip !== null) {
-        commands.spawn(AudioPlayer({ clip: state.chimeClip, mode: "despawn", volume: 0.9, bus: "ui" }));
+        commands.spawn(AudioPlayer({ clip: state.chimeClip, mode: "despawn", volume: 0.9, bus: AudioBus.Ui }));
       } else if(kind === "ping" && state.pingClip !== null) {
-        commands.spawn(AudioPlayer({ clip: state.pingClip, mode: "despawn", volume: 0.85, bus: "sfx" }));
+        commands.spawn(AudioPlayer({ clip: state.pingClip, mode: "despawn", volume: 0.85, bus: AudioBus.Sfx }));
       } else if(kind === "mute") {
-        buses.setMuted("master", !buses.isMuted("master"));
+        buses.setMuted(AudioBus.Master, !buses.isMuted(AudioBus.Master));
       }
     }
 
     if(changed) {
-      const muted = buses.isMuted("master");
+      const muted = buses.isMuted(AudioBus.Master);
       for(const [, { text }] of statusNodes) {
         text.text = `CLICKS: ${state.clicks}   AUDIO: ${muted ? "MUTED" : "ON"}`;
       }

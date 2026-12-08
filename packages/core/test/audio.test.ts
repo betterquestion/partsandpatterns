@@ -3,6 +3,7 @@ import { createGame } from "../src/app/index.ts";
 import { AssetPlugin, AssetServer } from "../src/assets/index.ts";
 import {
   AudioBackendResource,
+  AudioBus,
   AudioBuses,
   AudioClip,
   AudioListener,
@@ -75,7 +76,7 @@ describe("sdl-ts/audio", () => {
     // Spawn listener at origin and spatial one-shot despawn emitter to the right
     game.world.spawn(AudioListener(), Transform.fromXYZ(0, 0, 0));
     const emitter = game.world.spawn(
-      AudioPlayer({ clip, mode: "despawn", volume: 0.8, bus: "sfx" }),
+      AudioPlayer({ clip, mode: "despawn", volume: 0.8, bus: AudioBus.Sfx }),
       SpatialAudio({ minDistance: 1, maxDistance: 20, rolloff: 1 }),
       Transform.fromXYZ(4, 0, 0)
     );
@@ -90,9 +91,19 @@ describe("sdl-ts/audio", () => {
     expect(voice!.volume).toBeLessThan(0.8);
 
     // Muting sfx bus drops effective volume to 0
-    buses.setMuted("sfx", true);
+    buses.setMuted(AudioBus.Sfx, true);
     game.frame(1 / 60);
     expect(backend.voices.get(emitter)!.volume).toBe(0);
+
+    // Custom AudioBus works and raw strings are rejected at compile time
+    const VoiceBus = new AudioBus("voice");
+    buses.setVolume(VoiceBus, 0.5);
+    expect(buses.effectiveVolume(VoiceBus)).toBeCloseTo(0.5, 5);
+    function checkRawBusStringRejected(): void {
+      // @ts-expect-error raw strings are not assignable to AudioBus
+      buses.setMuted("sfx", true);
+    }
+    expect(typeof checkRawBusStringRejected).toBe("function");
 
     // Backgrounding pauses backend, resuming unpauses
     platform.application.phase = AppLifecyclePhase.Backgrounding;

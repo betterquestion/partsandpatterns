@@ -1,6 +1,6 @@
 import { system } from "sdl-ts/app";
 import { Assets } from "sdl-ts/assets";
-import { AudioClip, AudioPlayer, createToneClip, SpatialAudio } from "sdl-ts/audio";
+import { AudioBus, AudioClip, AudioPlayer, createToneClip, SpatialAudio } from "sdl-ts/audio";
 import { Commands, Component, mut, query } from "sdl-ts/ecs";
 import { Color, Quat } from "sdl-ts/math";
 import {
@@ -83,7 +83,7 @@ export const setupBeacon = system(
       MeshMaterial({ material: beaconMat }),
       CastShadows(),
       SpatialAudio({ minDistance: 1.5, maxDistance: 16, rolloff: 1.0 }),
-      AudioPlayer({ clip: beaconClip, mode: "loop", volume: 0.35, bus: "music" }),
+      AudioPlayer({ clip: beaconClip, mode: "loop", volume: 0.35, bus: AudioBus.Music }),
       Transform.fromXYZ(3.0, 0.4, 0)
     );
   }
