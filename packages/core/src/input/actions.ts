@@ -1,9 +1,9 @@
-import { Plugin, type Game } from "../app/index.ts";
+import { Feature, type Game } from "../app/index.ts";
 import { defineResource, type ExclusiveReadonly, type ResourceToken } from "../ecs/index.ts";
 import { Vec2 } from "../math/index.ts";
 import { GamepadAxis, GamepadButton, MouseButton, ScanCode, type GamepadAxisValue, type GamepadButtonValue, type MouseButtonValue, type ScanCodeValue } from "./codes.ts";
 import { Gamepads, Keyboard, Mouse, type GamepadsState, type KeyboardState, type MouseState } from "./devices.ts";
-import { InputPlugin } from "./plugin.ts";
+import { InputFeature } from "./feature.ts";
 
 export type DigitalBinding = ScanCodeValue | MouseButtonValue | GamepadButtonValue | GamepadAxisValue;
 
@@ -207,22 +207,22 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
 export type ReadonlyActionMap<S extends ActionSchema> = ExclusiveReadonly<ActionMap<S>, "rebindDigital" | "loadBindings">;
 
 export interface ActionResourceHandle<S extends ActionSchema>
-  extends Plugin, ResourceToken<ActionMap<S>, ReadonlyActionMap<S>> {
+  extends Feature, ResourceToken<ActionMap<S>, ReadonlyActionMap<S>> {
   readonly token: ResourceToken<ActionMap<S>, ReadonlyActionMap<S>>,
-  readonly plugin: Plugin
+  readonly feature: Feature
 }
 
 export function createActionResource<S extends ActionSchema>(name: string, schema: S): ActionResourceHandle<S> {
   const token = defineResource<ActionMap<S>, ReadonlyActionMap<S>>(`Actions<${name}>`);
 
-  class ActionMapPlugin extends Plugin implements ActionResourceHandle<S> {
-    static override readonly requires = [InputPlugin];
+  class ActionMapFeature extends Feature implements ActionResourceHandle<S> {
+    static override readonly requires = [InputFeature];
 
     readonly __kind = token.__kind;
     readonly id = token.id;
     readonly name = token.name;
     readonly token = token;
-    readonly plugin: Plugin = this;
+    readonly feature: Feature = this;
 
     build(game: Game): void {
       const kb = game.world.requireResource(Keyboard);
@@ -231,7 +231,7 @@ export function createActionResource<S extends ActionSchema>(name: string, schem
       game.insertResource(token, new ActionMap(schema, kb, ms, gps));
     }
   }
-  Object.defineProperty(ActionMapPlugin, "name", { value: `ActionMapPlugin:${name}` });
+  Object.defineProperty(ActionMapFeature, "name", { value: `ActionMapFeature:${name}` });
 
-  return new ActionMapPlugin();
+  return new ActionMapFeature();
 }

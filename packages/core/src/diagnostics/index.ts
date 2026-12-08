@@ -1,4 +1,4 @@
-import { Fibers, Last, Plugin, system, type Game } from "../app/index.ts";
+import { Fibers, Last, Feature, system, type Game } from "../app/index.ts";
 import { defineResource, mut } from "../ecs/index.ts";
 import { Color, Vec3, type Vec3Like } from "../math/index.ts";
 import { GizmoSourceResource, RenderStats, type GizmoVertexSource } from "../render/index.ts";
@@ -148,7 +148,7 @@ export const Diagnostics = defineResource<DiagnosticsSnapshot>("Diagnostics", ()
 }));
 export type Diagnostics = Readonly<DiagnosticsSnapshot>;
 
-export class DiagnosticsPlugin extends Plugin {
+export class DiagnosticsFeature extends Feature {
   build(game: Game): void {
     const gizmos = new GizmosDrawer();
     game.insertResource(Gizmos, gizmos);
@@ -180,7 +180,7 @@ export class DiagnosticsPlugin extends Plugin {
           diag.triangles = renderStats.triangles;
           diag.activeFibers = fibers.activeCount;
         }
-      ).named("DiagnosticsPlugin::update")
+      ).named("DiagnosticsFeature::update")
     );
   }
 }

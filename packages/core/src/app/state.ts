@@ -63,6 +63,35 @@ export function inState<T extends string>(stateDef: StateDef<T>, value: T): RunC
   };
 }
 
+export function notInState<T extends string>(stateDef: StateDef<T>, value: T): RunCondition {
+  return world => {
+    const current = world.getResource(stateDef.currentToken);
+    return current === undefined || current.current !== value;
+  };
+}
+
+export function whenNot(condition: RunCondition): RunCondition {
+  return world => !condition(world);
+}
+
+export function whenAny(...conditions: readonly RunCondition[]): RunCondition {
+  return world => {
+    for(let i = 0; i < conditions.length; i++) {
+      if(conditions[i]!(world)) return true;
+    }
+    return false;
+  };
+}
+
+export function whenAll(...conditions: readonly RunCondition[]): RunCondition {
+  return world => {
+    for(let i = 0; i < conditions.length; i++) {
+      if(!conditions[i]!(world)) return false;
+    }
+    return true;
+  };
+}
+
 export function currentState<T extends string>(stateDef: StateDef<T>): ResourceToken<State<T>, ReadonlyState<T>> {
   return stateDef.currentToken;
 }

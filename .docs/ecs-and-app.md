@@ -103,17 +103,37 @@ Per `game.frame(elapsed)`:
 6. `Render` — Extract → Prepare → Render Graph → Present
 7. `Last` — Per-frame input edge clearing, event buffer swap, diagnostics
 
-### States & Run Conditions
+### Features (`Feature`)
+Engine subsystems and game modules are packaged as abstract `Feature` classes (keeping TypeScript ECS features distinct from C native plugins):
+```ts
+export class PickupsFeature extends Feature {
+  static override readonly requires = [TransformFeature];
+
+  build(game: Game): void {
+    game.addSystem(Update, stepBobbing);
+  }
+}
+```
+- `game.use(FeatureClass)` or `game.use(new MyFeature(opts))` deduplicates by class identity and validates `static requires` at `game.start()`.
+
+### System Sets, States & Run Conditions
 ```ts
 const AppState = state<"menu" | "playing" | "paused">("AppState", "menu");
+const InputSet = defineSystemSet("Input");
+const GameplaySet = defineSystemSet("Gameplay");
+const CameraSet = defineSystemSet("Camera");
 
 game
   .use(AppState)
+  .configureSetChain(Update, InputSet, GameplaySet, CameraSet)
+  .configureSet(Update, GameplaySet, { runIf: inState(AppState, "playing") })
   .addSystem(OnEnter(AppState, "playing"), spawnLevel)
   .addSystem(OnExit(AppState, "playing"), cleanupLevel)
-  .addSystem(Update, movePlayer.runIf(inState(AppState, "playing")));
+  .addSystem(Update, movePlayer.inSet(GameplaySet));
 ```
-State transitions requested via `NextState` apply deterministically between `PreUpdate` and `Update`.
+- `configureSet(schedule, set, { before?, after?, runIf? })` and `configureSetChain(schedule, ...sets)` order whole phases of work (preserving transitivity even across empty sets) and attach set-level run conditions.
+- Run condition helpers include `inState`, `notInState`, `whenNot`, `whenAny`, and `whenAll`.
+- State transitions requested via `NextState` apply deterministically between `PreUpdate` and `Update`.
 
 ### Double-Buffered Events
 - `Events<T>` maintains **two frame buffers** (`current` and `previous`) swapped in `Last`.

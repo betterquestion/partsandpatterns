@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createGame } from "../src/app/index.ts";
-import { AssetPlugin, Assets, AssetServer } from "../src/assets/index.ts";
+import { AssetFeature, Assets, AssetServer } from "../src/assets/index.ts";
 import { Color } from "../src/math/index.ts";
 import {
   camera3D,
@@ -19,14 +19,14 @@ import {
   PointLight,
   RenderBackendResource,
   RenderGraphResource,
-  RenderPlugin,
+  RenderFeature,
   RenderStats,
   Sprite,
   StandardMaterial,
   Texture,
   Visibility
 } from "../src/render/index.ts";
-import { ChildOf, Transform, TransformPlugin } from "../src/transform/index.ts";
+import { ChildOf, Transform, TransformFeature } from "../src/transform/index.ts";
 
 describe("sdl-ts/render", () => {
   it("generates procedural meshes and packs interleaved vertex buffers", () => {
@@ -59,9 +59,9 @@ describe("sdl-ts/render", () => {
 
     const game = createGame({ mode: "test" })
       .insertResource(RenderBackendResource, backend)
-      .use(AssetPlugin)
-      .use(TransformPlugin)
-      .use(RenderPlugin)
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
       .start();
 
     game.world.requireResource(RenderGraphResource).insertBefore("SubmitFrame", {

@@ -1,10 +1,10 @@
 import { createGame } from "sdl-ts/app";
 import * as Schedule from "sdl-ts/app/schedule";
-import { AssetPlugin } from "sdl-ts/assets";
-import { DiagnosticsPlugin } from "sdl-ts/diagnostics";
-import { InputPlugin } from "sdl-ts/input";
-import { RenderPlugin } from "sdl-ts/render";
-import { TransformPlugin } from "sdl-ts/transform";
+import { AssetFeature } from "sdl-ts/assets";
+import { DiagnosticsFeature } from "sdl-ts/diagnostics";
+import { InputFeature } from "sdl-ts/input";
+import { RenderFeature } from "sdl-ts/render";
+import { TransformFeature } from "sdl-ts/transform";
 import { setupBackground } from "./background.ts";
 import { setupCamera } from "./camera.ts";
 import { handleQuit } from "./controls.ts";
@@ -18,12 +18,12 @@ import { fixedMove, PlayerActions, playerControl, setupPlayer } from "./player.t
 // ---------------------------------------------------------------------------
 
 export default createGame()
-  .use(TransformPlugin)
-  .use(AssetPlugin)
-  .use(InputPlugin)
+  .use(TransformFeature)
+  .use(AssetFeature)
+  .use(InputFeature)
   .use(PlayerActions)
-  .use(RenderPlugin)
-  .use(DiagnosticsPlugin)
+  .use(RenderFeature)
+  .use(DiagnosticsFeature)
   .addSystem(Schedule.Startup, setupCamera)
   .addSystem(Schedule.Startup, setupBackground)
   .addSystem(Schedule.Startup, setupGems)

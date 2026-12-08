@@ -4,7 +4,7 @@
 
 ## 1. ECS-Driven Rendering (`sdl-ts/render`)
 
-Gameplay code describes **what** exists in the world via ECS components; `RenderPlugin` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
+Gameplay code describes **what** exists in the world via ECS components; `RenderFeature` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
 
 ### First-Class Render Components
 - **Cameras:** `Camera3D` (perspective/orthographic, viewport, clear color, render target, order) and `Camera2D` (orthographic, zoom, pixel scaling). Both declare `requires: [Transform, GlobalTransform, Visibility]`.
@@ -56,7 +56,7 @@ A retained ECS UI tree built on the standard `ChildOf` hierarchy:
 
 ## 4. Physics & Collision (Optional Addons)
 
-Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@sdl-ts/physics-3d` backed by **Jolt Physics**) using the native plugin ABI:
+Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@sdl-ts/physics-3d` backed by **Box3D**) using the native plugin ABI:
 - **Components:** `RigidBody` (`dynamic` | `kinematic` | `static`), `Collider` (circle/sphere, box, capsule, convex, trimesh), `LinearVelocity`, `AngularVelocity`, `Friction`, `Restitution`, `CollisionLayers`, `Sensor`.
 - **Events:** `CollisionStarted`, `CollisionEnded`, `SensorEntered`, `SensorExited`.
 - **Spatial Queries:** `SpatialQuery` resource (`raycast`, `shapeCast`, `overlapPoint`, `overlapShape` with layer filters).
@@ -67,12 +67,11 @@ Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@
 ## 5. Animation, Scenes/Serialization & Diagnostics
 
 - **Animation (`sdl-ts/animation`):**
-  - Property tweens & easing curves (usable as ECS components or `yield* ctx.tween(duration, ease, fn)` in Fibers).
+  - Easing curves (`Ease.*`), interpolation helpers, and Fiber tweens (`yield* tween(ctx, duration, ease, fn)` / `tweenValue(...)`). Bespoke component tweens remain user-space.
   - 2D sprite-sheet animation clips (`SpriteAnimation`).
-  - 3D keyframe & skeletal animation tracks imported from glTF 2.0, with native C skinning matrices.
-- **Scenes & Serialization (`sdl-ts/scene`):**
-  - Component schema metadata enables JSON/binary serialization of entities, component columns, and `ChildOf`/relation graphs (with automatic `Entity` ID remapping on load).
-  - Supports both save-game snapshots and spawning glTF/prefab scene assets (`SceneRoot(handle)`).
+  - 3D keyframe & skeletal animation tracks imported from glTF 2.0, with skinning matrices.
+- **Scenes & Serialization (`sdl-ts/scene`) *(deferred)*:**
+  - Component schema metadata for JSON/binary serialization of entities, component columns, and `ChildOf`/relation graphs (with automatic `Entity` ID remapping on load), plus glTF/prefab `SceneRoot(handle)`.
 - **Diagnostics & Debug Draw (`sdl-ts/diagnostics`):**
-  - `DiagnosticsPlugin`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
+  - `DiagnosticsFeature`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
   - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.

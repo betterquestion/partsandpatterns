@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { createGame, fiber, read, system, Update } from "../src/app/index.ts";
 import {
   AssetEvent,
-  AssetPlugin,
+  AssetFeature,
   Assets,
   AssetServer,
   defineAssetType,
@@ -17,7 +17,7 @@ import { createHeadlessPlatform, MemoryFilesystem, PlatformResource } from "../s
 describe("sdl-ts/assets", () => {
   it("supports generational Handles, ref-counted release, and dirty tracking", () => {
     const Material = defineAssetType<{ roughness: number }>("Material");
-    const game = createGame({ mode: "test" }).use(AssetPlugin).start();
+    const game = createGame({ mode: "test" }).use(AssetFeature).start();
     const server = game.world.requireResource(AssetServer);
 
     const h1 = server.add(Material, { roughness: 0.4 });
@@ -59,7 +59,7 @@ describe("sdl-ts/assets", () => {
 
     const game = createGame({ mode: "test" })
       .insertResource(PlatformResource, platform)
-      .use(AssetPlugin)
+      .use(AssetFeature)
       .addSystem(Update, system({ evts: read(AssetEvent) }, ({ evts }) => {
         for(const e of evts) events.push(e);
       }))

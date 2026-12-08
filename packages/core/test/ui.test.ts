@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { createGame, read, system, Update } from "../src/app/index.ts";
-import { AssetPlugin } from "../src/assets/index.ts";
-import { InputPlugin, MouseButton, ScanCode } from "../src/input/index.ts";
+import { AssetFeature } from "../src/assets/index.ts";
+import { InputFeature, MouseButton, ScanCode } from "../src/input/index.ts";
 import { Color } from "../src/math/index.ts";
 import { PlatformResource } from "../src/platform/index.ts";
-import { HeadlessRenderBackend, RenderBackendResource, RenderPlugin } from "../src/render/index.ts";
-import { ChildOf, TransformPlugin } from "../src/transform/index.ts";
+import { HeadlessRenderBackend, RenderBackendResource, RenderFeature } from "../src/render/index.ts";
+import { ChildOf, TransformFeature } from "../src/transform/index.ts";
 import {
   BackgroundColor,
   Border,
@@ -17,7 +17,7 @@ import {
   PointerLeave,
   uiEdges,
   UiNode,
-  UiPlugin,
+  UiFeature,
   UiText
 } from "../src/ui/index.ts";
 
@@ -25,12 +25,12 @@ describe("sdl-ts/ui", () => {
   it("computes Flexbox row/column/grow/padding/gap/percent/absolute layouts", () => {
     const backend = new HeadlessRenderBackend();
     const game = createGame()
-      .use(TransformPlugin)
-      .use(AssetPlugin)
-      .use(InputPlugin)
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
       .insertResource(RenderBackendResource, backend)
-      .use(RenderPlugin)
-      .use(UiPlugin);
+      .use(RenderFeature)
+      .use(UiFeature);
 
     game.start();
 
@@ -100,12 +100,12 @@ describe("sdl-ts/ui", () => {
     const focusLog: Array<number | null> = [];
 
     const game = createGame()
-      .use(TransformPlugin)
-      .use(AssetPlugin)
-      .use(InputPlugin)
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
       .insertResource(RenderBackendResource, new HeadlessRenderBackend())
-      .use(RenderPlugin)
-      .use(UiPlugin)
+      .use(RenderFeature)
+      .use(UiFeature)
       .addSystem(
         Update,
         system(

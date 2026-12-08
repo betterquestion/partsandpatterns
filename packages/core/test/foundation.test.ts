@@ -49,8 +49,8 @@ describe("monorepo foundation & quickjs-ng host", () => {
         entryTs,
         `
 import { createGame, mountNativeApp, Update, system } from "${join(coreSrc, "app", "index.ts")}";
-import { AssetPlugin, Assets, AssetServer, TextAsset } from "${join(coreSrc, "assets", "index.ts")}";
-import { InputPlugin } from "${join(coreSrc, "input", "index.ts")}";
+import { AssetFeature, Assets, AssetServer, TextAsset } from "${join(coreSrc, "assets", "index.ts")}";
+import { InputFeature } from "${join(coreSrc, "input", "index.ts")}";
 import { getNativeHostGlobal } from "${join(coreSrc, "platform", "index.ts")}";
 
 let frames = 0;
@@ -58,8 +58,8 @@ let loadedText = "";
 let handle = 0;
 
 const game = createGame({ mode: "release" })
-  .use(AssetPlugin)
-  .use(InputPlugin)
+  .use(AssetFeature)
+  .use(InputFeature)
   .addSystem(Update, system({ assets: AssetServer, texts: Assets(TextAsset) }, ({ assets, texts }) => {
     if(frames === 0) {
       handle = assets.load(TextAsset, "hello.txt");
@@ -141,16 +141,16 @@ hooks.onShutdown = () => {
         `
 import { createGame, Startup, Update, system } from "${join(coreSrc, "app", "index.ts")}";
 import { Component, mut, query } from "${join(coreSrc, "ecs", "index.ts")}";
-import { AssetPlugin, AssetServer, JsonAsset } from "${join(coreSrc, "assets", "index.ts")}";
-import { Transform, GlobalTransform, TransformPlugin } from "${join(coreSrc, "transform", "index.ts")}";
+import { AssetFeature, AssetServer, JsonAsset } from "${join(coreSrc, "assets", "index.ts")}";
+import { Transform, GlobalTransform, TransformFeature } from "${join(coreSrc, "transform", "index.ts")}";
 import { getNativeHostGlobal, PlatformResource } from "${join(coreSrc, "platform", "capabilities.ts").replace("capabilities.ts", "index.ts")}";
 
 const Mover = Component.Tag("Mover");
 
 async function main() {
   const game = createGame({ mode: "release" })
-    .use(AssetPlugin)
-    .use(TransformPlugin)
+    .use(AssetFeature)
+    .use(TransformFeature)
     .addSystem(Startup, system({ assets: AssetServer }, ({ assets }) => {
       assets.load(JsonAsset, "config.json");
     }))
@@ -293,17 +293,17 @@ main();
         entryTs,
         `
 import { createGame, mountNativeApp, Startup, system, Update } from "${join(coreSrc, "app", "index.ts")}";
-import { AssetPlugin, Assets, AssetServer } from "${join(coreSrc, "assets", "index.ts")}";
-import { Mesh, RenderPlugin } from "${join(coreSrc, "render", "index.ts")}";
-import { TransformPlugin } from "${join(coreSrc, "transform", "index.ts")}";
+import { AssetFeature, Assets, AssetServer } from "${join(coreSrc, "assets", "index.ts")}";
+import { Mesh, RenderFeature } from "${join(coreSrc, "render", "index.ts")}";
+import { TransformFeature } from "${join(coreSrc, "transform", "index.ts")}";
 
 let meshHandle = 0;
 let result = null;
 
 const game = createGame({ mode: "release" })
-  .use(AssetPlugin)
-  .use(TransformPlugin)
-  .use(RenderPlugin)
+  .use(AssetFeature)
+  .use(TransformFeature)
+  .use(RenderFeature)
   .addSystem(Startup, system({ assets: AssetServer }, ({ assets }) => {
     meshHandle = assets.load(Mesh, "tri.glb#Mesh0");
   }))

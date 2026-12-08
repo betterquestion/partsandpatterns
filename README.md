@@ -20,7 +20,7 @@
 | **JS Runtime** | `quickjs-ng` (no JIT) | Console-legal (PS/Xbox/Switch/iOS prohibit `W^X` JIT), tiny binary, deterministic memory, native `Promise`/`async`/`await`. |
 | **Performance Model** | TS SoA ECS + Zero-Copy Native Bulk Systems | Gameplay logic runs in TypeScript; heavy per-entity bulk loops (transform propagation, culling, render extraction, physics, skinning) read/write the ECS's shared `ArrayBuffer` columns directly in C/C++. |
 | **Packaging** | Single `sdl-ts/*` core + optional `@sdl-ts/<extra>` | Subpath exports (`sdl-ts/ecs`, `sdl-ts/render`, etc.) keep core lockstep-versioned and tree-shakable; heavy native addons (e.g., `@sdl-ts/physics-3d`) install independently. |
-| **Native Libraries** | SDL3 ecosystem + pure-C/C++ specialty libs | `SDL3`, `SDL3_shadercross`, `SDL3_image`, `SDL3_ttf`, `SDL3_mixer` keep OS/console porting unified; `libcurl`, `cgltf`, `Box2D v3`, `Jolt`, `Clay`/`Yoga` fill non-SDL domains. |
+| **Native Libraries** | SDL3 ecosystem + pure-C specialty libs | `SDL3`, `SDL3_shadercross`, `SDL3_image`, `SDL3_ttf`, `SDL3_mixer` keep OS/console porting unified; `libcurl`, `cgltf`, `Box2D v3`, `Box3D`, `Clay` fill non-SDL domains. |
 | **Shader Language** | **WGSL** (compiled at build/dev time) | Modern, WebGPU-aligned; compiled via `naga` → SPIR-V / MSL / DXIL / HLSL on the dev machine so every desktop, mobile, and console target receives native shader bytecode. |
 | **Transforms** | Unified 3D `Transform` + `GlobalTransform` | 2D lives on the XY plane using Z for depth/layering; one hierarchy system (`ChildOf`) serves 2D, 3D, and cameras. |
 | **ECS Ergonomics** | `requires` (Required Components) + typed bundles | Prevents silent "missing sibling component" bugs and gives full IDE autocomplete for built-in options while staying 100% pure ECS underneath. |
@@ -70,7 +70,7 @@ flowchart TD
 ### Optional Addon Packages (`@sdl-ts/*`)
 Heavy or specialized subsystems ship as separate packages depending only on `sdl-ts` (and loading via the native plugin ABI when they include C/C++ libraries):
 - `@sdl-ts/physics-2d` (Box2D v3)
-- `@sdl-ts/physics-3d` (Jolt Physics)
+- `@sdl-ts/physics-3d` (Box3D)
 - `@sdl-ts/net` (ENet / GameNetworkingSockets)
 - `@sdl-ts/editor` (Inspector, scene gizmos, profiler UI)
 
@@ -85,7 +85,7 @@ Everything above `sdl-ts/platform` (`math`, `ecs`, `app`, `transform`, `assets`,
 2. **M2 — Platform, Assets & Input:** Schema-generated C↔TS ABI, `quickjs-ng` host, `platform.fs` + `platform.http` (`fetch`), `AssetServer` + `Handle<T>`, Mouse/Keyboard/Gamepad/Text/ActionMap.
 3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** `naga` + `SDL3_shadercross` WGSL toolchain, Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
 4. **M4 — Audio, UI & Hot-Reload:** `SDL3_mixer` audio plugin, ECS UI tree + `Clay`/`Yoga` + `SDL3_ttf`, asset & system hot-reload in dev mode.
-5. **M5 — Physics, Animation, Scenes & Samples:** `@sdl-ts/physics-2d` / `@sdl-ts/physics-3d`, Animation & Serialization, sample 2D & 3D games.
+5. **M5 — Physics, Animation & Sample Games:** Native plugin ABI + `tsdl.config.ts` loading, `@sdl-ts/physics-2d` (Box2D v3) & `@sdl-ts/physics-3d` (Box3D), `sdl-ts/animation` (easing, Fiber tweens, 2D sprites, 3D glTF skeletal/keyframe), playable 2D & 3D sample games. *(Scenes & serialization deferred.)*
 
 ---
 
@@ -94,7 +94,7 @@ Everything above `sdl-ts/platform` (`math`, `ecs`, `app`, `transform`, `assets`,
 This minimal game defines the target ergonomics for M1–M3:
 
 ```ts
-import { Component, createGame, DefaultPlugins, mut, query, Startup, system, Update } from "sdl-ts";
+import { Component, createGame, DefaultFeatures, mut, query, Startup, system, Update } from "sdl-ts";
 import { AssetServer } from "sdl-ts/assets";
 import { Color, Quat } from "sdl-ts/math";
 import { camera3D, DirectionalLight, Mesh, Mesh3D, MeshMaterial, StandardMaterial } from "sdl-ts/render";
@@ -135,7 +135,7 @@ const rotate = system(
 );
 
 export default createGame()
-  .use(DefaultPlugins)
+  .use(DefaultFeatures)
   .addSystem(Startup, setup)
   .addSystem(Update, rotate);
 ```

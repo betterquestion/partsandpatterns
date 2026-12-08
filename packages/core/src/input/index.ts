@@ -39,4 +39,4 @@ export {
   type DigitalBinding,
   type DirectionalKeys
 } from "./actions.ts";
-export { InputPlugin } from "./plugin.ts";
+export { InputFeature } from "./feature.ts";

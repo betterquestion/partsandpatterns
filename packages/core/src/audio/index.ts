@@ -1,5 +1,5 @@
-import { Plugin, PostUpdate, system, type Game } from "../app/index.ts";
-import { AssetPlugin, Assets, AssetServer, defineAssetType, parseAssetPath } from "../assets/index.ts";
+import { Feature, PostUpdate, system, type Game } from "../app/index.ts";
+import { AssetFeature, Assets, AssetServer, defineAssetType, parseAssetPath } from "../assets/index.ts";
 import {
   bool,
   Commands,
@@ -16,7 +16,7 @@ import {
   type Handle
 } from "../ecs/index.ts";
 import { AppLifecyclePhase, getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { GlobalTransform, Transform, TransformPlugin, TransformPropagateSet } from "../transform/index.ts";
+import { GlobalTransform, Transform, TransformFeature, TransformPropagateSet } from "../transform/index.ts";
 
 // ---------------------------------------------------------------------------
 // AudioClip Asset & Procedural Generators
@@ -419,7 +419,7 @@ export function createDefaultAudioBackend(): AudioBackend {
 export const AudioBackendResource = defineResource<AudioBackend, AudioBackend>("AudioBackend", () => createDefaultAudioBackend());
 
 // ---------------------------------------------------------------------------
-// AudioPlugin
+// AudioFeature
 // ---------------------------------------------------------------------------
 
 interface ActiveVoiceEntry {
@@ -427,8 +427,8 @@ interface ActiveVoiceEntry {
   started: boolean
 }
 
-export class AudioPlugin extends Plugin {
-  static override readonly requires = [AssetPlugin, TransformPlugin];
+export class AudioFeature extends Feature {
+  static override readonly requires = [AssetFeature, TransformFeature];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
     assets.ensureStore(AudioClip);
@@ -564,7 +564,7 @@ export class AudioPlugin extends Plugin {
             }
           }
         }
-      ).named("AudioPlugin::sync").after(TransformPropagateSet)
+      ).named("AudioFeature::sync").after(TransformPropagateSet)
     );
   }
 }

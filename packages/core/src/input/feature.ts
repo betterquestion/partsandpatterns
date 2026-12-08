@@ -1,4 +1,4 @@
-import { emit, FixedLast, Last, Plugin, PreUpdate, system, type Game } from "../app/index.ts";
+import { emit, FixedLast, Last, Feature, PreUpdate, system, type Game } from "../app/index.ts";
 import { PlatformResource } from "../platform/index.ts";
 import {
   GamepadConnectedEvent,
@@ -15,7 +15,7 @@ import {
   TouchesState
 } from "./devices.ts";
 
-export class InputPlugin extends Plugin {
+export class InputFeature extends Feature {
   build(game: Game): void {
     game.addEvent(GamepadConnectedEvent);
     game.addEvent(GamepadDisconnectedEvent);
@@ -111,7 +111,7 @@ export class InputPlugin extends Plugin {
             }
           }
         }
-      ).named("InputPlugin::ingest")
+      ).named("InputFeature::ingest")
     );
 
     // FixedLast: consume fixed-tick buffered edges so fast taps fire once on the first fixed tick
@@ -121,7 +121,7 @@ export class InputPlugin extends Plugin {
         kb._clearFixedEdges();
         ms._clearFixedEdges();
         gps._clearFixedEdges();
-      }).named("InputPlugin::clearFixedEdges")
+      }).named("InputFeature::clearFixedEdges")
     );
 
     // Last: clear per-frame edges once per frame
@@ -136,7 +136,7 @@ export class InputPlugin extends Plugin {
           txt._clearFrameEdges();
           tch._clearFrameEdges();
         }
-      ).named("InputPlugin::clearFrameEdges")
+      ).named("InputFeature::clearFrameEdges")
     );
   }
 }

@@ -2,14 +2,14 @@ import { describe, expect, it } from "bun:test";
 import { createGame, system, Update } from "../src/app/index.ts";
 import { Component, mut, query } from "../src/ecs/index.ts";
 import { Quat, Vec3 } from "../src/math/index.ts";
-import { ChildOf, GlobalTransform, Transform, TransformPlugin, TransformStats } from "../src/transform/index.ts";
+import { ChildOf, GlobalTransform, Transform, TransformFeature, TransformStats } from "../src/transform/index.ts";
 
 describe("sdl-ts/transform", () => {
   it("propagates parent-child hierarchies into GlobalTransform and skips static subtrees", () => {
     const Mover = Component.Tag("Mover");
 
     const game = createGame({ mode: "test" })
-      .use(TransformPlugin)
+      .use(TransformFeature)
       .addSystem(Update, system(
         { movers: query({ t: mut(Transform) }).where(Mover) },
         ({ movers }) => {
@@ -50,7 +50,7 @@ describe("sdl-ts/transform", () => {
   });
 
   it("supports Transform.fromXYZ().lookingAt() and rotation composition in hierarchy", () => {
-    const game = createGame({ mode: "test" }).use(TransformPlugin).start();
+    const game = createGame({ mode: "test" }).use(TransformFeature).start();
 
     const parent = game.world.spawn(
       Transform({

@@ -11,9 +11,10 @@ import {
   inState,
   local,
   nextState,
+  notInState,
   OnEnter,
   OnExit,
-  Plugin,
+  Feature,
   PreUpdate,
   type Game,
   read,
@@ -21,7 +22,10 @@ import {
   Startup,
   state,
   system,
-  Update
+  Update,
+  whenAll,
+  whenAny,
+  whenNot
 } from "../src/app/index.ts";
 import * as Schedule from "../src/app/schedule.ts";
 import { Commands, Component, defineResource, f32, mut, query, type Mutable } from "../src/ecs/index.ts";
@@ -231,16 +235,16 @@ describe("sdl-ts/app", () => {
     expect(errors).toEqual([]);
   });
 
-  it("supports class-based Plugins with typed static requires, options, and class-identity deduplication", () => {
+  it("supports class-based Features with typed static requires, options, and class-identity deduplication", () => {
     const built: string[] = [];
 
-    class BasePlugin extends Plugin {
+    class BasePlugin extends Feature {
       build(_game: Game): void {
         built.push("base");
       }
     }
 
-    class ConfigPlugin extends Plugin {
+    class ConfigPlugin extends Feature {
       static override readonly requires = [BasePlugin];
       constructor(private readonly label: string) {
         super();
@@ -253,7 +257,7 @@ describe("sdl-ts/app", () => {
     // Missing prerequisite throws with class names
     expect(() => {
       createGame({ mode: "test" }).use(new ConfigPlugin("first")).start();
-    }).toThrow("Plugin \"ConfigPlugin\" requires plugin \"BasePlugin\"");
+    }).toThrow("Feature \"ConfigPlugin\" requires feature \"BasePlugin\"");
 
     // Duplicate registration of same class (even with different args) is deduplicated
     built.length = 0;
@@ -386,5 +390,53 @@ describe("sdl-ts/app", () => {
     expect(seenDelta).toBeCloseTo(0.025, 6);
     expect(game.world.requireResource(Time).scale).toBe(2);
     expect(game.world.requireResource(Score).value).toBe(5);
+  });
+
+  it("supports configureSet, configureSetChain, set-level runIf, and run condition combinators", () => {
+    const GameState = state<"menu" | "playing" | "cutscene">("GameState", "menu");
+    const InputSet = defineSystemSet("Input");
+    const EmptyMidSet = defineSystemSet("EmptyMid");
+    const GameplaySet = defineSystemSet("Gameplay");
+    const CameraSet = defineSystemSet("Camera");
+
+    const log: string[] = [];
+    const game = createGame({ mode: "test" })
+      .use(GameState)
+      .configureSetChain(Update, InputSet, EmptyMidSet, GameplaySet, CameraSet)
+      .configureSet(Update, GameplaySet, {
+        runIf: whenAny(inState(GameState, "playing"), inState(GameState, "cutscene"))
+      })
+      .configureSet(Update, CameraSet, {
+        runIf: whenAll(notInState(GameState, "menu"), whenNot(inState(GameState, "cutscene")))
+      })
+      // Register in reverse order to verify set-chain ordering
+      .addSystem(Update, system({}, () => { log.push("camera"); }).inSet(CameraSet).named("Cam"))
+      .addSystem(Update, system({}, () => { log.push("gameplay"); }).inSet(GameplaySet).named("Play"))
+      .addSystem(Update, system({}, () => { log.push("input"); }).inSet(InputSet).named("In"))
+      .start();
+
+    // In "menu": only Input runs
+    game.frame(0.016);
+    expect(log).toEqual(["input"]);
+
+    // Transition to "cutscene": Input -> Gameplay (Camera blocked by whenNot(cutscene))
+    log.length = 0;
+    game.world.requireResource(nextState(GameState)).set("cutscene");
+    game.frame(0.016);
+    expect(log).toEqual(["input", "gameplay"]);
+
+    // Transition to "playing": Input -> Gameplay -> Camera
+    log.length = 0;
+    game.world.requireResource(nextState(GameState)).set("playing");
+    game.frame(0.016);
+    expect(log).toEqual(["input", "gameplay", "camera"]);
+
+    // Set-level cycle detection (even with empty sets)
+    const SetA = defineSystemSet("SetA");
+    const SetB = defineSystemSet("SetB");
+    const cyclic = createGame({ mode: "test" })
+      .configureSet(Update, SetA, { before: SetB })
+      .configureSet(Update, SetB, { before: SetA });
+    expect(() => cyclic.start()).toThrow(/cycle/i);
   });
 });

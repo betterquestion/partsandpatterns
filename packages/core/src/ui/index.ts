@@ -1,11 +1,11 @@
-import { emit, Plugin, PostUpdate, PreUpdate, system, type Game } from "../app/index.ts";
+import { emit, Feature, PostUpdate, PreUpdate, system, type Game } from "../app/index.ts";
 import { defineResource, mut, query, type Entity, type Handle } from "../ecs/index.ts";
-import { InputPlugin, Keyboard, Mouse, MouseButton, ScanCode } from "../input/index.ts";
+import { InputFeature, Keyboard, Mouse, MouseButton, ScanCode } from "../input/index.ts";
 import { Color } from "../math/index.ts";
 import { PlatformResource } from "../platform/index.ts";
 import {
   RenderBackendResource,
-  RenderPlugin,
+  RenderFeature,
   UiOverlaySourceResource,
   type TextureData,
   type UiOverlaySource,
@@ -102,8 +102,8 @@ function pointInLayout(
   return px >= x && py >= y && px <= x + w && py <= y + h;
 }
 
-export class UiPlugin extends Plugin {
-  static override readonly requires = [InputPlugin, RenderPlugin];
+export class UiFeature extends Feature {
+  static override readonly requires = [InputFeature, RenderFeature];
   build(game: Game): void {
     game.addEvent(PointerEnter);
     game.addEvent(PointerLeave);
@@ -279,7 +279,7 @@ export class UiPlugin extends Plugin {
             }
           }
         }
-      ).named("UiPlugin::interaction")
+      ).named("UiFeature::interaction")
     );
 
     // 2. Flexbox layout + UI render batch emission in PostUpdate
@@ -398,7 +398,7 @@ export class UiPlugin extends Plugin {
           flushBatch();
           batchBuffer.setBatches(batches);
         }
-      ).named("UiPlugin::layoutAndRender")
+      ).named("UiFeature::layoutAndRender")
     );
   }
 }

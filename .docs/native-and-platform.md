@@ -17,7 +17,7 @@ The TypeScript ECS is the single source of truth. To maintain 60–120fps headro
 | Gameplay systems, AI, UI logic, Fibers, States | TypeScript (`quickjs-ng`) | Normal ECS queries & cursors |
 | Transform hierarchy propagation (`GlobalTransform`) | Native C (optional fast path) | Shared `Float32Array` column buffers + parent index buffer |
 | Frustum culling, draw sorting, uniform packing | Native C | Batched `ArrayBuffer` render extraction |
-| Physics stepping & broadphase | Native C/C++ (Box2D / Jolt) | Bulk sync of `Transform` / `Velocity` buffers |
+| Physics stepping & broadphase | Native C (Box2D v3 / Box3D) | Bulk sync of `Transform` / `Velocity` buffers |
 | Audio decoding, mixing & spatialization | Native C (`SDL3_mixer` thread) | Asynchronous command ring buffer |
 | Asset decoding & HTTP (`fetch`) | Native worker threads | Async completion queue → JS `Promise` resolution |
 
@@ -47,7 +47,7 @@ Stay inside the **SDL3 ecosystem** wherever an official satellite exists (simpli
 | HTTP / HTTPS (`fetch`) | **libcurl** (`curl_multi`) | Single-API async HTTP/TLS on desktop/mobile; thin C interface for console SDK swap |
 | 3D Models | **cgltf** | Header-only C glTF 2.0 / GLB parser |
 | 2D Physics (optional addon) | **Box2D v3** | C, multithreaded 2D rigidbodies & queries |
-| 3D Physics (optional addon) | **Jolt Physics** | C++, industry-standard 3D physics |
+| 3D Physics (optional addon) | **Box3D** | Pure C17 3D rigidbodies, joints, SIMD solver & queries |
 | UI Layout | **Clay** (C) or **Yoga** (C++) | Flexbox layout engine |
 
 ### C / C++ Toolchain Boundary & Reproducibility
@@ -94,7 +94,7 @@ const loadNews = fiber(function* (ctx) {
 Optional native addons (`@sdl-ts/physics-2d`, `@sdl-ts/physics-3d`, `@sdl-ts/net`, etc.) register capabilities at host startup through a versioned C ABI:
 - **Desktop targets:** Load configured shared libraries at launch and invoke `sdlts_plugin_init_v1(const SdlTsHostApi *api)`. The loaded set stays fixed for the lifetime of the process.
 - **Console / static targets:** Link the same plugin C/C++ modules at build time via a generated static registry.
-- TypeScript `GamePlugin` wrappers look up capabilities identically in both modes, failing cleanly at `game.start()` if a required native capability is missing or version-mismatched.
+- TypeScript `Feature` wrappers look up native capabilities identically in both modes, failing cleanly at `game.start()` if a required native capability is missing or version-mismatched.
 
 ---
 

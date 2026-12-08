@@ -290,7 +290,7 @@ export class World {
     return this.entityArchetypes[entityIndex(entity)]!.has(def.id);
   }
 
-  /** Low-level zero-alloc archetype & row lookup for hot internal engine systems (e.g. TransformPlugin). */
+  /** Low-level zero-alloc archetype & row lookup for hot internal engine systems (e.g. TransformFeature). */
   _locateEntity(entity: Entity, out: { arch: Archetype | undefined, row: number }): boolean {
     if(!this.alive(entity)) {
       out.arch = undefined;

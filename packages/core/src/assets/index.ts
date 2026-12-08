@@ -1,4 +1,4 @@
-import { defineEvent, Plugin, PreUpdate, system, type Game } from "../app/index.ts";
+import { defineEvent, Feature, PreUpdate, system, type Game } from "../app/index.ts";
 import { defineResource, type Handle, type ResourceToken, type World } from "../ecs/index.ts";
 import { PlatformResource, type PlatformFilesystem } from "../platform/index.ts";
 
@@ -457,7 +457,7 @@ export const TextAsset = defineAssetType<string>("Text");
 export const JsonAsset = defineAssetType<unknown>("Json");
 export const BytesAsset = defineAssetType<Uint8Array>("Bytes");
 
-export class AssetPlugin extends Plugin {
+export class AssetFeature extends Feature {
   build(game: Game): void {
     game.addEvent(AssetEvent);
 
@@ -485,7 +485,7 @@ export class AssetPlugin extends Plugin {
           };
         }
         assets.processPending();
-      }).named("AssetPlugin::processPending")
+      }).named("AssetFeature::processPending")
     );
   }
 }

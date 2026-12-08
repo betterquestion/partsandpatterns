@@ -1,9 +1,9 @@
-import { Plugin, PostUpdate, Render, system, type Game } from "../app/index.ts";
-import { AssetPlugin, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
+import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
+import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, query } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec3, BoundingSphere } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { ChildOf, GlobalTransform, TransformPlugin } from "../transform/index.ts";
+import { ChildOf, GlobalTransform, TransformFeature } from "../transform/index.ts";
 import {
   AmbientLight,
   Camera2D,
@@ -38,8 +38,8 @@ import { createMeshData, Mesh, Texture } from "./mesh.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
 
-export class RenderPlugin extends Plugin {
-  static override readonly requires = [TransformPlugin, AssetPlugin];
+export class RenderFeature extends Feature {
+  static override readonly requires = [TransformFeature, AssetFeature];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
     assets.ensureStore(Mesh);
@@ -142,7 +142,7 @@ export class RenderPlugin extends Plugin {
             iv.visible = visible;
           }
         }
-      ).named("RenderPlugin::visibility")
+      ).named("RenderFeature::visibility")
     );
 
     // Extract -> Prepare -> RenderGraph -> Present in Render schedule
@@ -365,7 +365,7 @@ export class RenderPlugin extends Plugin {
 
           renderGraph.execute(packet, backend, stats);
         }
-      ).named("RenderPlugin::render")
+      ).named("RenderFeature::render")
     );
   }
 }

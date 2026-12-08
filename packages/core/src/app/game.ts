@@ -11,7 +11,7 @@ import { FixedClock, FixedTime, RealClock, RealTime, Time, VirtualClock } from "
 import { ErrorHandler, isDevOverlayHandler, type ErrorHandlerFn, type ErrorSource } from "./errors.ts";
 import { EventReader, Events, EventWriter, type EventToken } from "./events.ts";
 import { Fibers, FiberScheduler } from "./fibers.ts";
-import { NextState, State, type StateDef } from "./state.ts";
+import { NextState, State, type RunCondition, type StateDef } from "./state.ts";
 import {
   analyzeSystemAccess,
   First,
@@ -30,18 +30,33 @@ import {
   Render,
   Startup,
   Update,
+  type OrderingTarget,
   type ScheduleKey,
   type SystemAccess,
   type SystemDef,
-  type SystemParamDescriptor
+  type SystemParamDescriptor,
+  type SystemSet
 } from "./system.ts";
 
-export type PluginClass = abstract new (...args: any[]) => Plugin;
-export type ZeroArgPluginClass = new () => Plugin;
+export type FeatureClass = abstract new (...args: any[]) => Feature;
+export type ZeroArgFeatureClass = new () => Feature;
 
-export abstract class Plugin {
-  static readonly requires?: readonly PluginClass[];
+export abstract class Feature {
+  static readonly requires?: readonly FeatureClass[];
   abstract build(game: Game): void;
+}
+
+export interface SystemSetConfig {
+  readonly before?: OrderingTarget | readonly OrderingTarget[],
+  readonly after?: OrderingTarget | readonly OrderingTarget[],
+  readonly runIf?: RunCondition | readonly RunCondition[]
+}
+
+interface StoredSetConfig {
+  readonly set: SystemSet,
+  readonly beforeTargets: OrderingTarget[],
+  readonly afterTargets: OrderingTarget[],
+  readonly conditions: RunCondition[]
 }
 
 export interface GameOptions {
@@ -57,7 +72,8 @@ interface CompiledSystem {
   readonly def: SystemDef<any>,
   readonly access: SystemAccess,
   readonly resolvedParams: Record<string, unknown>,
-  readonly queries: Array<Query<any>>
+  readonly queries: Array<Query<any>>,
+  readonly conditions: readonly RunCondition[]
 }
 
 function isStateDef(item: unknown): item is StateDef<any> {
@@ -118,7 +134,8 @@ function detectWriteAmbiguities(
 
 function topologicalSortSystems(
   schedule: ScheduleKey,
-  systems: ReadonlyArray<SystemDef<any>>
+  systems: ReadonlyArray<SystemDef<any>>,
+  setConfigs?: ReadonlyMap<number, StoredSetConfig>
 ): { sorted: Array<SystemDef<any>>, reachability: Map<number, Set<number>> } {
   const byId = new Map<number, SystemDef<any>>();
   const bySet = new Map<number, Array<SystemDef<any>>>();
@@ -139,6 +156,67 @@ function topologicalSortSystems(
     }
   }
 
+  // Build set-to-set graph & transitive reachability so empty intermediate sets still preserve ordering
+  const setForward = new Map<number, Set<number>>();
+  const setNames = new Map<number, string>();
+  function addSetEdge(fromSet: SystemSet, toSet: SystemSet): void {
+    setNames.set(fromSet.id, fromSet.name);
+    setNames.set(toSet.id, toSet.name);
+    if(fromSet.id === toSet.id) {
+      throw new Error(`Ordering cycle in schedule "${schedule}": system set "${fromSet.name}" depends on itself`);
+    }
+    let next = setForward.get(fromSet.id);
+    if(!next) {
+      next = new Set();
+      setForward.set(fromSet.id, next);
+    }
+    next.add(toSet.id);
+  }
+
+  if(setConfigs) {
+    for(const cfg of setConfigs.values()) {
+      setNames.set(cfg.set.id, cfg.set.name);
+      for(const target of cfg.beforeTargets) {
+        if(target.__kind === "system-set") {
+          addSetEdge(cfg.set, target);
+        }
+      }
+      for(const target of cfg.afterTargets) {
+        if(target.__kind === "system-set") {
+          addSetEdge(target, cfg.set);
+        }
+      }
+    }
+  }
+
+  // Transitive closure of set graph + cycle check
+  const setReachForward = new Map<number, Set<number>>();
+  const setReachBackward = new Map<number, Set<number>>();
+  for(const setId of setForward.keys()) {
+    const visited = new Set<number>();
+    const stack = [...(setForward.get(setId) ?? [])];
+    while(stack.length > 0) {
+      const curr = stack.pop()!;
+      if(curr === setId) {
+        const name = setNames.get(setId) ?? String(setId);
+        throw new Error(`Ordering cycle detected in schedule "${schedule}" involving system set "${name}"`);
+      }
+      if(visited.has(curr)) continue;
+      visited.add(curr);
+      let back = setReachBackward.get(curr);
+      if(!back) {
+        back = new Set();
+        setReachBackward.set(curr, back);
+      }
+      back.add(setId);
+      const next = setForward.get(curr);
+      if(next) {
+        for(const n of next) stack.push(n);
+      }
+    }
+    setReachForward.set(setId, visited);
+  }
+
   function addEdge(fromId: number, toId: number): void {
     if(fromId === toId) {
       const name = byId.get(fromId)?.name ?? String(fromId);
@@ -155,16 +233,50 @@ function topologicalSortSystems(
       if(target.__kind === "system") {
         if(byId.has(target.id)) addEdge(sys.id, target.id);
       } else {
-        const members = bySet.get(target.id) ?? [];
-        for(const m of members) addEdge(sys.id, m.id);
+        for(const m of bySet.get(target.id) ?? []) addEdge(sys.id, m.id);
+        for(const reachSetId of setReachForward.get(target.id) ?? []) {
+          for(const m of bySet.get(reachSetId) ?? []) addEdge(sys.id, m.id);
+        }
       }
     }
     for(const target of sys.afterTargets) {
       if(target.__kind === "system") {
         if(byId.has(target.id)) addEdge(target.id, sys.id);
       } else {
-        const members = bySet.get(target.id) ?? [];
-        for(const m of members) addEdge(m.id, sys.id);
+        for(const m of bySet.get(target.id) ?? []) addEdge(m.id, sys.id);
+        for(const backSetId of setReachBackward.get(target.id) ?? []) {
+          for(const m of bySet.get(backSetId) ?? []) addEdge(m.id, sys.id);
+        }
+      }
+    }
+  }
+
+  // Apply set-level ordering constraints
+  if(setConfigs) {
+    for(const cfg of setConfigs.values()) {
+      const members = bySet.get(cfg.set.id) ?? [];
+      if(members.length === 0) continue;
+      for(const target of cfg.beforeTargets) {
+        if(target.__kind === "system" && byId.has(target.id)) {
+          for(const m of members) addEdge(m.id, target.id);
+        }
+      }
+      for(const target of cfg.afterTargets) {
+        if(target.__kind === "system" && byId.has(target.id)) {
+          for(const m of members) addEdge(target.id, m.id);
+        }
+      }
+    }
+    for(const [fromSetId, reachableSets] of setReachForward) {
+      const fromMembers = bySet.get(fromSetId) ?? [];
+      if(fromMembers.length === 0) continue;
+      for(const toSetId of reachableSets) {
+        const toMembers = bySet.get(toSetId) ?? [];
+        for(const fm of fromMembers) {
+          for(const tm of toMembers) {
+            addEdge(fm.id, tm.id);
+          }
+        }
       }
     }
   }
@@ -224,13 +336,14 @@ export class Game {
   private readonly onWarning: (message: string) => void;
 
   private readonly rawSchedules = new Map<ScheduleKey, Array<SystemDef<any>>>();
+  private readonly scheduleSetConfigs = new Map<ScheduleKey, Map<number, StoredSetConfig>>();
   private readonly compiledSchedules = new Map<ScheduleKey, CompiledSystem[]>();
   private readonly registeredEvents = new Map<number, Events<any>>();
   private readonly registeredStates: Array<StateDef<any>> = [];
-  private readonly registeredPlugins = new Set<PluginClass>();
-  private readonly pendingPluginPrerequisites: Array<{ plugin: PluginClass, requires: readonly PluginClass[] }> = [];
-  private readonly pluginSystemIds = new Set<number>();
-  private buildingPluginDepth = 0;
+  private readonly registeredFeatures = new Set<FeatureClass>();
+  private readonly pendingFeaturePrerequisites: Array<{ feature: FeatureClass, requires: readonly FeatureClass[] }> = [];
+  private readonly featureSystemIds = new Set<number>();
+  private buildingFeatureDepth = 0;
 
   private started = false;
   private pausedOnError = false;
@@ -282,8 +395,8 @@ export class Game {
     const startupKeys: ScheduleKey[] = [PreStartup, Startup, PostStartup];
     for(let k = 0; k < startupKeys.length; k++) {
       const key = startupKeys[k]!;
-      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.pluginSystemIds.has(s.id));
-      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.pluginSystemIds.has(s.id));
+      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.featureSystemIds.has(s.id));
+      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.featureSystemIds.has(s.id));
       if(currUser.length !== nextUser.length) return true;
       for(let i = 0; i < currUser.length; i++) {
         if(currUser[i]!.name !== nextUser[i]!.name || currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {
@@ -296,8 +409,8 @@ export class Game {
     const allSchedules = new Set<ScheduleKey>([...this.rawSchedules.keys(), ...nextGame.rawSchedules.keys()]);
     for(const key of allSchedules) {
       if(key === PreStartup || key === Startup || key === PostStartup) continue;
-      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.pluginSystemIds.has(s.id));
-      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.pluginSystemIds.has(s.id));
+      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.featureSystemIds.has(s.id));
+      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.featureSystemIds.has(s.id));
       if(currUser.length !== nextUser.length) return true;
       for(let i = 0; i < currUser.length; i++) {
         if(currUser[i]!.name !== nextUser[i]!.name) return true;
@@ -319,7 +432,7 @@ export class Game {
     let swappedSystems = 0;
     for(const [schedule, compiledList] of this.compiledSchedules) {
       const nextList = (nextGame.rawSchedules.get(schedule) ?? []).filter(
-        s => !nextGame.pluginSystemIds.has(s.id)
+        s => !nextGame.featureSystemIds.has(s.id)
       );
       if(nextList.length === 0) continue;
 
@@ -332,7 +445,7 @@ export class Game {
       for(let i = 0; i < compiledList.length; i++) {
         const compiled = compiledList[i]!;
         // Never overwrite engine plugin systems (they close over their own Game.world)
-        if(this.pluginSystemIds.has(compiled.def.id)) continue;
+        if(this.featureSystemIds.has(compiled.def.id)) continue;
 
         const replacement = nextByName.get(compiled.def.name);
         if(replacement) {
@@ -351,29 +464,29 @@ export class Game {
     }
   }
 
-  use(item: Plugin | ZeroArgPluginClass | StateDef<any>): this {
-    this.assertNotStarted("register plugins or states");
+  use(item: Feature | ZeroArgFeatureClass | StateDef<any>): this {
+    this.assertNotStarted("register features or states");
     if(isStateDef(item)) {
       this.registeredStates.push(item);
       this.world.insertResource(item.currentToken, new State(item.initial));
       this.world.insertResource(item.nextToken, new NextState());
       return this;
     }
-    const plugin: Plugin = typeof item === "function" ? new item() : item;
-    const ctor = plugin.constructor as PluginClass;
-    if(this.registeredPlugins.has(ctor)) {
+    const feature: Feature = typeof item === "function" ? new item() : item;
+    const ctor = feature.constructor as FeatureClass;
+    if(this.registeredFeatures.has(ctor)) {
       return this;
     }
-    this.registeredPlugins.add(ctor);
-    const requires = (ctor as typeof Plugin).requires;
+    this.registeredFeatures.add(ctor);
+    const requires = (ctor as typeof Feature).requires;
     if(requires && requires.length > 0) {
-      this.pendingPluginPrerequisites.push({ plugin: ctor, requires });
+      this.pendingFeaturePrerequisites.push({ feature: ctor, requires });
     }
-    this.buildingPluginDepth++;
+    this.buildingFeatureDepth++;
     try {
-      plugin.build(this);
+      feature.build(this);
     } finally {
-      this.buildingPluginDepth--;
+      this.buildingFeatureDepth--;
     }
     return this;
   }
@@ -403,8 +516,8 @@ export class Game {
 
   addSystem(schedule: ScheduleKey, sys: SystemDef<any>): this {
     this.assertNotStarted(`add system "${sys.name}"`);
-    if(this.buildingPluginDepth > 0) {
-      this.pluginSystemIds.add(sys.id);
+    if(this.buildingFeatureDepth > 0) {
+      this.featureSystemIds.add(sys.id);
     }
     let list = this.rawSchedules.get(schedule);
     if(!list) {
@@ -415,15 +528,49 @@ export class Game {
     return this;
   }
 
+  configureSet(schedule: ScheduleKey, set: SystemSet, config: SystemSetConfig): this {
+    this.assertNotStarted(`configure system set "${set.name}"`);
+    let bySet = this.scheduleSetConfigs.get(schedule);
+    if(!bySet) {
+      bySet = new Map();
+      this.scheduleSetConfigs.set(schedule, bySet);
+    }
+    let stored = bySet.get(set.id);
+    if(!stored) {
+      stored = { set, beforeTargets: [], afterTargets: [], conditions: [] };
+      bySet.set(set.id, stored);
+    }
+    if(config.before) {
+      const items = Array.isArray(config.before) ? config.before : [config.before];
+      stored.beforeTargets.push(...items);
+    }
+    if(config.after) {
+      const items = Array.isArray(config.after) ? config.after : [config.after];
+      stored.afterTargets.push(...items);
+    }
+    if(config.runIf) {
+      const items = Array.isArray(config.runIf) ? config.runIf : [config.runIf];
+      stored.conditions.push(...items);
+    }
+    return this;
+  }
+
+  configureSetChain(schedule: ScheduleKey, ...sets: readonly SystemSet[]): this {
+    for(let i = 1; i < sets.length; i++) {
+      this.configureSet(schedule, sets[i]!, { after: sets[i - 1]! });
+    }
+    return this;
+  }
+
   start(): this {
     if(this.started) return this;
 
-    // 1. Validate plugin prerequisites
-    for(const { plugin, requires } of this.pendingPluginPrerequisites) {
+    // 1. Validate feature prerequisites
+    for(const { feature, requires } of this.pendingFeaturePrerequisites) {
       for(const req of requires) {
-        if(!this.registeredPlugins.has(req)) {
+        if(!this.registeredFeatures.has(req)) {
           throw new Error(
-            `Plugin "${plugin.name}" requires plugin "${req.name}" to be registered before game.start()`
+            `Feature "${feature.name}" requires feature "${req.name}" to be registered before game.start()`
           );
         }
       }
@@ -452,9 +599,13 @@ export class Game {
     }
 
     // 3. Topological sort & write ambiguity check per schedule
-    for(const [schedule, systems] of this.rawSchedules) {
-      const { sorted, reachability } = topologicalSortSystems(schedule, systems);
-      const compiled = sorted.map(def => this.compileSystem(def));
+    const allSchedules = new Set<ScheduleKey>([...this.rawSchedules.keys(), ...this.scheduleSetConfigs.keys()]);
+    for(const schedule of allSchedules) {
+      const systems = this.rawSchedules.get(schedule) ?? [];
+      const setConfigs = this.scheduleSetConfigs.get(schedule);
+      const { sorted, reachability } = topologicalSortSystems(schedule, systems, setConfigs);
+      if(sorted.length === 0) continue;
+      const compiled = sorted.map(def => this.compileSystem(def, setConfigs));
       this.compiledSchedules.set(schedule, compiled);
 
       if(this.mode === "dev" && this.warnWriteAmbiguities) {
@@ -542,10 +693,22 @@ export class Game {
     this.fibers.cancelAll();
   }
 
-  private compileSystem(def: SystemDef<any>): CompiledSystem {
+  private compileSystem(
+    def: SystemDef<any>,
+    setConfigs?: ReadonlyMap<number, StoredSetConfig>
+  ): CompiledSystem {
     const access = analyzeSystemAccess(def);
     const resolvedParams: Record<string, unknown> = {};
     const queries: Array<Query<any>> = [];
+    const conditions: RunCondition[] = [...def.conditions];
+    if(setConfigs) {
+      for(let i = 0; i < def.sets.length; i++) {
+        const cfg = setConfigs.get(def.sets[i]!.id);
+        if(cfg && cfg.conditions.length > 0) {
+          conditions.push(...cfg.conditions);
+        }
+      }
+    }
 
     for(const [key, rawDesc] of Object.entries(def.params)) {
       const desc = rawDesc as SystemParamDescriptor;
@@ -590,7 +753,7 @@ export class Game {
       }
     }
 
-    return { def, access, resolvedParams, queries };
+    return { def, access, resolvedParams, queries, conditions };
   }
 
   private runSchedule(schedule: ScheduleKey): void {
@@ -602,8 +765,8 @@ export class Game {
       const sys = compiled[i]!;
 
       let shouldRun = true;
-      for(let c = 0; c < sys.def.conditions.length; c++) {
-        if(!sys.def.conditions[c]!(this.world)) {
+      for(let c = 0; c < sys.conditions.length; c++) {
+        if(!sys.conditions[c]!(this.world)) {
           shouldRun = false;
           break;
         }

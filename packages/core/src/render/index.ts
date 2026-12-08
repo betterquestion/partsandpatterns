@@ -68,4 +68,4 @@ export {
   type UiOverlaySource,
   type UiQuadBatch
 } from "./gpu.ts";
-export { RenderPlugin } from "./plugin.ts";
+export { RenderFeature } from "./feature.ts";

@@ -25,7 +25,7 @@ A dedicated, zero-dependency math module supporting both ergonomic construction 
 - **`Transform`**: Local `position: vec3()`, `rotation: quat()`, `scale: vec3(1, 1, 1)` stored in SoA `Float32Array` columns with ergonomic view helpers (`t.translate(dx, dy, dz)`, `t.lookAt(target)`, `Transform.fromXYZ(x, y, z)`). Declares `requires: [() => GlobalTransform()]`.
 - **`GlobalTransform`**: Computed world-space `Mat4` (16 floats in SoA storage), read-only for gameplay systems and consumed by rendering, audio, and physics.
 
-### Propagation System (`TransformPlugin`)
+### Propagation System (`TransformFeature`)
 - Runs in `PostUpdate`.
 - Traverses root entities and `ChildOf` hierarchies using `changed(Transform)` dirty tracking so static subtrees do zero matrix math.
 - Supports a zero-copy native C fast path when entity counts exceed a threshold.

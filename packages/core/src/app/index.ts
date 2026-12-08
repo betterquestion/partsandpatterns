@@ -14,8 +14,12 @@ export {
   inState,
   NextState,
   nextState,
+  notInState,
   State,
   state,
+  whenAll,
+  whenAny,
+  whenNot,
   type RunCondition,
   type StateDef
 } from "./state.ts";
@@ -73,13 +77,14 @@ export {
 } from "./fibers.ts";
 export {
   createGame,
+  Feature,
   Game,
   mountNativeApp,
-  Plugin,
+  type FeatureClass,
   type GameOptions,
   type HotReloadOptions,
   type HotReloadResult,
   type NativeAppHooks,
-  type PluginClass,
-  type ZeroArgPluginClass
+  type SystemSetConfig,
+  type ZeroArgFeatureClass
 } from "./game.ts";

@@ -10,7 +10,7 @@ import {
   GamepadButton,
   GamepadConnectedEvent,
   Gamepads,
-  InputPlugin,
+  InputFeature,
   Keyboard,
   Mouse,
   MouseButton,
@@ -29,7 +29,7 @@ describe("sdl-ts/input", () => {
 
     const game = createGame({ mode: "test", fixedDt: 1 / 60 })
       .insertResource(PlatformResource, platform)
-      .use(InputPlugin)
+      .use(InputFeature)
       .addSystem(FixedUpdate, system({ kb: Keyboard }, ({ kb }) => {
         if(kb.fixedJustPressed(ScanCode.Space)) fixedJumpPresses++;
       }))
@@ -93,7 +93,7 @@ describe("sdl-ts/input", () => {
     const platform = createHeadlessPlatform();
     const game = createGame({ mode: "test" })
       .insertResource(PlatformResource, platform)
-      .use(InputPlugin)
+      .use(InputFeature)
       .start();
 
     const kb = game.world.requireResource(Keyboard);
@@ -130,7 +130,7 @@ describe("sdl-ts/input", () => {
     let sawJumpInSystem = false;
     const game2 = createGame({ mode: "test" })
       .insertResource(PlatformResource, dpiPlat)
-      .use(InputPlugin)
+      .use(InputFeature)
       .use(ControlsRes)
       .addSystem(
         Update,
@@ -149,6 +149,6 @@ describe("sdl-ts/input", () => {
     expect(sawJumpInSystem).toBe(true);
     expect(game2.world.requireResource(ControlsRes).down("jump")).toBe(true);
     expect(game2.world.requireResource(ControlsRes.token).down("jump")).toBe(true);
-    expect(ControlsRes.plugin).toBe(ControlsRes);
+    expect(ControlsRes.feature).toBe(ControlsRes);
   });
 });

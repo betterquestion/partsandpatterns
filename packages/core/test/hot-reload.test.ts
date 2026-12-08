@@ -1,14 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { createGame, ErrorHandler, fiber, Fibers, fiberSlot, mountNativeApp, Startup, system, Update } from "../src/app/index.ts";
-import { AssetPlugin, Assets, AssetServer, TextAsset } from "../src/assets/index.ts";
+import { AssetFeature, Assets, AssetServer, TextAsset } from "../src/assets/index.ts";
 import { createDevRuntimePreamble, devTransformUserSource } from "../src/cli/dev-hot-reload.ts";
 import { Commands, Component, defineResource, f32, i32, mut, query, type Entity } from "../src/ecs/index.ts";
-import { InputPlugin, Keyboard, ScanCode } from "../src/input/index.ts";
+import { InputFeature, Keyboard, ScanCode } from "../src/input/index.ts";
 import { Quat } from "../src/math/index.ts";
 import { createHeadlessPlatform, MemoryFilesystem, PlatformResource } from "../src/platform/index.ts";
-import { HeadlessRenderBackend, RenderBackendResource, RenderPlugin } from "../src/render/index.ts";
+import { HeadlessRenderBackend, RenderBackendResource, RenderFeature } from "../src/render/index.ts";
 import { Time } from "../src/time/index.ts";
-import { GlobalTransform, Transform, TransformPlugin } from "../src/transform/index.ts";
+import { GlobalTransform, Transform, TransformFeature } from "../src/transform/index.ts";
 
 const Counter = Component.Struct("Counter", { value: i32(0) });
 const HeldTag = Component.Tag("HeldTag");
@@ -75,7 +75,7 @@ describe("dev-mode hot-reload", () => {
     expect(game.world.requireResource(ScoreRes).score).toBe(21);
   });
 
-  it("keeps TransformPlugin & RenderPlugin bound to live World and updates Fiber spinBoost (4.0 -> 8.0)", () => {
+  it("keeps TransformFeature & RenderFeature bound to live World and updates Fiber spinBoost (4.0 -> 8.0)", () => {
     const HeroCube = Component.Tag("HeroCube");
     const Spin = Component.Struct("Spin", { speed: f32(1.0) });
     const boostSlot = fiberSlot({ onConflict: "replace" });
@@ -119,10 +119,10 @@ describe("dev-mode hot-reload", () => {
 
       return createGame({ mode: "dev" })
         .insertResource(RenderBackendResource, new HeadlessRenderBackend())
-        .use(AssetPlugin)
-        .use(TransformPlugin)
-        .use(InputPlugin)
-        .use(RenderPlugin)
+        .use(AssetFeature)
+        .use(TransformFeature)
+        .use(InputFeature)
+        .use(RenderFeature)
         .addSystem(Startup, setup)
         .addSystem(Update, update);
     }
@@ -142,10 +142,10 @@ describe("dev-mode hot-reload", () => {
     // Hot-reload with boostMultiplier = 8.0 (exact examples/basic edit!)
     const reloadRes = hooks.onHotReload(makeGame(8.0));
     expect(reloadRes.mode).toBe("hot-swap");
-    // basic::setup + basic::update (plugin systems are untouched!)
+    // basic::setup + basic::update (feature systems are untouched!)
     expect(reloadRes.swappedSystems).toBe(2);
 
-    // Next frame: TransformPlugin::propagate MUST still update liveWorld's GlobalTransform!
+    // Next frame: TransformFeature::propagate MUST still update liveWorld's GlobalTransform!
     hooks.onFrame(0.1, []);
     const m1 = liveWorld.get(heroEntity!, GlobalTransform)!.matrix.data[0]!;
     expect(m1).not.toBeCloseTo(m0, 4);
@@ -248,7 +248,7 @@ const slot = fiberSlot({ onConflict: "replace" });
     const platform = createHeadlessPlatform({ fs });
     const game = createGame({ mode: "dev" })
       .insertResource(PlatformResource, platform)
-      .use(AssetPlugin);
+      .use(AssetFeature);
 
     const hooks = mountNativeApp(game);
     const server = game.world.requireResource(AssetServer);

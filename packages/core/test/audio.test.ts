@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createGame } from "../src/app/index.ts";
-import { AssetPlugin, AssetServer } from "../src/assets/index.ts";
+import { AssetFeature, AssetServer } from "../src/assets/index.ts";
 import {
   AudioBackendResource,
   AudioBus,
@@ -8,7 +8,7 @@ import {
   AudioClip,
   AudioListener,
   AudioPlayer,
-  AudioPlugin,
+  AudioFeature,
   computeSpatialMix,
   createChordClip,
   createToneClip,
@@ -16,7 +16,7 @@ import {
   SpatialAudio
 } from "../src/audio/index.ts";
 import { AppLifecyclePhase, PlatformResource } from "../src/platform/index.ts";
-import { Transform, TransformPlugin } from "../src/transform/index.ts";
+import { Transform, TransformFeature } from "../src/transform/index.ts";
 
 describe("sdl-ts/audio", () => {
   it("generates procedural tone and chord clips with valid PCM bounds", () => {
@@ -61,10 +61,10 @@ describe("sdl-ts/audio", () => {
   it("manages mixer buses, spatial audio, despawn-on-finish, and background auto-pause", () => {
     const backend = new HeadlessAudioBackend();
     const game = createGame()
-      .use(AssetPlugin)
-      .use(TransformPlugin)
+      .use(AssetFeature)
+      .use(TransformFeature)
       .insertResource(AudioBackendResource, backend)
-      .use(AudioPlugin);
+      .use(AudioFeature);
 
     game.start();
 
