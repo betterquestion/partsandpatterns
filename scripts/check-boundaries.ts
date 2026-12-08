@@ -18,7 +18,7 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   render: ["app", "ecs", "math", "assets", "transform", "platform"],
   audio: ["app", "ecs", "assets", "transform", "platform"],
   ui: ["app", "ecs", "math", "input", "render", "platform"],
-  diagnostics: ["app", "ecs", "render"]
+  diagnostics: ["app", "ecs", "math", "time", "render"]
 };
 
 const IMPORT_RE = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
