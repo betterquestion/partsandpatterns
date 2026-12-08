@@ -1,10 +1,14 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build as esbuild } from "esbuild";
 import { assertNativeHostBuilt } from "../native/index.ts";
 import type { TsdlConfig } from "./config.ts";
+
+const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 
 interface CliArgs {
   readonly command: "run" | "build",
@@ -21,7 +25,7 @@ interface CliArgs {
 }
 
 function printHelp(): void {
-  console.log("Usage: bun tsdl [run|build] [options]");
+  console.log("Usage: tsdl [run|build] [options]");
   console.log("");
   console.log("Options:");
   console.log("  --root <dir>       Project root directory (default: cwd)");
@@ -110,12 +114,29 @@ async function loadProjectConfig(rootDir: string): Promise<TsdlConfig> {
   const candidates = ["tsdl.config.ts", "tsdl.config.js", "sdl-ts.config.ts"];
   for(const filename of candidates) {
     const full = join(rootDir, filename);
-    if(existsSync(full)) {
-      const mod = await import(pathToFileURL(full).href) as { default?: TsdlConfig };
+    if(!existsSync(full)) continue;
+
+    // Bundle config with esbuild so TypeScript configs load on all Node and Bun versions
+    const tempDir = join(tmpdir(), `tsdl-cfg-${process.pid}-${Date.now()}`);
+    mkdirSync(tempDir, { recursive: true });
+    const outFile = join(tempDir, "config.mjs");
+    try {
+      await esbuild({
+        entryPoints: [full],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        target: "es2022",
+        outfile: outFile,
+        logLevel: "silent"
+      });
+      const mod = await import(pathToFileURL(outFile).href) as { default?: TsdlConfig };
       if(!mod.default || typeof mod.default !== "object") {
         throw new Error(`Config file "${full}" must default-export a TsdlConfig object (use defineConfig({...})).`);
       }
       return mod.default;
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   }
   return {};
@@ -151,9 +172,9 @@ async function main(): Promise<void> {
   const saveDir = resolve(args.rootDir, args.saveDir ?? config.saveDir ?? ".tsdl-save");
   const plugins = [...(config.plugins ?? []), ...args.plugins];
 
-  const appModulePath = resolve(import.meta.dir, "..", "app", "index.ts");
-  const diagModulePath = resolve(import.meta.dir, "..", "diagnostics", "index.ts");
-  const renderModulePath = resolve(import.meta.dir, "..", "render", "index.ts");
+  const appModulePath = resolve(CLI_DIR, "..", "app", "index.ts");
+  const diagModulePath = resolve(CLI_DIR, "..", "diagnostics", "index.ts");
+  const renderModulePath = resolve(CLI_DIR, "..", "render", "index.ts");
 
   const bootstrapSource = `
 import * as entryModule from ${JSON.stringify(entryAbs)};
@@ -205,19 +226,18 @@ hooks.onShutdown = () => {
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
   try {
-    const buildResult = await Bun.build({
-      entrypoints: [bootstrapFile],
-      outdir: outDir,
-      naming: bundleName,
-      target: "browser",
-      format: "iife"
-    });
-
-    if(!buildResult.success) {
-      console.error("[tsdl] Failed to compile TypeScript entrypoint:");
-      for(const log of buildResult.logs) {
-        console.error(log);
-      }
+    try {
+      await esbuild({
+        entryPoints: [bootstrapFile],
+        bundle: true,
+        platform: "browser",
+        format: "iife",
+        target: "es2022",
+        outfile: bundlePath,
+        absWorkingDir: args.rootDir
+      });
+    } catch (err) {
+      console.error("[tsdl] Failed to compile TypeScript entrypoint:", err);
       process.exit(1);
     }
 
@@ -244,14 +264,12 @@ hooks.onShutdown = () => {
       hostArgs.push("--plugin", resolve(args.rootDir, plugin));
     }
 
-    const proc = Bun.spawnSync([hostBin, ...hostArgs], {
+    const proc = spawnSync(hostBin, hostArgs, {
       cwd: args.rootDir,
-      stdout: "inherit",
-      stderr: "inherit",
-      stdin: "inherit"
+      stdio: "inherit"
     });
 
-    process.exit(proc.exitCode);
+    process.exit(proc.status ?? 1);
   } finally {
     if(args.command === "run") {
       rmSync(outDir, { recursive: true, force: true });

@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dir, "..");
 const coreSrc = join(repoRoot, "packages", "core", "src");
+const nativeSrc = join(repoRoot, "packages", "native", "src");
 
 // One-way module dependency DAG from README.md
 const ALLOWED_DEPS: Record<string, readonly string[]> = {
@@ -45,7 +46,18 @@ function getModuleName(filePath: string): string | null {
 }
 
 const files = walkTsFiles(coreSrc);
+const nativeFiles = walkTsFiles(nativeSrc);
 const violations: string[] = [];
+
+const BUN_ONLY_RE = /\bBun\.|import\.meta\.dir|#!\/usr\/bin\/env\s+bun\b/;
+
+for(const file of [...files, ...nativeFiles]) {
+  const content = readFileSync(file, "utf8");
+  const relFile = relative(repoRoot, file).replaceAll("\\", "/");
+  if(BUN_ONLY_RE.test(content)) {
+    violations.push(`${relFile}: forbidden Bun-only API/shebang in end-user package source (use standard Node/ESM APIs)`);
+  }
+}
 
 for(const file of files) {
   const fromModule = getModuleName(file);

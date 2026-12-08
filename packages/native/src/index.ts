@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface NativeArtifactManifest {
   readonly name: string,
@@ -10,7 +11,7 @@ export interface NativeArtifactManifest {
   readonly builtAt: string
 }
 
-const PACKAGE_ROOT = resolve(import.meta.dir, "..");
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = join(PACKAGE_ROOT, "dist");
 const MANIFEST_PATH = join(DIST_DIR, "artifact.json");
 

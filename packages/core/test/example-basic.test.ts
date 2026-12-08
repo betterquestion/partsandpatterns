@@ -40,6 +40,35 @@ describe("tsdl CLI & examples/basic", () => {
     expect(summary.triangles).toBeGreaterThan(100);
   });
 
+  it("also runs examples/basic under Node.js (runtime-agnostic CLI)", () => {
+    const nodeBin = Bun.which("node");
+    if(!nodeBin) return;
+
+    const cliPath = resolve(repoRoot, "packages", "core", "src", "cli", "index.ts");
+    const proc = Bun.spawnSync(
+      [nodeBin, cliPath, "--frames", "5", "--summary"],
+      {
+        cwd: basicDir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+      }
+    );
+
+    if(proc.exitCode !== 0) {
+      throw new Error(`node tsdl failed:\n${proc.stderr.toString("utf8")}`);
+    }
+
+    const summary = JSON.parse(proc.stdout.toString("utf8").trim()) as {
+      entry: string,
+      frames: number,
+      entities: number
+    };
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(5);
+    expect(summary.entities).toBe(7);
+  });
+
   it("fails with a clear error when the entrypoint does not default-export a Game", () => {
     const tmp = mkdtempSync(join(tmpdir(), "tsdl-bad-entry-"));
     try {

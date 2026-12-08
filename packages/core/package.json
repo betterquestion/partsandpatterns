@@ -24,7 +24,8 @@
     "./diagnostics": "./src/diagnostics/index.ts"
   },
   "dependencies": {
-    "@sdl-ts/native": "workspace:*"
+    "@sdl-ts/native": "workspace:*",
+    "esbuild": "^0.28.2"
   },
   "scripts": {
     "build": "bun x tsc -p tsconfig.json --noEmit",
