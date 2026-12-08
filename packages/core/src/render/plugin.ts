@@ -2,7 +2,7 @@ import { PostUpdate, Render, system, type Game, type Plugin } from "../app/index
 import { Assets, AssetServer } from "../assets/index.ts";
 import { mut, query } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec3, BoundingSphere } from "../math/index.ts";
-import { PlatformResource } from "../platform/index.ts";
+import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
 import { ChildOf, GlobalTransform } from "../transform/index.ts";
 import {
   AmbientLight,
@@ -43,6 +43,18 @@ export const RenderPlugin: Plugin = {
     assets.ensureStore(Mesh);
     assets.ensureStore(Material);
     assets.ensureStore(Texture);
+
+    // Register native SDL3_image Texture loader when running inside the native host
+    assets.registerLoader(Texture, async (path, fs) => {
+      const bytes = await fs.readAssetBytes(path);
+      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
+        image?: { decode(data: Uint8Array): { width: number, height: number, pixels: Uint8Array } }
+      }) | undefined;
+      if(!host?.image) {
+        throw new Error(`Texture decoding for "${path}" requires the native SDL3_image host`);
+      }
+      return host.image.decode(bytes);
+    });
 
     if(!game.world.hasResource(AmbientLight)) {
       game.insertResource(AmbientLight, AmbientLight.defaultFactory!());
@@ -109,6 +121,7 @@ export const RenderPlugin: Plugin = {
           platform: PlatformResource,
           meshes: Assets(Mesh),
           materials: Assets(Material),
+          textures: Assets(Texture),
           ambient: AmbientLight,
           backend: RenderBackendResource,
           renderGraph: RenderGraphResource,
@@ -125,6 +138,7 @@ export const RenderPlugin: Plugin = {
           platform,
           meshes,
           materials,
+          textures,
           ambient,
           backend,
           renderGraph,
@@ -137,7 +151,7 @@ export const RenderPlugin: Plugin = {
           dirLights,
           ptLights
         }) => {
-          // 1. Prepare: upload dirty meshes to GPU backend
+          // 1. Prepare: upload dirty meshes & textures to GPU backend
           const dirtyMeshes = meshes.dirtyHandles();
           for(let i = 0; i < dirtyMeshes.length; i++) {
             const h = dirtyMeshes[i]!;
@@ -145,6 +159,14 @@ export const RenderPlugin: Plugin = {
             if(data) backend.uploadMesh(h, data);
           }
           meshes.clearDirty();
+
+          const dirtyTextures = textures.dirtyHandles();
+          for(let i = 0; i < dirtyTextures.length; i++) {
+            const h = dirtyTextures[i]!;
+            const data = textures.get(h);
+            if(data) backend.uploadTexture(h, data);
+          }
+          textures.clearDirty();
           materials.clearDirty();
 
           // 2. Extract cameras

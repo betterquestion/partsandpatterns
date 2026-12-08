@@ -150,6 +150,56 @@ export function createPlaneMesh(width = 1, depth = 1): MeshData {
   return createMeshData(positions, normals, uvs, indices);
 }
 
+/** Procedural XY quad centered at the origin with +Z normal (for 2D Sprites). */
+export function createQuadMesh(width = 1, height = 1): MeshData {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const positions = new Float32Array([
+    -hw, -hh, 0,
+    hw, -hh, 0,
+    hw, hh, 0,
+    -hw, hh, 0
+  ]);
+  const normals = new Float32Array([
+    0, 0, 1,
+    0, 0, 1,
+    0, 0, 1,
+    0, 0, 1
+  ]);
+  const uvs = new Float32Array([
+    0, 1,
+    1, 1,
+    1, 0,
+    0, 0
+  ]);
+  const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+  return createMeshData(positions, normals, uvs, indices);
+}
+
+/** Procedural RGBA8 checkerboard texture. */
+export function createCheckerboardTexture(
+  size = 256,
+  cells = 8,
+  colorA: readonly [number, number, number, number] = [44, 56, 78, 255],
+  colorB: readonly [number, number, number, number] = [28, 37, 54, 255]
+): TextureData {
+  const pixels = new Uint8Array(size * size * 4);
+  const cellSize = Math.max(1, Math.floor(size / cells));
+  for(let y = 0; y < size; y++) {
+    const cy = Math.floor(y / cellSize);
+    for(let x = 0; x < size; x++) {
+      const cx = Math.floor(x / cellSize);
+      const c = ((cx + cy) & 1) === 0 ? colorA : colorB;
+      const idx = (y * size + x) * 4;
+      pixels[idx] = c[0];
+      pixels[idx + 1] = c[1];
+      pixels[idx + 2] = c[2];
+      pixels[idx + 3] = c[3];
+    }
+  }
+  return { width: size, height: size, pixels };
+}
+
 /** Procedural UV sphere centered at the origin. */
 export function createSphereMesh(radius = 0.5, segments = 24, rings = 16): MeshData {
   const pos: number[] = [];

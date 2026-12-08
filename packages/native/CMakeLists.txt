@@ -42,6 +42,29 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(SDL3)
 
+# --- SDL3_image (pinned release-3.2.6, built-in STB PNG/JPG/BMP/TGA decoders) ---
+set(SDLIMAGE_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_STATIC ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_TESTS OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_VENDORED OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_AVIF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_JXL OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_TIF OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_WEBP OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_BACKEND_STB ON CACHE BOOL "" FORCE)
+set(SDLIMAGE_BACKEND_IMAGEIO OFF CACHE BOOL "" FORCE)
+set(SDLIMAGE_BACKEND_WIC OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+  SDL3_image
+  GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
+  GIT_TAG d78dd65454f442bfdbc373201165f1ef579484ab # release-3.2.6
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(SDL3_image)
+
 # --- Optional libcurl for native HTTP ---
 find_package(CURL QUIET)
 
@@ -62,6 +85,7 @@ target_link_libraries(sdl-ts-host
   PRIVATE
     qjs
     SDL3::SDL3-static
+    SDL3_image::SDL3_image-static
 )
 
 if(CURL_FOUND)

@@ -1,8 +1,10 @@
 export {
   computeMeshBounds,
+  createCheckerboardTexture,
   createCubeMesh,
   createMeshData,
   createPlaneMesh,
+  createQuadMesh,
   createSphereMesh,
   Mesh,
   packMeshVertices,

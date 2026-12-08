@@ -11,7 +11,7 @@
     "build:native": "bun --filter @sdl-ts/native build",
     "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
     "example:basic": "bun --cwd examples/basic tsdl",
-    "test": "bun test",
+    "test": "bun test packages/core/test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
     "lint:fix": "bun x oxlint --fix",

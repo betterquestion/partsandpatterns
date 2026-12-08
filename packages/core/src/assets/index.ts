@@ -223,6 +223,22 @@ export class AssetStore<T = unknown> {
   }
 }
 
+export interface ParsedAssetPath {
+  readonly filePath: string,
+  readonly subAsset: string | undefined
+}
+
+export function parseAssetPath(path: string): ParsedAssetPath {
+  const hashIdx = path.indexOf("#");
+  if(hashIdx === -1) {
+    return { filePath: path, subAsset: undefined };
+  }
+  return {
+    filePath: path.slice(0, hashIdx),
+    subAsset: path.slice(hashIdx + 1) || undefined
+  };
+}
+
 export type AssetLoader<T> = (path: string, fs: PlatformFilesystem) => Promise<T>;
 
 interface PendingCompletion {
@@ -306,10 +322,11 @@ export class AssetServerImpl {
 
     this.byKey.set(key, tracked);
     this.byHandle.set(`${type.id}:${handle}`, tracked);
-    let pathList = this.byPath.get(path);
+    const { filePath } = parseAssetPath(path);
+    let pathList = this.byPath.get(filePath);
     if(!pathList) {
       pathList = [];
-      this.byPath.set(path, pathList);
+      this.byPath.set(filePath, pathList);
     }
     pathList.push(tracked);
 

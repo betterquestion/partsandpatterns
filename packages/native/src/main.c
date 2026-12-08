@@ -5,6 +5,7 @@
 
 #include "quickjs.h"
 #include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
 
 #include <errno.h>
 #include <stdbool.h>
@@ -451,6 +452,87 @@ static const uint32_t *get_u32_view(JSContext *ctx, JSValueConst val, JSValue *o
   return (const uint32_t *)(raw + byte_offset);
 }
 
+static const uint8_t *get_u8_view(JSContext *ctx, JSValueConst val, JSValue *out_ab, size_t *out_count) {
+  size_t byte_offset = 0, byte_len = 0, bpe = 0;
+  *out_ab = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_len, &bpe);
+  if (JS_IsException(*out_ab)) return NULL;
+  size_t ab_size = 0;
+  uint8_t *raw = JS_GetArrayBuffer(ctx, &ab_size, *out_ab);
+  if (!raw) {
+    JS_FreeValue(ctx, *out_ab);
+    *out_ab = JS_UNDEFINED;
+    return NULL;
+  }
+  *out_count = byte_len;
+  return raw + byte_offset;
+}
+
+static JSValue js_image_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_ThrowTypeError(ctx, "image.decode requires a Uint8Array");
+  JSValue ab = JS_UNDEFINED;
+  size_t len = 0;
+  const uint8_t *bytes = get_u8_view(ctx, argv[0], &ab, &len);
+  if (!bytes || len == 0) {
+    if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    return JS_ThrowTypeError(ctx, "Expected non-empty Uint8Array");
+  }
+  SDL_IOStream *io = SDL_IOFromConstMem(bytes, len);
+  SDL_Surface *loaded = io ? IMG_Load_IO(io, true) : NULL;
+  JS_FreeValue(ctx, ab);
+  if (!loaded) {
+    return JS_ThrowInternalError(ctx, "SDL3_image decode failed: %s", SDL_GetError());
+  }
+  SDL_Surface *rgba = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32);
+  SDL_DestroySurface(loaded);
+  if (!rgba) {
+    return JS_ThrowInternalError(ctx, "Failed to convert decoded image to RGBA32: %s", SDL_GetError());
+  }
+
+  uint32_t w = (uint32_t)rgba->w;
+  uint32_t h = (uint32_t)rgba->h;
+  size_t row_bytes = (size_t)w * 4;
+  size_t total_bytes = row_bytes * (size_t)h;
+  uint8_t *packed = (uint8_t *)malloc(total_bytes);
+  if (!packed) {
+    SDL_DestroySurface(rgba);
+    return JS_ThrowOutOfMemory(ctx);
+  }
+  for (uint32_t y = 0; y < h; y++) {
+    memcpy(packed + y * row_bytes, (const uint8_t *)rgba->pixels + y * (size_t)rgba->pitch, row_bytes);
+  }
+  SDL_DestroySurface(rgba);
+
+  JSValue pixels_u8 = make_uint8_array(ctx, packed, total_bytes);
+  free(packed);
+  if (JS_IsException(pixels_u8)) return pixels_u8;
+
+  JSValue obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, obj, "width", JS_NewUint32(ctx, w));
+  JS_SetPropertyStr(ctx, obj, "height", JS_NewUint32(ctx, h));
+  JS_SetPropertyStr(ctx, obj, "pixels", pixels_u8);
+  return obj;
+}
+
+static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 4) return JS_FALSE;
+  uint32_t tex_id = 0, w = 0, h = 0;
+  if (JS_ToUint32(ctx, &tex_id, argv[0]) != 0) return JS_EXCEPTION;
+  if (JS_ToUint32(ctx, &w, argv[1]) != 0) return JS_EXCEPTION;
+  if (JS_ToUint32(ctx, &h, argv[2]) != 0) return JS_EXCEPTION;
+  JSValue ab = JS_UNDEFINED;
+  size_t len = 0;
+  const uint8_t *pixels = get_u8_view(ctx, argv[3], &ab, &len);
+  if (!pixels || len < (size_t)w * (size_t)h * 4) {
+    if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    return JS_FALSE;
+  }
+  bool ok = sdlts_gpu_upload_texture(tex_id, w, h, pixels);
+  JS_FreeValue(ctx, ab);
+  return JS_NewBool(ctx, ok);
+}
+
 static JSValue js_gpu_is_available(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val; (void)argc; (void)argv;
   return JS_NewBool(ctx, sdlts_gpu_is_available());
@@ -505,13 +587,17 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
   (void)this_val;
   if (argc < 3) return JS_UNDEFINED;
   uint32_t mesh_id = 0;
+  uint32_t base_tex_id = 0;
   if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
+  if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
+    JS_ToUint32(ctx, &base_tex_id, argv[3]);
+  }
   JSValue m_ab = JS_UNDEFINED, mat_ab = JS_UNDEFINED;
   size_t m_n = 0, mat_n = 0;
   const float *model = get_f32_view(ctx, argv[1], &m_ab, &m_n);
   const float *mat = model ? get_f32_view(ctx, argv[2], &mat_ab, &mat_n) : NULL;
   if (model && mat && m_n >= 16 && mat_n >= 12) {
-    sdlts_gpu_draw_mesh(mesh_id, model, mat);
+    sdlts_gpu_draw_mesh(mesh_id, model, mat, base_tex_id);
   }
   if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
   if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
@@ -580,11 +666,16 @@ static void install_host_bindings(JSContext *ctx) {
   JSValue gpu_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "uploadTexture", JS_NewCFunction(ctx, js_gpu_upload_texture, "uploadTexture", 4));
   JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 7));
-  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 4));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));
   JS_SetPropertyStr(ctx, host_obj, "gpu", gpu_obj);
+
+  JSValue img_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, img_obj, "decode", JS_NewCFunction(ctx, js_image_decode, "decode", 1));
+  JS_SetPropertyStr(ctx, host_obj, "image", img_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);

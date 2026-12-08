@@ -4,8 +4,10 @@ import { AssetPlugin, Assets, AssetServer } from "../src/assets/index.ts";
 import { Color } from "../src/math/index.ts";
 import {
   camera3D,
+  createCheckerboardTexture,
   createCubeMesh,
   createPlaneMesh,
+  createQuadMesh,
   createSphereMesh,
   DirectionalLight,
   HeadlessRenderBackend,
@@ -21,6 +23,7 @@ import {
   RenderStats,
   Sprite,
   StandardMaterial,
+  Texture,
   Visibility
 } from "../src/render/index.ts";
 import { ChildOf, Transform, TransformPlugin } from "../src/transform/index.ts";
@@ -38,6 +41,13 @@ describe("sdl-ts/render", () => {
 
     const plane = createPlaneMesh(4, 4);
     expect(plane.indexCount).toBe(6);
+
+    const quad = createQuadMesh(2, 3);
+    expect(quad.indexCount).toBe(6);
+
+    const tex = createCheckerboardTexture(16, 4);
+    expect(tex.width).toBe(16);
+    expect(tex.pixels.length).toBe(16 * 16 * 4);
 
     const sphere = createSphereMesh(1, 12, 8);
     expect(sphere.vertexCount).toBe(13 * 9);
@@ -61,7 +71,12 @@ describe("sdl-ts/render", () => {
 
     const assets = game.world.requireResource(AssetServer);
     const cubeHandle = assets.add(Mesh, createCubeMesh(1));
-    const opaqueMat = assets.add(Material, StandardMaterial({ baseColor: Color.hex(0x3b82f6), roughness: 0.4 }));
+    const checkerHandle = assets.add(Texture, createCheckerboardTexture(16, 4));
+    const opaqueMat = assets.add(Material, StandardMaterial({
+      baseColor: Color.hex(0x3b82f6),
+      baseColorTexture: checkerHandle,
+      roughness: 0.4
+    }));
     const glassMat = assets.add(Material, StandardMaterial({ baseColor: Color.srgb(1, 1, 1, 0.5), alphaMode: "blend" }));
 
     // Camera at (0, 2, 6) looking at origin
@@ -102,6 +117,7 @@ describe("sdl-ts/render", () => {
 
     expect(customPassLog).toEqual(["ran"]);
     expect(backend.uploadedMeshes.has(cubeHandle)).toBe(true);
+    expect(backend.uploadedTextures.has(checkerHandle)).toBe(true);
     expect(backend.lastPacket).not.toBeNull();
     expect(backend.lastPacket!.opaqueMeshes.length).toBe(1);
     expect(backend.lastPacket!.transparentMeshes.length).toBe(2);

@@ -24,6 +24,8 @@ struct MaterialUniforms {
 @group(1) @binding(0) var<uniform> u_frame: FrameUniforms;
 @group(1) @binding(1) var<uniform> u_draw: DrawUniforms;
 
+@group(2) @binding(0) var u_base_tex: texture_2d<f32>;
+
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
 
@@ -61,10 +63,35 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
+  let dims = vec2<f32>(textureDimensions(tex, 0));
+  let max_coord = vec2<i32>(textureDimensions(tex, 0)) - vec2<i32>(1, 1);
+  let wrapped = fract(uv);
+  let fcoord = wrapped * dims - vec2<f32>(0.5, 0.5);
+  let base = vec2<i32>(floor(fcoord));
+  let frac = fract(fcoord);
+
+  let c00 = clamp(base, vec2<i32>(0, 0), max_coord);
+  let c10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord);
+  let c01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord);
+  let c11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0, 0), max_coord);
+
+  let t00 = textureLoad(tex, c00, 0);
+  let t10 = textureLoad(tex, c10, 0);
+  let t01 = textureLoad(tex, c01, 0);
+  let t11 = textureLoad(tex, c11, 0);
+
+  let top = mix(t00, t10, frac.x);
+  let bot = mix(t01, t11, frac.x);
+  return mix(top, bot, frac.y);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  let albedo = u_material.base_color.rgb;
-  let alpha = u_material.base_color.a;
+  let tex_srgb = sample_bilinear(u_base_tex, in.uv);
+  let tex_linear = pow(tex_srgb.rgb, vec3<f32>(2.2));
+  let albedo = u_material.base_color.rgb * tex_linear;
+  let alpha = u_material.base_color.a * tex_srgb.a;
   let emissive = u_material.emissive_and_metallic.rgb;
   let metallic = clamp(u_material.emissive_and_metallic.w, 0.0, 1.0);
   let roughness = clamp(u_material.roughness_and_unlit.x, 0.05, 1.0);

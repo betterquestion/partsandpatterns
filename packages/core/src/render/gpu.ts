@@ -2,7 +2,7 @@ import { defineResource, type Handle } from "../ecs/index.ts";
 import type { Color, Mat4, Vec3 } from "../math/index.ts";
 import { getNativeHostGlobal } from "../platform/index.ts";
 import type { StandardMaterialData } from "./material.ts";
-import { packMeshVertices, type MeshData } from "./mesh.ts";
+import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
 
 export interface ExtractedCamera {
   readonly kind: "3d" | "2d",
@@ -75,6 +75,7 @@ export const RenderStats = defineResource<RenderStatsData>("RenderStats", () => 
 export interface RenderBackend {
   readonly name: string,
   uploadMesh(handle: Handle<MeshData>, mesh: MeshData): void,
+  uploadTexture(handle: Handle<TextureData>, texture: TextureData): void,
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void
 }
 
@@ -116,10 +117,15 @@ export class RenderGraph {
 export class HeadlessRenderBackend implements RenderBackend {
   readonly name = "headless";
   readonly uploadedMeshes = new Map<number, MeshData>();
+  readonly uploadedTextures = new Map<number, TextureData>();
   lastPacket: RenderFramePacket | null = null;
 
   uploadMesh(handle: Handle<MeshData>, mesh: MeshData): void {
     this.uploadedMeshes.set(handle, mesh);
+  }
+
+  uploadTexture(handle: Handle<TextureData>, texture: TextureData): void {
+    this.uploadedTextures.set(handle, texture);
   }
 
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void {
@@ -153,6 +159,7 @@ export class HeadlessRenderBackend implements RenderBackend {
 export interface NativeHostGpuBinding {
   isAvailable(): boolean,
   uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
+  uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
   beginFrame(
     clearR: number,
     clearG: number,
@@ -162,7 +169,7 @@ export interface NativeHostGpuBinding {
     cameraPos: Float32Array,
     lights: Float32Array
   ): boolean,
-  drawMesh(meshId: number, model: Float32Array, material: Float32Array): void,
+  drawMesh(meshId: number, model: Float32Array, material: Float32Array, baseTexId?: number): void,
   drawGizmoLines(vertices: Float32Array): void,
   endFrame(): void
 }
@@ -185,11 +192,15 @@ const scratchLights = new Float32Array(16);
 // [8..11]: roughness, unlit, 0, 0
 const scratchMaterial = new Float32Array(12);
 
+const SPRITE_QUAD_MESH_ID = 0xfffffffe;
+const scratchSpriteModel = new Float32Array(16);
+
 /** Native SDL_GPU render backend bridging RenderFramePacket to `__sdlTsHost.gpu`. */
 export class NativeGpuRenderBackend implements RenderBackend {
   readonly name = "sdl-gpu";
   private readonly gpu: NativeHostGpuBinding;
   private readonly meshTris = new Map<number, number>();
+  private spriteQuadUploaded = false;
 
   constructor(gpu: NativeHostGpuBinding) {
     this.gpu = gpu;
@@ -199,6 +210,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
     const packed = packMeshVertices(mesh);
     this.gpu.uploadMesh(handle, packed, mesh.indices);
     this.meshTris.set(handle, Math.floor(mesh.indexCount / 3));
+  }
+
+  uploadTexture(handle: Handle<TextureData>, texture: TextureData): void {
+    this.gpu.uploadTexture(handle, texture.width, texture.height, texture.pixels);
   }
 
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void {
@@ -272,7 +287,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchMaterial[10] = 0;
       scratchMaterial[11] = 0;
 
-      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial);
+      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0);
       draws++;
       tris += this.meshTris.get(d.meshHandle) ?? 0;
     }
@@ -292,9 +307,45 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchMaterial[10] = 0;
       scratchMaterial[11] = 0;
 
-      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial);
+      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0);
       draws++;
       tris += this.meshTris.get(d.meshHandle) ?? 0;
+    }
+
+    if(packet.sprites.length > 0) {
+      if(!this.spriteQuadUploaded) {
+        const quad = createQuadMesh(1, 1);
+        this.gpu.uploadMesh(SPRITE_QUAD_MESH_ID, packMeshVertices(quad), quad.indices);
+        this.spriteQuadUploaded = true;
+      }
+      for(let i = 0; i < packet.sprites.length; i++) {
+        const sp = packet.sprites[i]!;
+        scratchSpriteModel.set(sp.modelMatrix.data);
+        // Scale local X/Y basis by sprite width/height
+        scratchSpriteModel[0] = scratchSpriteModel[0]! * sp.width;
+        scratchSpriteModel[1] = scratchSpriteModel[1]! * sp.width;
+        scratchSpriteModel[2] = scratchSpriteModel[2]! * sp.width;
+        scratchSpriteModel[4] = scratchSpriteModel[4]! * sp.height;
+        scratchSpriteModel[5] = scratchSpriteModel[5]! * sp.height;
+        scratchSpriteModel[6] = scratchSpriteModel[6]! * sp.height;
+
+        scratchMaterial[0] = sp.color.r;
+        scratchMaterial[1] = sp.color.g;
+        scratchMaterial[2] = sp.color.b;
+        scratchMaterial[3] = sp.color.a;
+        scratchMaterial[4] = 0;
+        scratchMaterial[5] = 0;
+        scratchMaterial[6] = 0;
+        scratchMaterial[7] = 0;
+        scratchMaterial[8] = 1;
+        scratchMaterial[9] = 1; // unlit
+        scratchMaterial[10] = 0;
+        scratchMaterial[11] = 0;
+
+        this.gpu.drawMesh(SPRITE_QUAD_MESH_ID, scratchSpriteModel, scratchMaterial, sp.textureHandle ?? 0);
+        draws++;
+        tris += 2;
+      }
     }
 
     const gizmoVerts = Math.floor(packet.gizmoVertices.length / 7);

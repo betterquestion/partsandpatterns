@@ -18,6 +18,13 @@ bool sdlts_gpu_upload_mesh(
   size_t index_count
 );
 
+bool sdlts_gpu_upload_texture(
+  uint32_t tex_id,
+  uint32_t width,
+  uint32_t height,
+  const uint8_t *rgba_pixels
+);
+
 bool sdlts_gpu_begin_frame(
   float clear_r,
   float clear_g,
@@ -31,7 +38,8 @@ bool sdlts_gpu_begin_frame(
 void sdlts_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
-  const float *material_12
+  const float *material_12,
+  uint32_t base_tex_id
 );
 
 void sdlts_gpu_draw_gizmo_lines(
