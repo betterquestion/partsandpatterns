@@ -611,24 +611,26 @@ static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int arg
 
 static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
-  if (argc < 7) return JS_FALSE;
+  if (argc < 8) return JS_FALSE;
   double cr = 0, cg = 0, cb = 0, ca = 1;
   JS_ToFloat64(ctx, &cr, argv[0]);
   JS_ToFloat64(ctx, &cg, argv[1]);
   JS_ToFloat64(ctx, &cb, argv[2]);
   JS_ToFloat64(ctx, &ca, argv[3]);
 
-  JSValue vp_ab = JS_UNDEFINED, cam_ab = JS_UNDEFINED, light_ab = JS_UNDEFINED;
-  size_t vp_n = 0, cam_n = 0, light_n = 0;
+  JSValue vp_ab = JS_UNDEFINED, lvp_ab = JS_UNDEFINED, cam_ab = JS_UNDEFINED, light_ab = JS_UNDEFINED;
+  size_t vp_n = 0, lvp_n = 0, cam_n = 0, light_n = 0;
   const float *vp = get_f32_view(ctx, argv[4], &vp_ab, &vp_n);
-  const float *cam = vp ? get_f32_view(ctx, argv[5], &cam_ab, &cam_n) : NULL;
-  const float *lights = cam ? get_f32_view(ctx, argv[6], &light_ab, &light_n) : NULL;
+  const float *lvp = vp ? get_f32_view(ctx, argv[5], &lvp_ab, &lvp_n) : NULL;
+  const float *cam = lvp ? get_f32_view(ctx, argv[6], &cam_ab, &cam_n) : NULL;
+  const float *lights = cam ? get_f32_view(ctx, argv[7], &light_ab, &light_n) : NULL;
 
   bool ok = false;
-  if (vp && cam && lights && vp_n >= 16 && cam_n >= 4 && light_n >= 16) {
-    ok = sdlts_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, cam, lights);
+  if (vp && lvp && cam && lights && vp_n >= 16 && lvp_n >= 16 && cam_n >= 4 && light_n >= 16) {
+    ok = sdlts_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights);
   }
   if (!JS_IsUndefined(vp_ab)) JS_FreeValue(ctx, vp_ab);
+  if (!JS_IsUndefined(lvp_ab)) JS_FreeValue(ctx, lvp_ab);
   if (!JS_IsUndefined(cam_ab)) JS_FreeValue(ctx, cam_ab);
   if (!JS_IsUndefined(light_ab)) JS_FreeValue(ctx, light_ab);
   return JS_NewBool(ctx, ok);
@@ -639,16 +641,20 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
   if (argc < 3) return JS_UNDEFINED;
   uint32_t mesh_id = 0;
   uint32_t base_tex_id = 0;
+  bool cast_shadows = false;
   if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
   if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
     JS_ToUint32(ctx, &base_tex_id, argv[3]);
+  }
+  if (argc >= 5) {
+    cast_shadows = JS_ToBool(ctx, argv[4]) > 0;
   }
   JSValue m_ab = JS_UNDEFINED, mat_ab = JS_UNDEFINED;
   size_t m_n = 0, mat_n = 0;
   const float *model = get_f32_view(ctx, argv[1], &m_ab, &m_n);
   const float *mat = model ? get_f32_view(ctx, argv[2], &mat_ab, &mat_n) : NULL;
   if (model && mat && m_n >= 16 && mat_n >= 12) {
-    sdlts_gpu_draw_mesh(mesh_id, model, mat, base_tex_id);
+    sdlts_gpu_draw_mesh(mesh_id, model, mat, base_tex_id, cast_shadows);
   }
   if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
   if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
@@ -718,8 +724,8 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadTexture", JS_NewCFunction(ctx, js_gpu_upload_texture, "uploadTexture", 4));
-  JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 7));
-  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 4));
+  JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 8));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 5));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));
   JS_SetPropertyStr(ctx, host_obj, "gpu", gpu_obj);

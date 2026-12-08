@@ -1,5 +1,6 @@
 struct FrameUniforms {
   view_proj: mat4x4<f32>,
+  light_view_proj: mat4x4<f32>,
   camera_pos: vec4<f32>,
 };
 
@@ -18,13 +19,14 @@ struct LightUniforms {
 struct MaterialUniforms {
   base_color: vec4<f32>,
   emissive_and_metallic: vec4<f32>,
-  roughness_and_unlit: vec4<f32>,
+  roughness_unlit_shadows: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> u_frame: FrameUniforms;
 @group(1) @binding(1) var<uniform> u_draw: DrawUniforms;
 
 @group(2) @binding(0) var u_base_tex: texture_2d<f32>;
+@group(2) @binding(1) var u_shadow_map: texture_2d<f32>;
 
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
@@ -40,6 +42,7 @@ struct VertexOutput {
   @location(0) world_pos: vec3<f32>,
   @location(1) world_normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
+  @location(3) light_clip_pos: vec4<f32>,
 };
 
 @vertex
@@ -51,6 +54,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
   let normal_world = (u_draw.model * vec4<f32>(in.normal, 0.0)).xyz;
   out.world_normal = normalize(normal_world);
   out.uv = in.uv;
+  out.light_clip_pos = u_frame.light_view_proj * world;
   return out;
 }
 
@@ -86,6 +90,31 @@ fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
   return mix(top, bot, frac.y);
 }
 
+fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
+  let ndc = light_clip.xyz / max(light_clip.w, 0.0001);
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+    return 1.0;
+  }
+  let dims = vec2<i32>(textureDimensions(u_shadow_map, 0));
+  let max_coord = dims - vec2<i32>(1, 1);
+  let center = vec2<i32>(uv * vec2<f32>(dims));
+  let bias = 0.002 + 0.004 * (1.0 - ndotl);
+  let current_depth = ndc.z - bias;
+
+  var lit = 0.0;
+  for (var dy = -1; dy <= 1; dy = dy + 1) {
+    for (var dx = -1; dx <= 1; dx = dx + 1) {
+      let c = clamp(center + vec2<i32>(dx, dy), vec2<i32>(0, 0), max_coord);
+      let stored = textureLoad(u_shadow_map, c, 0).r;
+      if (current_depth <= stored) {
+        lit += 1.0;
+      }
+    }
+  }
+  return lit / 9.0;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let tex_srgb = sample_bilinear(u_base_tex, in.uv);
@@ -94,8 +123,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let alpha = u_material.base_color.a * tex_srgb.a;
   let emissive = u_material.emissive_and_metallic.rgb;
   let metallic = clamp(u_material.emissive_and_metallic.w, 0.0, 1.0);
-  let roughness = clamp(u_material.roughness_and_unlit.x, 0.05, 1.0);
-  let unlit = u_material.roughness_and_unlit.y;
+  let roughness = clamp(u_material.roughness_unlit_shadows.x, 0.05, 1.0);
+  let unlit = u_material.roughness_unlit_shadows.y;
+  let receive_shadows = u_material.roughness_unlit_shadows.z;
 
   if (unlit > 0.5) {
     return vec4<f32>(albedo + emissive, alpha);
@@ -106,15 +136,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let shininess = mix(128.0, 4.0, roughness * roughness);
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-  // Directional light
+  // Directional light + PCF soft shadow
   let l_dir = normalize(-u_lights.dir_and_illum.xyz);
   let dir_strength = u_lights.dir_and_illum.w;
   let dir_color = u_lights.dir_color_and_amb_bright.rgb * dir_strength;
   let ndotl = max(dot(n, l_dir), 0.0);
   let h_dir = normalize(l_dir + v);
   let spec_dir = pow(max(dot(n, h_dir), 0.0), shininess) * (1.0 - roughness * 0.6);
+  var shadow = 1.0;
+  if (receive_shadows > 0.5 && ndotl > 0.0) {
+    shadow = sample_shadow_pcf(in.light_clip_pos, ndotl);
+  }
 
-  var color = (albedo * (1.0 - metallic) * ndotl + f0 * spec_dir * ndotl) * dir_color;
+  var color = (albedo * (1.0 - metallic) * ndotl + f0 * spec_dir * ndotl) * dir_color * shadow;
 
   // Optional point light
   let pt_intensity = u_lights.amb_color_and_pt_intensity.w;

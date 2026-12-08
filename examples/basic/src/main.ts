@@ -16,6 +16,8 @@ import { PlatformResource } from "sdl-ts/platform";
 import {
   AmbientLight,
   camera3D,
+  CastShadows,
+  createCheckerboardTexture,
   createCubeMesh,
   createPlaneMesh,
   createSphereMesh,
@@ -25,8 +27,10 @@ import {
   Mesh3D,
   MeshMaterial,
   PointLight,
+  ReceiveShadows,
   RenderPlugin,
-  StandardMaterial
+  StandardMaterial,
+  Texture
 } from "sdl-ts/render";
 import { Time } from "sdl-ts/time";
 import { ChildOf, Transform, TransformPlugin } from "sdl-ts/transform";
@@ -101,22 +105,27 @@ const setup = system(
       roughness: 0.2,
       metallic: 0.7
     }));
+    const groundTex = assets.add(Texture, createCheckerboardTexture(256, 8, [66, 82, 110, 255], [38, 49, 70, 255]));
     const groundMat = assets.add(Material, StandardMaterial({
-      baseColor: Color.hex(0x1e293b),
+      baseColor: Color.white(),
+      baseColorTexture: groundTex,
       roughness: 0.85,
       metallic: 0.0
     }));
 
-    // Ground plane
+    // Ground plane (textured + receives shadows)
     commands.spawn(
+      ReceiveShadows,
       Mesh3D({ mesh: groundMesh }),
       MeshMaterial({ material: groundMat }),
       Transform.fromXYZ(0, -0.8, 0)
     );
 
-    // Spinning hero cube + orbiting child satellite
+    // Spinning hero cube + orbiting child satellite (cast & receive shadows)
     const hero = commands.spawn(
       HeroCube,
+      CastShadows,
+      ReceiveShadows,
       Spin({ speed: 1.0 }),
       Mesh3D({ mesh: cubeMesh }),
       MeshMaterial({ material: heroMat }),
@@ -125,6 +134,8 @@ const setup = system(
 
     commands.spawn(
       ChildOf(hero),
+      CastShadows,
+      ReceiveShadows,
       Spin({ speed: -2.2 }),
       Mesh3D({ mesh: miniCubeMesh }),
       MeshMaterial({ material: satelliteMat }),
@@ -133,6 +144,8 @@ const setup = system(
 
     // Metallic sphere off to the side
     commands.spawn(
+      CastShadows,
+      ReceiveShadows,
       Mesh3D({ mesh: sphereMesh }),
       MeshMaterial({ material: sphereMat }),
       Transform.fromXYZ(-2.2, -0.25, -1.2)

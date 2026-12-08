@@ -8,11 +8,13 @@ import {
   AmbientLight,
   Camera2D,
   Camera3D,
+  CastShadows,
   DirectionalLight,
   InheritedVisibility,
   Mesh3D,
   MeshMaterial,
   PointLight,
+  ReceiveShadows,
   Sprite,
   Visibility
 } from "./components.ts";
@@ -259,7 +261,7 @@ export const RenderPlugin: Plugin = {
           const opaqueMeshes: ExtractedMeshDraw[] = [];
           const transparentMeshes: ExtractedMeshDraw[] = [];
 
-          for(const [, { m, mat, gt, vis }] of meshEntities) {
+          for(const [entity, { m, mat, gt, vis }] of meshEntities) {
             if(!vis.visible) continue;
             const meshData = meshes.get(m.mesh);
             if(!meshData) continue;
@@ -283,7 +285,9 @@ export const RenderPlugin: Plugin = {
               meshHandle: m.mesh,
               material,
               modelMatrix,
-              worldPosition: worldPos
+              worldPosition: worldPos,
+              castShadows: game.world.has(entity, CastShadows),
+              receiveShadows: game.world.has(entity, ReceiveShadows)
             };
 
             if(material.alphaMode === "blend") {

@@ -1,5 +1,5 @@
 import { defineResource, type Handle } from "../ecs/index.ts";
-import type { Color, Mat4, Vec3 } from "../math/index.ts";
+import { Mat4, type Color, type Vec3 } from "../math/index.ts";
 import { getNativeHostGlobal } from "../platform/index.ts";
 import type { StandardMaterialData } from "./material.ts";
 import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
@@ -18,7 +18,9 @@ export interface ExtractedMeshDraw {
   readonly meshHandle: Handle<MeshData>,
   readonly material: StandardMaterialData,
   readonly modelMatrix: Mat4,
-  readonly worldPosition: Vec3
+  readonly worldPosition: Vec3,
+  readonly castShadows: boolean,
+  readonly receiveShadows: boolean
 }
 
 export interface ExtractedSpriteDraw {
@@ -166,10 +168,17 @@ export interface NativeHostGpuBinding {
     clearB: number,
     clearA: number,
     viewProj: Float32Array,
+    lightViewProj: Float32Array,
     cameraPos: Float32Array,
     lights: Float32Array
   ): boolean,
-  drawMesh(meshId: number, model: Float32Array, material: Float32Array, baseTexId?: number): void,
+  drawMesh(
+    meshId: number,
+    model: Float32Array,
+    material: Float32Array,
+    baseTexId?: number,
+    castShadows?: boolean
+  ): void,
   drawGizmoLines(vertices: Float32Array): void,
   endFrame(): void
 }
@@ -227,6 +236,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
     scratchLights.fill(0);
     const dir = packet.directionalLights[0];
+    const shadowsEnabled = Boolean(dir && dir.shadows);
+    let lightViewProj = Mat4.identity();
     if(dir) {
       scratchLights[0] = dir.direction.x;
       scratchLights[1] = dir.direction.y;
@@ -235,6 +246,14 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchLights[4] = dir.color.r;
       scratchLights[5] = dir.color.g;
       scratchLights[6] = dir.color.b;
+
+      if(dir.shadows) {
+        const lightPos = dir.direction.scale(-14);
+        const up: [number, number, number] = Math.abs(dir.direction.y) > 0.98 ? [0, 0, 1] : [0, 1, 0];
+        const lightView = Mat4.lookAt(lightPos, [0, 0, 0], up);
+        const lightProj = Mat4.orthographic(-10, 10, -10, 10, 0.5, 40);
+        lightViewProj = lightProj.multiply(lightView);
+      }
     } else {
       scratchLights[0] = -0.4;
       scratchLights[1] = -1.0;
@@ -264,6 +283,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       cam.clearColor.b,
       cam.clearColor.a,
       cam.viewProjectionMatrix.data,
+      lightViewProj.data,
       scratchCameraPos,
       scratchLights
     );
@@ -284,10 +304,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchMaterial[7] = d.material.metallic;
       scratchMaterial[8] = d.material.roughness;
       scratchMaterial[9] = d.material.unlit ? 1 : 0;
-      scratchMaterial[10] = 0;
+      scratchMaterial[10] = shadowsEnabled && d.receiveShadows ? 1 : 0;
       scratchMaterial[11] = 0;
 
-      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0);
+      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0, shadowsEnabled && d.castShadows);
       draws++;
       tris += this.meshTris.get(d.meshHandle) ?? 0;
     }
@@ -304,10 +324,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchMaterial[7] = d.material.metallic;
       scratchMaterial[8] = d.material.roughness;
       scratchMaterial[9] = d.material.unlit ? 1 : 0;
-      scratchMaterial[10] = 0;
+      scratchMaterial[10] = shadowsEnabled && d.receiveShadows ? 1 : 0;
       scratchMaterial[11] = 0;
 
-      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0);
+      this.gpu.drawMesh(d.meshHandle, d.modelMatrix.data, scratchMaterial, d.material.baseColorTexture ?? 0, false);
       draws++;
       tris += this.meshTris.get(d.meshHandle) ?? 0;
     }

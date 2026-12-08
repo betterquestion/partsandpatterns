@@ -31,6 +31,7 @@ bool sdlts_gpu_begin_frame(
   float clear_b,
   float clear_a,
   const float *view_proj_16,
+  const float *light_view_proj_16,
   const float *camera_pos_4,
   const float *lights_16
 );
@@ -39,7 +40,8 @@ void sdlts_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
   const float *material_12,
-  uint32_t base_tex_id
+  uint32_t base_tex_id,
+  bool cast_shadows
 );
 
 void sdlts_gpu_draw_gizmo_lines(

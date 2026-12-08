@@ -8,6 +8,7 @@
 #define MAX_GPU_MESHES 1024
 #define MAX_GPU_TEXTURES 512
 #define MAX_FRAME_DRAWS 4096
+#define SHADOW_MAP_SIZE 1024
 
 typedef struct GpuMeshSlot {
   bool in_use;
@@ -28,6 +29,7 @@ typedef struct GpuTexSlot {
 typedef struct PendingMeshDraw {
   uint32_t mesh_id;
   uint32_t base_tex_id;
+  bool cast_shadows;
   float model[16];
   float material[12];
 } PendingMeshDraw;
@@ -37,8 +39,11 @@ typedef struct GpuState {
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pbr_pipeline;
   SDL_GPUGraphicsPipeline *gizmo_pipeline;
+  SDL_GPUGraphicsPipeline *shadow_pipeline;
   SDL_GPUTexture *depth_texture;
   SDL_GPUTexture *white_texture;
+  SDL_GPUTexture *shadow_color_tex;
+  SDL_GPUTexture *shadow_depth_tex;
   SDL_GPUTextureFormat depth_format;
   uint32_t depth_w;
   uint32_t depth_h;
@@ -55,7 +60,7 @@ typedef struct GpuState {
   // Frame state
   bool frame_active;
   float clear_color[4];
-  float frame_vs_uniform[20]; // view_proj (16) + camera_pos (4)
+  float frame_vs_uniform[36]; // view_proj (16) + light_view_proj (16) + camera_pos (4)
   float frame_fs_lights[20];  // lights (16) + camera_pos (4)
   PendingMeshDraw draws[MAX_FRAME_DRAWS];
   uint32_t draw_count;
@@ -172,7 +177,7 @@ bool sdlts_gpu_init(SDL_Window *window) {
 
   // --- PBR Pipeline ---
   SDL_GPUShader *pbr_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_PBR_VS_SPV, SDL_TS_SHADER_PBR_VS_SPV_len, "vs_main", 2, 0);
-  SDL_GPUShader *pbr_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_PBR_FS_SPV, SDL_TS_SHADER_PBR_FS_SPV_len, "fs_main", 2, 1);
+  SDL_GPUShader *pbr_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_PBR_FS_SPV, SDL_TS_SHADER_PBR_FS_SPV_len, "fs_main", 2, 2);
   if (!pbr_vs || !pbr_fs) {
     fprintf(stderr, "Failed to create PBR shaders: %s\n", SDL_GetError());
     if (pbr_vs) SDL_ReleaseGPUShader(device, pbr_vs);
@@ -289,6 +294,61 @@ bool sdlts_gpu_init(SDL_Window *window) {
   GpuTexSlot *white_slot = find_tex_slot(0, false);
   if (white_slot) g_gpu.white_texture = white_slot->texture;
 
+  // --- Shadow Map Targets & Pipeline (1024x1024 R32_FLOAT + D32_FLOAT) ---
+  SDL_GPUTextureCreateInfo sc_info;
+  memset(&sc_info, 0, sizeof(sc_info));
+  sc_info.type = SDL_GPU_TEXTURETYPE_2D;
+  sc_info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+  sc_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+  sc_info.width = SHADOW_MAP_SIZE;
+  sc_info.height = SHADOW_MAP_SIZE;
+  sc_info.layer_count_or_depth = 1;
+  sc_info.num_levels = 1;
+  g_gpu.shadow_color_tex = SDL_CreateGPUTexture(device, &sc_info);
+
+  SDL_GPUTextureCreateInfo sd_info;
+  memset(&sd_info, 0, sizeof(sd_info));
+  sd_info.type = SDL_GPU_TEXTURETYPE_2D;
+  sd_info.format = g_gpu.depth_format;
+  sd_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+  sd_info.width = SHADOW_MAP_SIZE;
+  sd_info.height = SHADOW_MAP_SIZE;
+  sd_info.layer_count_or_depth = 1;
+  sd_info.num_levels = 1;
+  g_gpu.shadow_depth_tex = SDL_CreateGPUTexture(device, &sd_info);
+
+  SDL_GPUShader *sh_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_SHADOW_VS_SPV, SDL_TS_SHADER_SHADOW_VS_SPV_len, "vs_main", 2, 0);
+  SDL_GPUShader *sh_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_SHADOW_FS_SPV, SDL_TS_SHADER_SHADOW_FS_SPV_len, "fs_main", 0, 0);
+  if (sh_vs && sh_fs && g_gpu.shadow_color_tex && g_gpu.shadow_depth_tex) {
+    SDL_GPUColorTargetDescription sh_target;
+    memset(&sh_target, 0, sizeof(sh_target));
+    sh_target.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+
+    SDL_GPUGraphicsPipelineCreateInfo sh_pipe_info;
+    memset(&sh_pipe_info, 0, sizeof(sh_pipe_info));
+    sh_pipe_info.vertex_shader = sh_vs;
+    sh_pipe_info.fragment_shader = sh_fs;
+    sh_pipe_info.vertex_input_state.vertex_buffer_descriptions = &pbr_vb_desc;
+    sh_pipe_info.vertex_input_state.num_vertex_buffers = 1;
+    sh_pipe_info.vertex_input_state.vertex_attributes = pbr_attrs;
+    sh_pipe_info.vertex_input_state.num_vertex_attributes = 3;
+    sh_pipe_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    sh_pipe_info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    sh_pipe_info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
+    sh_pipe_info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    sh_pipe_info.depth_stencil_state.enable_depth_test = true;
+    sh_pipe_info.depth_stencil_state.enable_depth_write = true;
+    sh_pipe_info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+    sh_pipe_info.target_info.color_target_descriptions = &sh_target;
+    sh_pipe_info.target_info.num_color_targets = 1;
+    sh_pipe_info.target_info.depth_stencil_format = g_gpu.depth_format;
+    sh_pipe_info.target_info.has_depth_stencil_target = true;
+
+    g_gpu.shadow_pipeline = SDL_CreateGPUGraphicsPipeline(device, &sh_pipe_info);
+  }
+  if (sh_vs) SDL_ReleaseGPUShader(device, sh_vs);
+  if (sh_fs) SDL_ReleaseGPUShader(device, sh_fs);
+
   return true;
 }
 
@@ -314,6 +374,9 @@ void sdlts_gpu_shutdown(void) {
   }
   if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
   if (g_gpu.depth_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
+  if (g_gpu.shadow_color_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_color_tex);
+  if (g_gpu.shadow_depth_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_depth_tex);
+  if (g_gpu.shadow_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.shadow_pipeline);
   if (g_gpu.pbr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_pipeline);
   if (g_gpu.gizmo_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.gizmo_pipeline);
   if (g_gpu.window) SDL_ReleaseWindowFromGPUDevice(g_gpu.device, g_gpu.window);
@@ -448,6 +511,7 @@ bool sdlts_gpu_begin_frame(
   float clear_b,
   float clear_a,
   const float *view_proj_16,
+  const float *light_view_proj_16,
   const float *camera_pos_4,
   const float *lights_16
 ) {
@@ -461,7 +525,8 @@ bool sdlts_gpu_begin_frame(
   g_gpu.clear_color[3] = clear_a;
 
   memcpy(g_gpu.frame_vs_uniform, view_proj_16, 16 * sizeof(float));
-  memcpy(g_gpu.frame_vs_uniform + 16, camera_pos_4, 4 * sizeof(float));
+  memcpy(g_gpu.frame_vs_uniform + 16, light_view_proj_16, 16 * sizeof(float));
+  memcpy(g_gpu.frame_vs_uniform + 32, camera_pos_4, 4 * sizeof(float));
 
   memcpy(g_gpu.frame_fs_lights, lights_16, 16 * sizeof(float));
   memcpy(g_gpu.frame_fs_lights + 16, camera_pos_4, 4 * sizeof(float));
@@ -472,12 +537,14 @@ void sdlts_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
   const float *material_12,
-  uint32_t base_tex_id
+  uint32_t base_tex_id,
+  bool cast_shadows
 ) {
   if (!g_gpu.frame_active || g_gpu.draw_count >= MAX_FRAME_DRAWS) return;
   PendingMeshDraw *d = &g_gpu.draws[g_gpu.draw_count++];
   d->mesh_id = mesh_id;
   d->base_tex_id = base_tex_id;
+  d->cast_shadows = cast_shadows;
   memcpy(d->model, model_16, 16 * sizeof(float));
   memcpy(d->material, material_12, 12 * sizeof(float));
 }
@@ -535,6 +602,46 @@ void sdlts_gpu_end_frame(void) {
     SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
   }
 
+  // --- Pass 0: Directional Shadow Map Pass ---
+  if (g_gpu.shadow_pipeline && g_gpu.shadow_color_tex && g_gpu.shadow_depth_tex) {
+    SDL_GPUColorTargetInfo sh_color;
+    memset(&sh_color, 0, sizeof(sh_color));
+    sh_color.texture = g_gpu.shadow_color_tex;
+    sh_color.clear_color.r = 1.0f;
+    sh_color.clear_color.g = 1.0f;
+    sh_color.clear_color.b = 1.0f;
+    sh_color.clear_color.a = 1.0f;
+    sh_color.load_op = SDL_GPU_LOADOP_CLEAR;
+    sh_color.store_op = SDL_GPU_STOREOP_STORE;
+
+    SDL_GPUDepthStencilTargetInfo sh_depth;
+    memset(&sh_depth, 0, sizeof(sh_depth));
+    sh_depth.texture = g_gpu.shadow_depth_tex;
+    sh_depth.clear_depth = 1.0f;
+    sh_depth.load_op = SDL_GPU_LOADOP_CLEAR;
+    sh_depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+
+    SDL_GPURenderPass *sh_pass = SDL_BeginGPURenderPass(cmd, &sh_color, 1, &sh_depth);
+    SDL_BindGPUGraphicsPipeline(sh_pass, g_gpu.shadow_pipeline);
+    SDL_PushGPUVertexUniformData(cmd, 0, g_gpu.frame_vs_uniform + 16, 16 * sizeof(float));
+
+    for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
+      PendingMeshDraw *d = &g_gpu.draws[i];
+      if (!d->cast_shadows) continue;
+      GpuMeshSlot *slot = find_mesh_slot(d->mesh_id, false);
+      if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
+
+      SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
+      SDL_GPUBufferBinding vb_bind = { .buffer = slot->vertex_buf, .offset = 0 };
+      SDL_GPUBufferBinding ib_bind = { .buffer = slot->index_buf, .offset = 0 };
+      SDL_BindGPUVertexBuffers(sh_pass, 0, &vb_bind, 1);
+      SDL_BindGPUIndexBuffer(sh_pass, &ib_bind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+      SDL_DrawGPUIndexedPrimitives(sh_pass, slot->index_count, 1, 0, 0, 0);
+    }
+    SDL_EndGPURenderPass(sh_pass);
+  }
+
+  // --- Pass 1: Main Color + Depth Pass ---
   SDL_GPUColorTargetInfo color_info;
   memset(&color_info, 0, sizeof(color_info));
   color_info.texture = swap_tex;
@@ -570,8 +677,10 @@ void sdlts_gpu_end_frame(void) {
 
       GpuTexSlot *tex_slot = d->base_tex_id != 0 ? find_tex_slot(d->base_tex_id, false) : NULL;
       SDL_GPUTexture *bound_tex = (tex_slot && tex_slot->texture) ? tex_slot->texture : g_gpu.white_texture;
-      if (bound_tex) {
-        SDL_BindGPUFragmentStorageTextures(pass, 0, &bound_tex, 1);
+      SDL_GPUTexture *bound_shadow = g_gpu.shadow_color_tex ? g_gpu.shadow_color_tex : g_gpu.white_texture;
+      if (bound_tex && bound_shadow) {
+        SDL_GPUTexture *texs[2] = { bound_tex, bound_shadow };
+        SDL_BindGPUFragmentStorageTextures(pass, 0, texs, 2);
       }
 
       SDL_GPUBufferBinding vb_bind = { .buffer = slot->vertex_buf, .offset = 0 };
