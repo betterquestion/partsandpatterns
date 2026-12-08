@@ -451,6 +451,7 @@ export class AssetServerImpl {
 }
 
 export const AssetServer = defineResource<AssetServerImpl, AssetServerImpl>("AssetServer");
+export type AssetServer = AssetServerImpl;
 
 export const TextAsset = defineAssetType<string>("Text");
 export const JsonAsset = defineAssetType<unknown>("Json");

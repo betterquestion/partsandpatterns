@@ -134,6 +134,7 @@ export interface DiagnosticsSnapshot {
 }
 
 export const Gizmos = defineResource<GizmosDrawer, GizmosDrawer>("Gizmos", () => new GizmosDrawer());
+export type Gizmos = GizmosDrawer;
 
 export const Diagnostics = defineResource<DiagnosticsSnapshot>("Diagnostics", () => ({
   fps: 0,
@@ -145,6 +146,7 @@ export const Diagnostics = defineResource<DiagnosticsSnapshot>("Diagnostics", ()
   triangles: 0,
   activeFibers: 0
 }));
+export type Diagnostics = Readonly<DiagnosticsSnapshot>;
 
 export class DiagnosticsPlugin extends Plugin {
   build(game: Game): void {

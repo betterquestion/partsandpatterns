@@ -225,3 +225,4 @@ export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions)
 }
 
 export const PlatformResource = defineResource<Platform, Platform>("Platform", () => createRuntimePlatform());
+export type PlatformResource = Platform;

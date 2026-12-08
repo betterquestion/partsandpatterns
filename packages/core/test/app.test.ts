@@ -356,4 +356,20 @@ describe("sdl-ts/app", () => {
     game.frame(0.016);
     expect(game.world.requireResource(Score).value).toBe(10);
   });
+
+  it("supports value + type parity for built-in resource tokens in helper signatures", () => {
+    function readDelta(time: Time): number {
+      return time.delta;
+    }
+
+    let seenDelta = -1;
+    const game = createGame({ mode: "test" })
+      .addSystem(Update, system({ time: Time }, ({ time }) => {
+        seenDelta = readDelta(time);
+      }))
+      .start();
+
+    game.frame(0.025);
+    expect(seenDelta).toBeCloseTo(0.025, 6);
+  });
 });

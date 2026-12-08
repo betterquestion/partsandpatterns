@@ -211,6 +211,7 @@ export const AudioBuses = defineResource<AudioBusesState, ReadonlyAudioBusesStat
   "AudioBuses",
   () => new AudioBusesState()
 );
+export type AudioBuses = ReadonlyAudioBusesState;
 
 // ---------------------------------------------------------------------------
 // Spatial Mixing Math

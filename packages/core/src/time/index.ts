@@ -217,5 +217,8 @@ export type ReadonlyFixedClock = ExclusiveReadonly<
 >;
 
 export const RealTime = defineResource<RealClock, ReadonlyRealClock>("RealTime", () => new RealClock());
+export type RealTime = ReadonlyRealClock;
 export const Time = defineResource<VirtualClock, ReadonlyVirtualClock>("Time", () => new VirtualClock());
+export type Time = ReadonlyVirtualClock;
 export const FixedTime = defineResource<FixedClock, ReadonlyFixedClock>("FixedTime", () => new FixedClock());
+export type FixedTime = ReadonlyFixedClock;

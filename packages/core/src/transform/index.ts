@@ -92,6 +92,7 @@ export const TransformStats = defineResource<TransformPropagationStats>("Transfo
   lastUpdatedCount: 0,
   totalUpdatedCount: 0
 }));
+export type TransformStats = Readonly<TransformPropagationStats>;
 
 // Reusable scratch buffers for zero-alloc propagation
 const scratchLocalMat = new Mat4();

@@ -69,6 +69,7 @@ export const UiFocusState = defineResource<UiFocusStateData>("UiFocusState", () 
   pressed: null,
   paintOrder: []
 }));
+export type UiFocusState = Readonly<UiFocusStateData>;
 
 class UiBatchBuffer implements UiOverlaySource {
   private batches: UiQuadBatch[] = [];

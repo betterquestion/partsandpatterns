@@ -79,6 +79,7 @@ export const RenderStats = defineResource<RenderStatsData>("RenderStats", () => 
   visibleSprites: 0,
   gizmoSegments: 0
 }));
+export type RenderStats = Readonly<RenderStatsData>;
 
 export interface RenderBackend {
   readonly name: string,

@@ -242,3 +242,4 @@ export const AmbientLight = defineResource<AmbientLightState>("AmbientLight", ()
   color: Color.linear(0.15, 0.17, 0.22, 1),
   brightness: 0.35
 }));
+export type AmbientLight = Readonly<AmbientLightState>;

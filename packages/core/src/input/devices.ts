@@ -315,7 +315,12 @@ export const GamepadConnectedEvent = defineEvent<{ readonly id: number, readonly
 export const GamepadDisconnectedEvent = defineEvent<{ readonly id: number }>("GamepadDisconnected");
 
 export const Keyboard = defineResource<KeyboardState>("Keyboard", () => new KeyboardState());
+export type Keyboard = Readonly<KeyboardState>;
 export const Mouse = defineResource<MouseState>("Mouse", () => new MouseState());
+export type Mouse = Readonly<MouseState>;
 export const Gamepads = defineResource<GamepadsState>("Gamepads", () => new GamepadsState());
+export type Gamepads = Readonly<GamepadsState>;
 export const TextInput = defineResource<TextInputState>("TextInput", () => new TextInputState());
+export type TextInput = Readonly<TextInputState>;
 export const Touches = defineResource<TouchesState>("Touches", () => new TouchesState());
+export type Touches = Readonly<TouchesState>;

@@ -1,5 +1,5 @@
 import { system } from "sdl-ts/app";
-import { AssetServer, type AssetServerImpl } from "sdl-ts/assets";
+import { AssetServer } from "sdl-ts/assets";
 import { Commands, type Entity, type Handle } from "sdl-ts/ecs";
 import { Color } from "sdl-ts/math";
 import {
@@ -30,7 +30,7 @@ interface SolarAssets {
   stationMat: Handle<StandardMaterialData>
 }
 
-function createSolarAssets(assets: AssetServerImpl): SolarAssets {
+function createSolarAssets(assets: AssetServer): SolarAssets {
   return {
     sunMesh: assets.add(Mesh, createSphereMesh(1.15, 28, 18)),
     planetMesh: assets.add(Mesh, createSphereMesh(0.45, 24, 16)),

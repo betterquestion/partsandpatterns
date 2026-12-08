@@ -548,3 +548,4 @@ export class FiberScheduler {
 }
 
 export const Fibers = defineResource<FiberScheduler, FiberScheduler>("Fibers");
+export type Fibers = FiberScheduler;
