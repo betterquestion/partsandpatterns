@@ -17,7 +17,7 @@ function findNaga(): string {
 
 function compileStage(nagaBin: string, wgslPath: string, entryPoint: string, outSpvPath: string): Uint8Array {
   const res = Bun.spawnSync(
-    [nagaBin, wgslPath, outSpvPath, "--entry-point", entryPoint],
+    [nagaBin, wgslPath, outSpvPath, "--entry-point", entryPoint, "--keep-coordinate-space"],
     { stdout: "pipe", stderr: "pipe" }
   );
   if(res.exitCode !== 0) {
