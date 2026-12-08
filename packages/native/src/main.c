@@ -1,4 +1,5 @@
 #include "sdl_ts_host.h"
+#include "sdl_ts_audio.h"
 #include "sdl_ts_gltf.h"
 #include "sdl_ts_gpu.h"
 #include "sdl_ts_plugin_loader.h"
@@ -680,6 +681,132 @@ static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc,
   return JS_UNDEFINED;
 }
 
+static JSValue make_float32_array(JSContext *ctx, const float *data, size_t count) {
+  JSValue ab = JS_NewArrayBufferCopy(ctx, (const uint8_t *)data, count * sizeof(float));
+  if (JS_IsException(ab)) return ab;
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue f32_ctor = JS_GetPropertyStr(ctx, global, "Float32Array");
+  JS_FreeValue(ctx, global);
+  JSValue args[1] = { ab };
+  JSValue arr = JS_CallConstructor(ctx, f32_ctor, 1, args);
+  JS_FreeValue(ctx, f32_ctor);
+  JS_FreeValue(ctx, ab);
+  return arr;
+}
+
+static JSValue js_audio_is_available(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  return JS_NewBool(ctx, sdlts_audio_is_available());
+}
+
+static JSValue js_audio_upload_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 4) return JS_NewBool(ctx, false);
+  uint32_t clip_id = 0;
+  int32_t sample_rate = 48000;
+  int32_t channels = 1;
+  JS_ToUint32(ctx, &clip_id, argv[0]);
+  JS_ToInt32(ctx, &sample_rate, argv[2]);
+  JS_ToInt32(ctx, &channels, argv[3]);
+
+  JSValue ab = JS_UNDEFINED;
+  size_t count = 0;
+  const float *samples = get_f32_view(ctx, argv[1], &ab, &count);
+  bool ok = samples ? sdlts_audio_upload_clip(clip_id, samples, count, sample_rate, channels) : false;
+  if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+  return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_audio_decode_wav(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_ThrowTypeError(ctx, "audio.decodeWav requires a Uint8Array");
+  size_t byte_offset = 0, byte_len = 0, bpe = 0;
+  JSValue ab = JS_GetTypedArrayBuffer(ctx, argv[0], &byte_offset, &byte_len, &bpe);
+  uint8_t *raw = NULL;
+  size_t total = 0;
+  if (JS_IsException(ab)) {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    raw = JS_GetArrayBuffer(ctx, &total, argv[0]);
+    if (!raw) return JS_ThrowTypeError(ctx, "audio.decodeWav expected Uint8Array or ArrayBuffer");
+    byte_offset = 0;
+    byte_len = total;
+  } else {
+    raw = JS_GetArrayBuffer(ctx, &total, ab);
+  }
+  if (!raw || byte_offset + byte_len > total) {
+    if (!JS_IsException(ab) && !JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    return JS_ThrowTypeError(ctx, "audio.decodeWav invalid buffer");
+  }
+
+  float *samples = NULL;
+  size_t sample_count = 0;
+  int sample_rate = 0;
+  int channels = 0;
+  bool ok = sdlts_audio_decode_wav(raw + byte_offset, byte_len, &samples, &sample_count, &sample_rate, &channels);
+  if (!JS_IsException(ab) && !JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+  if (!ok || !samples) {
+    return JS_ThrowInternalError(ctx, "audio.decodeWav failed to decode WAV data");
+  }
+
+  JSValue out = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, out, "sampleRate", JS_NewInt32(ctx, sample_rate));
+  JS_SetPropertyStr(ctx, out, "channels", JS_NewInt32(ctx, channels));
+  JS_SetPropertyStr(ctx, out, "samples", make_float32_array(ctx, samples, sample_count));
+  free(samples);
+  return out;
+}
+
+static JSValue js_audio_play(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 6) return JS_NewBool(ctx, false);
+  uint32_t voice_id = 0, clip_id = 0;
+  double volume = 1.0, pitch = 1.0, pan = 0.0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  JS_ToUint32(ctx, &clip_id, argv[1]);
+  JS_ToFloat64(ctx, &volume, argv[2]);
+  JS_ToFloat64(ctx, &pitch, argv[3]);
+  JS_ToFloat64(ctx, &pan, argv[4]);
+  bool loop = JS_ToBool(ctx, argv[5]) != 0;
+  return JS_NewBool(ctx, sdlts_audio_play_voice(voice_id, clip_id, (float)volume, (float)pitch, (float)pan, loop));
+}
+
+static JSValue js_audio_update_voice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 4) return JS_UNDEFINED;
+  uint32_t voice_id = 0;
+  double volume = 1.0, pitch = 1.0, pan = 0.0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  JS_ToFloat64(ctx, &volume, argv[1]);
+  JS_ToFloat64(ctx, &pitch, argv[2]);
+  JS_ToFloat64(ctx, &pan, argv[3]);
+  sdlts_audio_update_voice(voice_id, (float)volume, (float)pitch, (float)pan);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_audio_is_playing(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_NewBool(ctx, false);
+  uint32_t voice_id = 0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  return JS_NewBool(ctx, sdlts_audio_is_voice_playing(voice_id));
+}
+
+static JSValue js_audio_stop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  uint32_t voice_id = 0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  sdlts_audio_stop_voice(voice_id);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_audio_set_paused(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  sdlts_audio_set_paused(JS_ToBool(ctx, argv[0]) != 0);
+  return JS_UNDEFINED;
+}
+
 static void format_sdl_version(char *buf, size_t size) {
   int ver = SDL_GetVersion();
   snprintf(buf, size, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver));
@@ -737,6 +864,17 @@ static void install_host_bindings(JSContext *ctx) {
   JSValue gltf_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, gltf_obj, "parseMesh", JS_NewCFunction(ctx, js_gltf_parse_mesh, "parseMesh", 2));
   JS_SetPropertyStr(ctx, host_obj, "gltf", gltf_obj);
+
+  JSValue audio_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, audio_obj, "isAvailable", JS_NewCFunction(ctx, js_audio_is_available, "isAvailable", 0));
+  JS_SetPropertyStr(ctx, audio_obj, "uploadClip", JS_NewCFunction(ctx, js_audio_upload_clip, "uploadClip", 4));
+  JS_SetPropertyStr(ctx, audio_obj, "decodeWav", JS_NewCFunction(ctx, js_audio_decode_wav, "decodeWav", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "play", JS_NewCFunction(ctx, js_audio_play, "play", 6));
+  JS_SetPropertyStr(ctx, audio_obj, "updateVoice", JS_NewCFunction(ctx, js_audio_update_voice, "updateVoice", 4));
+  JS_SetPropertyStr(ctx, audio_obj, "isPlaying", JS_NewCFunction(ctx, js_audio_is_playing, "isPlaying", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "stop", JS_NewCFunction(ctx, js_audio_stop, "stop", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "setPaused", JS_NewCFunction(ctx, js_audio_set_paused, "setPaused", 1));
+  JS_SetPropertyStr(ctx, host_obj, "audio", audio_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);
@@ -880,6 +1018,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
 
   // Initialize SDL_GPU when a real GPU driver is available (gracefully skipped under SDL_VIDEODRIVER=dummy)
   sdlts_gpu_init(g_host.window);
+  // Initialize SDL3 audio playback device (works under both real audio drivers and SDL_AUDIODRIVER=dummy)
+  sdlts_audio_init();
 
   JSRuntime *rt = JS_NewRuntime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
@@ -944,6 +1084,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
       exit_code = 1;
     }
 
+    sdlts_audio_tick();
+
     frame_count++;
     if (max_frames <= 0 || worker_io_has_pending()) {
       SDL_Delay(1);
@@ -970,6 +1112,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
 
+  sdlts_audio_shutdown();
   sdlts_gpu_shutdown();
   SDL_DestroyWindow(g_host.window);
   g_host.window = NULL;

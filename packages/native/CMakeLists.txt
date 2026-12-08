@@ -79,6 +79,7 @@ find_package(CURL QUIET)
 
 add_executable(sdl-ts-host
   src/main.c
+  src/audio_mixer.c
   src/gpu_renderer.c
   src/gltf_loader.c
   src/plugin_loader.c
