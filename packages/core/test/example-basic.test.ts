@@ -1,15 +1,17 @@
 import { describe, expect, it } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
-describe("examples/basic end-to-end", () => {
-  it("bundles and runs 10 frames of examples/basic inside the native SDL3 + quickjs-ng host", () => {
-    const repoRoot = resolve(import.meta.dir, "..", "..", "..");
-    const runScript = resolve(repoRoot, "examples", "basic", "scripts", "run.ts");
+describe("tsdl CLI & examples/basic", () => {
+  const repoRoot = resolve(import.meta.dir, "..", "..", "..");
+  const basicDir = resolve(repoRoot, "examples", "basic");
 
+  it("runs examples/basic via `bun tsdl` using tsdl.config.ts and default-exported Game", () => {
     const proc = Bun.spawnSync(
-      ["bun", runScript, "--frames", "10", "--width", "960", "--height", "540"],
+      ["bun", "tsdl", "--frames", "10", "--summary"],
       {
-        cwd: repoRoot,
+        cwd: basicDir,
         stdout: "pipe",
         stderr: "pipe",
         env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
@@ -17,11 +19,11 @@ describe("examples/basic end-to-end", () => {
     );
 
     if(proc.exitCode !== 0) {
-      throw new Error(`examples/basic failed:\n${proc.stderr.toString("utf8")}`);
+      throw new Error(`bun tsdl failed:\n${proc.stderr.toString("utf8")}`);
     }
 
     const summary = JSON.parse(proc.stdout.toString("utf8").trim()) as {
-      example: string,
+      entry: string,
       backend: string,
       frames: number,
       entities: number,
@@ -29,12 +31,37 @@ describe("examples/basic end-to-end", () => {
       triangles: number
     };
 
-    expect(summary.example).toBe("basic");
+    expect(summary.entry).toBe("src/main.ts");
     expect(summary.frames).toBe(10);
     // 1 camera + 2 lights + 4 meshes = 7 entities
     expect(summary.entities).toBe(7);
     // 4 meshes + 1 gizmo batch = 5 draw calls
     expect(summary.drawCalls).toBe(5);
     expect(summary.triangles).toBeGreaterThan(100);
+  });
+
+  it("fails with a clear error when the entrypoint does not default-export a Game", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tsdl-bad-entry-"));
+    try {
+      const srcDir = join(tmp, "src");
+      Bun.spawnSync(["mkdir", "-p", srcDir]);
+      writeFileSync(join(srcDir, "main.ts"), "export const notDefault = 42;\n", "utf8");
+
+      const proc = Bun.spawnSync(
+        ["bun", "tsdl", "--root", tmp, "--frames", "1"],
+        {
+          cwd: basicDir,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+        }
+      );
+
+      expect(proc.exitCode).not.toBe(0);
+      const stderr = proc.stderr.toString("utf8");
+      expect(stderr).toContain("must default-export a Game instance");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -11,6 +11,7 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   time: ["ecs"],
   platform: ["ecs"],
   native: ["platform"],
+  cli: ["native"],
   app: ["ecs", "time", "platform"],
   transform: ["app", "ecs", "math"],
   assets: ["app", "ecs", "platform"],
@@ -54,7 +55,10 @@ for(const file of files) {
 
   const content = readFileSync(file, "utf8");
   const relFile = relative(repoRoot, file).replaceAll("\\", "/");
-  const isNativeHostAdapter = relFile.endsWith("platform/native-host.ts") || fromModule === "native";
+  const isNativeHostAdapter =
+    relFile.endsWith("platform/native-host.ts") ||
+    fromModule === "native" ||
+    fromModule === "cli";
 
   for(const match of content.matchAll(IMPORT_RE)) {
     const spec = match[1]!;

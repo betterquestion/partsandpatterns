@@ -8,6 +8,7 @@
         "@stylistic/eslint-plugin": "^6.1.0",
         "@types/bun": "latest",
         "oxlint": "^1.97.0",
+        "sdl-ts": "workspace:*",
         "typescript": "^5",
       },
     },
@@ -21,6 +22,9 @@
     "packages/core": {
       "name": "sdl-ts",
       "version": "0.0.0",
+      "bin": {
+        "tsdl": "./src/cli/index.ts",
+      },
       "dependencies": {
         "@sdl-ts/native": "workspace:*",
       },

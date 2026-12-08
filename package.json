@@ -10,7 +10,7 @@
     "build": "bun run build:native && bun --filter sdl-ts build",
     "build:native": "bun --filter @sdl-ts/native build",
     "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
-    "example:basic": "bun examples/basic/scripts/run.ts",
+    "example:basic": "bun --cwd examples/basic tsdl",
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
@@ -21,6 +21,7 @@
     "@stylistic/eslint-plugin": "^6.1.0",
     "@types/bun": "latest",
     "oxlint": "^1.97.0",
+    "sdl-ts": "workspace:*",
     "typescript": "^5"
   }
 }

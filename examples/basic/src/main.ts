@@ -3,14 +3,13 @@ import {
   fiber,
   Fibers,
   fiberSlot,
-  mountNativeApp,
   Startup,
   system,
   Update
 } from "sdl-ts/app";
 import { AssetPlugin, AssetServer } from "sdl-ts/assets";
-import { Diagnostics, DiagnosticsPlugin, Gizmos } from "sdl-ts/diagnostics";
-import { Commands, Component, defineResource, f32, mut, query } from "sdl-ts/ecs";
+import { DiagnosticsPlugin, Gizmos } from "sdl-ts/diagnostics";
+import { Commands, Component, f32, mut, query } from "sdl-ts/ecs";
 import { InputPlugin, Keyboard, ScanCode } from "sdl-ts/input";
 import { Color, Quat } from "sdl-ts/math";
 import { PlatformResource } from "sdl-ts/platform";
@@ -26,7 +25,6 @@ import {
   Mesh3D,
   MeshMaterial,
   PointLight,
-  RenderBackendResource,
   RenderPlugin,
   StandardMaterial
 } from "sdl-ts/render";
@@ -41,11 +39,6 @@ const OrbitCamera = Component.Struct("OrbitCamera", {
   height: f32(3.0)
 });
 
-interface DemoState {
-  frameCount: number
-}
-
-const Demo = defineResource<DemoState>("Demo", () => ({ frameCount: 0 }));
 const boostSlot = fiberSlot({ onConflict: "replace" });
 
 function spinBoost() {
@@ -154,14 +147,11 @@ const updateScene = system(
     fibers: Fibers,
     platform: PlatformResource,
     gizmos: Gizmos,
-    demo: mut(Demo),
     spinners: query({ t: mut(Transform), s: Spin }),
     heroes: query({ t: Transform }).where(HeroCube),
     cameras: query({ t: mut(Transform), orb: mut(OrbitCamera) })
   },
-  ({ time, kb, fibers, platform, gizmos, demo, spinners, heroes, cameras }) => {
-    demo.frameCount++;
-
+  ({ time, kb, fibers, platform, gizmos, spinners, heroes, cameras }) => {
     if(kb.justPressed(ScanCode.Escape)) {
       platform.application.requestQuit();
       return;
@@ -199,8 +189,7 @@ const updateScene = system(
   }
 ).named("basic::update");
 
-const game = createGame({ mode: "release" })
-  .insertResource(Demo, { frameCount: 0 })
+export default createGame({ mode: "release" })
   .use(AssetPlugin)
   .use(TransformPlugin)
   .use(InputPlugin)
@@ -208,20 +197,3 @@ const game = createGame({ mode: "release" })
   .use(DiagnosticsPlugin)
   .addSystem(Startup, setup)
   .addSystem(Update, updateScene);
-
-const hooks = mountNativeApp(game);
-const origShutdown = hooks.onShutdown;
-hooks.onShutdown = () => {
-  const diag = game.world.requireResource(Diagnostics);
-  const demo = game.world.requireResource(Demo);
-  const backend = game.world.requireResource(RenderBackendResource);
-  origShutdown();
-  console.log(JSON.stringify({
-    example: "basic",
-    backend: backend.name,
-    frames: demo.frameCount,
-    entities: diag.entityCount,
-    drawCalls: diag.drawCalls,
-    triangles: diag.triangles
-  }));
-};

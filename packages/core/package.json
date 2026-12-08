@@ -3,8 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "tsdl": "./src/cli/index.ts"
+  },
   "exports": {
     ".": "./src/index.ts",
+    "./config": "./src/cli/config.ts",
     "./math": "./src/math/index.ts",
     "./ecs": "./src/ecs/index.ts",
     "./time": "./src/time/index.ts",
