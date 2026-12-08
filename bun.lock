@@ -40,6 +40,13 @@
         "sdl-ts": "workspace:*",
       },
     },
+    "examples/ui-audio": {
+      "name": "@sdl-ts/example-ui-audio",
+      "version": "0.1.0",
+      "dependencies": {
+        "sdl-ts": "workspace:*",
+      },
+    },
     "packages/core": {
       "name": "sdl-ts",
       "version": "0.0.0",
@@ -188,6 +195,8 @@
     "@sdl-ts/example-solar-system": ["@sdl-ts/example-solar-system@workspace:examples/solar-system"],
 
     "@sdl-ts/example-sprites-2d": ["@sdl-ts/example-sprites-2d@workspace:examples/sprites-2d"],
+
+    "@sdl-ts/example-ui-audio": ["@sdl-ts/example-ui-audio@workspace:examples/ui-audio"],
 
     "@sdl-ts/native": ["@sdl-ts/native@workspace:packages/native"],
 

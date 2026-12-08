@@ -15,7 +15,7 @@ import {
   type Handle
 } from "../ecs/index.ts";
 import { AppLifecyclePhase, getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { GlobalTransform, Transform } from "../transform/index.ts";
+import { GlobalTransform, Transform, TransformPropagateSet } from "../transform/index.ts";
 
 // ---------------------------------------------------------------------------
 // AudioClip Asset & Procedural Generators
@@ -549,7 +549,7 @@ export const AudioPlugin: Plugin = {
             }
           }
         }
-      ).named("AudioPlugin::sync")
+      ).named("AudioPlugin::sync").after(TransformPropagateSet)
     );
   }
 };

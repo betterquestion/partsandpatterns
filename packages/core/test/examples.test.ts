@@ -60,4 +60,14 @@ describe("examples suite", () => {
     expect(summary.drawCalls).toBe(18);
     expect(summary.triangles).toBeGreaterThan(1000);
   });
+
+  it("runs examples/ui-audio with 3D scene, spatial audio, and ECS Flexbox UI HUD", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "ui-audio"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 3D scene (5 entities) + UI tree (11 entities) = 16 entities
+    expect(summary.entities).toBe(16);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(6);
+    expect(summary.triangles).toBeGreaterThan(200);
+  });
 });
