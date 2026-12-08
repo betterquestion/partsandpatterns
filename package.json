@@ -11,7 +11,7 @@
     "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
-    "lint": "bun x oxlint",
+    "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
     "lint:fix": "bun x oxlint --fix",
     "clean": "bun --filter '*' clean"
   },

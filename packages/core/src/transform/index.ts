@@ -100,45 +100,68 @@ const scratchParentMat = new Mat4();
 const scratchPos = new Vec3();
 const scratchRot = new Quat();
 const scratchScale = new Vec3();
+const scratchLoc: { arch: ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A | undefined : never, row: number } = {
+  arch: undefined,
+  row: -1
+};
+const scratchDirtySet = new Set<Entity>();
+const scratchRoots = new Set<Entity>();
+const scratchVisited = new Set<Entity>();
+const matrixStack: Mat4[] = [];
 
-function computeLocalMatrix(world: World, entity: Entity, out: Mat4): boolean {
-  const t = world.get(entity, Transform);
-  if(!t) return false;
-  t.position.toVec3(scratchPos);
-  t.rotation.toQuat(scratchRot);
-  t.scale.toVec3(scratchScale);
-  Mat4.fromTRSInto(scratchPos, scratchRot, scratchScale, out);
-  return true;
+function getStackMat(depth: number): Mat4 {
+  while(matrixStack.length <= depth) {
+    matrixStack.push(new Mat4());
+  }
+  return matrixStack[depth]!;
 }
 
 function propagateSubtree(
   world: World,
   entity: Entity,
   parentMat: Mat4 | null,
-  visited: Set<Entity>
+  depth: number
 ): number {
-  if(visited.has(entity)) return 0;
-  visited.add(entity);
+  if(scratchVisited.has(entity)) return 0;
+  scratchVisited.add(entity);
 
-  const globalComp = world.get(entity, GlobalTransform);
-  if(!globalComp || !computeLocalMatrix(world, entity, scratchLocalMat)) {
-    return 0;
-  }
+  if(!world._locateEntity(entity, scratchLoc) || !scratchLoc.arch) return 0;
+  const arch = scratchLoc.arch;
+  const row = scratchLoc.row;
 
+  const transformCols = arch.columns.get(Transform.id);
+  const globalCols = arch.columns.get(GlobalTransform.id);
+  if(!transformCols || !globalCols) return 0;
+
+  const posBuf = transformCols.position as Float32Array;
+  const rotBuf = transformCols.rotation as Float32Array;
+  const scaleBuf = transformCols.scale as Float32Array;
+  const pOff = row * 3;
+  const rOff = row * 4;
+
+  scratchPos.set(posBuf[pOff]!, posBuf[pOff + 1]!, posBuf[pOff + 2]!);
+  scratchRot.set(rotBuf[rOff]!, rotBuf[rOff + 1]!, rotBuf[rOff + 2]!, rotBuf[rOff + 3]!);
+  scratchScale.set(scaleBuf[pOff]!, scaleBuf[pOff + 1]!, scaleBuf[pOff + 2]!);
+  Mat4.fromTRSInto(scratchPos, scratchRot, scratchScale, scratchLocalMat);
+
+  const globalMatBuf = globalCols.matrix as Float32Array;
+  const gOff = row * 16;
   let updated = 1;
+
   if(parentMat) {
     parentMat.multiplyInto(scratchLocalMat, scratchWorldMat);
-    globalComp.matrix.copy(scratchWorldMat);
+    globalMatBuf.set(scratchWorldMat.data, gOff);
   } else {
-    globalComp.matrix.copy(scratchLocalMat);
+    globalMatBuf.set(scratchLocalMat.data, gOff);
   }
+  arch.markChanged(GlobalTransform.id, row, world.changeTick);
 
   const children = world.sources(entity, ChildOf);
   if(children.length > 0) {
-    // Copy current world matrix before recursing because scratchWorldMat is shared
-    const currentMat = globalComp.matrix.toMat4();
+    const stackMat = getStackMat(depth);
+    stackMat.data.set(globalMatBuf.subarray(gOff, gOff + 16));
     for(let i = 0; i < children.length; i++) {
-      updated += propagateSubtree(world, children[i]!, currentMat, visited);
+      updated += propagateSubtree(world, children[i]!, stackMat, depth + 1);
     }
   }
 
@@ -148,8 +171,10 @@ function propagateSubtree(
 export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Entity>): number {
   if(dirtyEntities.size === 0) return 0;
 
+  scratchRoots.clear();
+  scratchVisited.clear();
+
   // Find highest dirty ancestor for each dirty entity so we propagate top-down once per dirty subtree
-  const roots = new Set<Entity>();
   for(const entity of dirtyEntities) {
     let curr = entity;
     let topDirty = entity;
@@ -162,23 +187,24 @@ export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Ent
       }
       curr = parent;
     }
-    roots.add(topDirty);
+    scratchRoots.add(topDirty);
   }
 
-  const visited = new Set<Entity>();
   let total = 0;
 
-  for(const root of roots) {
+  for(const root of scratchRoots) {
     const parents = world.targets(root, ChildOf);
     let parentMat: Mat4 | null = null;
-    if(parents.length > 0) {
-      const parentGlobal = world.get(parents[0]!, GlobalTransform);
-      if(parentGlobal) {
-        parentGlobal.matrix.toMat4(scratchParentMat);
+    if(parents.length > 0 && world._locateEntity(parents[0]!, scratchLoc) && scratchLoc.arch) {
+      const parentGlobalCols = scratchLoc.arch.columns.get(GlobalTransform.id);
+      if(parentGlobalCols) {
+        const gBuf = parentGlobalCols.matrix as Float32Array;
+        const gOff = scratchLoc.row * 16;
+        scratchParentMat.data.set(gBuf.subarray(gOff, gOff + 16));
         parentMat = scratchParentMat;
       }
     }
-    total += propagateSubtree(world, root, parentMat, visited);
+    total += propagateSubtree(world, root, parentMat, 0);
   }
 
   return total;
@@ -195,11 +221,11 @@ export const TransformPlugin: Plugin = {
         stats: mut(TransformStats)
       },
       ({ dirty, stats }) => {
-        const dirtySet = new Set<Entity>();
+        scratchDirtySet.clear();
         for(const [entity] of dirty) {
-          dirtySet.add(entity);
+          scratchDirtySet.add(entity);
         }
-        const updated = propagateTransforms(game.world, dirtySet);
+        const updated = propagateTransforms(game.world, scratchDirtySet);
         stats.lastUpdatedCount = updated;
         stats.totalUpdatedCount += updated;
       }

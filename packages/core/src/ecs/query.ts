@@ -257,7 +257,7 @@ function bindRowCursors(
       const onWrite = term.mutable
         ? () => { arch.markChanged(term.def.id, rowIndex, world.changeTick); }
         : null;
-      cursor.bind(cols, rowIndex, onWrite);
+      cursor.bind(cols, rowIndex, onWrite, !term.mutable);
       rowObj[term.key] = cursor.view;
     } else {
       rowObj[term.key] = true;

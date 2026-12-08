@@ -285,6 +285,19 @@ export class World {
     return this.entityArchetypes[entityIndex(entity)]!.has(def.id);
   }
 
+  /** Low-level zero-alloc archetype & row lookup for hot internal engine systems (e.g. TransformPlugin). */
+  _locateEntity(entity: Entity, out: { arch: Archetype | undefined, row: number }): boolean {
+    if(!this.alive(entity)) {
+      out.arch = undefined;
+      out.row = -1;
+      return false;
+    }
+    const idx = entityIndex(entity);
+    out.arch = this.entityArchetypes[idx];
+    out.row = this.entityRows[idx]!;
+    return out.arch !== undefined;
+  }
+
   get<C extends StructComponentDef<any, any>>(entity: Entity, def: C): ViewOf<C> | undefined {
     if(!this.alive(entity)) return undefined;
     const idx = entityIndex(entity);

@@ -192,7 +192,7 @@ export const Component = {
 
 export interface BoundCursorView {
   readonly view: Record<string, unknown>,
-  bind(columns: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null): void
+  bind(columns: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null, readOnly?: boolean): void
 }
 
 /** Creates a single reusable zero-allocation cursor view object for a StructComponentDef. */
@@ -200,9 +200,10 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
   let currentCols: Record<string, ColumnStorage> = {};
   let currentRow = 0;
   let currentOnWrite: WriteHook | null = null;
+  let currentReadOnly = false;
 
   const view: Record<string, unknown> = {};
-  const compositeBinders: Array<(cols: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null) => void> = [];
+  const compositeBinders: Array<(cols: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null, readOnly: boolean) => void> = [];
 
   for(const fieldName of def.fieldNames) {
     const field = def.schema[fieldName]!;
@@ -210,48 +211,48 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
       case "vec2": {
         const v = new Vec2View();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 2, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 2, onWrite, readOnly);
         });
         break;
       }
       case "vec3": {
         const v = new Vec3View();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 3, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 3, onWrite, readOnly);
         });
         break;
       }
       case "vec4": {
         const v = new Vec4View();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
         });
         break;
       }
       case "quat": {
         const v = new QuatView();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
         });
         break;
       }
       case "mat4": {
         const v = new Mat4View();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 16, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 16, onWrite, readOnly);
         });
         break;
       }
       case "color": {
         const v = new ColorView();
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite);
+        compositeBinders.push((cols, row, onWrite, readOnly) => {
+          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
         });
         break;
       }
@@ -262,6 +263,9 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
             return (currentCols[fieldName] as Uint8Array)[currentRow] !== 0;
           },
           set(val: boolean) {
+            if(currentReadOnly) {
+              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+            }
             (currentCols[fieldName] as Uint8Array)[currentRow] = val ? 1 : 0;
             currentOnWrite?.();
           }
@@ -275,6 +279,9 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
             return (currentCols[fieldName] as unknown[])[currentRow];
           },
           set(val: unknown) {
+            if(currentReadOnly) {
+              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+            }
             (currentCols[fieldName] as unknown[])[currentRow] = val;
             currentOnWrite?.();
           }
@@ -288,6 +295,9 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
             return (currentCols[fieldName] as TypedArray)[currentRow];
           },
           set(val: number) {
+            if(currentReadOnly) {
+              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+            }
             (currentCols[fieldName] as TypedArray)[currentRow] = val;
             currentOnWrite?.();
           }
@@ -308,12 +318,13 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
 
   return {
     view,
-    bind(columns, row, onWrite) {
+    bind(columns, row, onWrite, readOnly = false) {
       currentCols = columns;
       currentRow = row;
       currentOnWrite = onWrite;
+      currentReadOnly = readOnly;
       for(let i = 0; i < compositeBinders.length; i++) {
-        compositeBinders[i]!(columns, row, onWrite);
+        compositeBinders[i]!(columns, row, onWrite, readOnly);
       }
     }
   };

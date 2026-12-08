@@ -92,6 +92,13 @@ describe("sdl-ts/ecs", () => {
       expect(posBuf[0]).toBe(11);
     }
     expect(chunkTotal).toBe(1);
+
+    // Read-only query views reject accidental mutation
+    const readOnlyQuery = world.query(query({ p: Position, v: Velocity }));
+    for(const [, { p: roPos, v: roVel }] of readOnlyQuery) {
+      expect(() => { roPos.pos.x = 999; }).toThrow(/read-only/);
+      expect(() => { roVel.x = 999; }).toThrow(/read-only/);
+    }
   });
 
   it("resolves required components recursively with override semantics and cycle detection", () => {

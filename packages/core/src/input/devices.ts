@@ -97,6 +97,8 @@ export class KeyboardState {
 export class MouseState {
   x = 0;
   y = 0;
+  logicalX = 0;
+  logicalY = 0;
   deltaX = 0;
   deltaY = 0;
   wheelX = 0;
@@ -120,9 +122,12 @@ export class MouseState {
   fixedJustPressed(button: MouseButtonValue): boolean { return this.buttons.fixedJustPressed(button); }
   fixedJustReleased(button: MouseButtonValue): boolean { return this.buttons.fixedJustReleased(button); }
 
-  _onMove(x: number, y: number, dx: number, dy: number): void {
+  _onMove(x: number, y: number, dx: number, dy: number, dpiScale = 1): void {
     this.x = x;
     this.y = y;
+    const invDpi = dpiScale > 0 ? 1 / dpiScale : 1;
+    this.logicalX = x * invDpi;
+    this.logicalY = y * invDpi;
     this.deltaX += dx;
     this.deltaY += dy;
   }

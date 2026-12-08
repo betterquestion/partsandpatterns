@@ -66,7 +66,7 @@ export const InputPlugin: Plugin = {
                 kb._onKeyUp(evt.scanCode, evt.keyCode);
                 break;
               case "mouseMove":
-                ms._onMove(evt.x, evt.y, evt.deltaX, evt.deltaY);
+                ms._onMove(evt.x, evt.y, evt.deltaX, evt.deltaY, plat.presentation.dpiScale);
                 break;
               case "mouseButtonDown":
                 ms._onButtonDown(evt.button);

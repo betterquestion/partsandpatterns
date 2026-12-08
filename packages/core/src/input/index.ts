@@ -28,9 +28,11 @@ export {
 export {
   ActionMap,
   axis2D,
+  createActionResource,
   defineActions,
   digital,
   type ActionBindingDef,
+  type ActionResourceHandle,
   type ActionSchema,
   type Axis2DActionDef,
   type DigitalActionDef,

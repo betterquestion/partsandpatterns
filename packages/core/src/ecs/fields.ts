@@ -8,24 +8,33 @@ export type ColumnStorage = TypedArray | unknown[];
 
 export type WriteHook = () => void;
 
+function assertWritable(readOnly: boolean): void {
+  if(readOnly) {
+    throw new Error("Cannot mutate a read-only ECS component view. Wrap the component in mut(Component) in your query.");
+  }
+}
+
 export class Vec2View {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get x(): number { return this.buf[this.offset]!; }
-  set x(v: number) { this.buf[this.offset] = v; this.onWrite?.(); }
+  set x(v: number) { assertWritable(this.readOnly); this.buf[this.offset] = v; this.onWrite?.(); }
 
   get y(): number { return this.buf[this.offset + 1]!; }
-  set y(v: number) { this.buf[this.offset + 1] = v; this.onWrite?.(); }
+  set y(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 1] = v; this.onWrite?.(); }
 
   set(x: number, y: number): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = x;
     this.buf[this.offset + 1] = y;
     this.onWrite?.();
@@ -49,23 +58,26 @@ export class Vec3View {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get x(): number { return this.buf[this.offset]!; }
-  set x(v: number) { this.buf[this.offset] = v; this.onWrite?.(); }
+  set x(v: number) { assertWritable(this.readOnly); this.buf[this.offset] = v; this.onWrite?.(); }
 
   get y(): number { return this.buf[this.offset + 1]!; }
-  set y(v: number) { this.buf[this.offset + 1] = v; this.onWrite?.(); }
+  set y(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 1] = v; this.onWrite?.(); }
 
   get z(): number { return this.buf[this.offset + 2]!; }
-  set z(v: number) { this.buf[this.offset + 2] = v; this.onWrite?.(); }
+  set z(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 2] = v; this.onWrite?.(); }
 
   set(x: number, y: number, z: number): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = x;
     this.buf[this.offset + 1] = y;
     this.buf[this.offset + 2] = z;
@@ -74,6 +86,7 @@ export class Vec3View {
   }
 
   add(dx: number, dy: number, dz: number): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = this.buf[this.offset]! + dx;
     this.buf[this.offset + 1] = this.buf[this.offset + 1]! + dy;
     this.buf[this.offset + 2] = this.buf[this.offset + 2]! + dz;
@@ -98,26 +111,29 @@ export class Vec4View {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get x(): number { return this.buf[this.offset]!; }
-  set x(v: number) { this.buf[this.offset] = v; this.onWrite?.(); }
+  set x(v: number) { assertWritable(this.readOnly); this.buf[this.offset] = v; this.onWrite?.(); }
 
   get y(): number { return this.buf[this.offset + 1]!; }
-  set y(v: number) { this.buf[this.offset + 1] = v; this.onWrite?.(); }
+  set y(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 1] = v; this.onWrite?.(); }
 
   get z(): number { return this.buf[this.offset + 2]!; }
-  set z(v: number) { this.buf[this.offset + 2] = v; this.onWrite?.(); }
+  set z(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 2] = v; this.onWrite?.(); }
 
   get w(): number { return this.buf[this.offset + 3]!; }
-  set w(v: number) { this.buf[this.offset + 3] = v; this.onWrite?.(); }
+  set w(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 3] = v; this.onWrite?.(); }
 
   set(x: number, y: number, z: number, w: number): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = x;
     this.buf[this.offset + 1] = y;
     this.buf[this.offset + 2] = z;
@@ -140,26 +156,29 @@ export class QuatView {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get x(): number { return this.buf[this.offset]!; }
-  set x(v: number) { this.buf[this.offset] = v; this.onWrite?.(); }
+  set x(v: number) { assertWritable(this.readOnly); this.buf[this.offset] = v; this.onWrite?.(); }
 
   get y(): number { return this.buf[this.offset + 1]!; }
-  set y(v: number) { this.buf[this.offset + 1] = v; this.onWrite?.(); }
+  set y(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 1] = v; this.onWrite?.(); }
 
   get z(): number { return this.buf[this.offset + 2]!; }
-  set z(v: number) { this.buf[this.offset + 2] = v; this.onWrite?.(); }
+  set z(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 2] = v; this.onWrite?.(); }
 
   get w(): number { return this.buf[this.offset + 3]!; }
-  set w(v: number) { this.buf[this.offset + 3] = v; this.onWrite?.(); }
+  set w(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 3] = v; this.onWrite?.(); }
 
   set(x: number, y: number, z: number, w: number): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = x;
     this.buf[this.offset + 1] = y;
     this.buf[this.offset + 2] = z;
@@ -173,6 +192,7 @@ export class QuatView {
   }
 
   multiply(b: QuatLike): this {
+    assertWritable(this.readOnly);
     const o = this.offset;
     const ax = this.buf[o]!;
     const ay = this.buf[o + 1]!;
@@ -205,11 +225,13 @@ export class Mat4View {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get data(): Float32Array {
@@ -225,6 +247,7 @@ export class Mat4View {
   }
 
   setIdentity(): this {
+    assertWritable(this.readOnly);
     const o = this.offset;
     for(let i = 0; i < 16; i++) this.buf[o + i] = 0;
     this.buf[o] = 1;
@@ -236,6 +259,7 @@ export class Mat4View {
   }
 
   copy(m: Mat4): this {
+    assertWritable(this.readOnly);
     this.buf.set(m.data, this.offset);
     this.onWrite?.();
     return this;
@@ -251,26 +275,29 @@ export class ColorView {
   private buf!: Float32Array;
   private offset = 0;
   private onWrite: WriteHook | null = null;
+  private readOnly = false;
 
-  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null): void {
+  _bind(buf: Float32Array, offset: number, onWrite: WriteHook | null, readOnly = false): void {
     this.buf = buf;
     this.offset = offset;
     this.onWrite = onWrite;
+    this.readOnly = readOnly;
   }
 
   get r(): number { return this.buf[this.offset]!; }
-  set r(v: number) { this.buf[this.offset] = v; this.onWrite?.(); }
+  set r(v: number) { assertWritable(this.readOnly); this.buf[this.offset] = v; this.onWrite?.(); }
 
   get g(): number { return this.buf[this.offset + 1]!; }
-  set g(v: number) { this.buf[this.offset + 1] = v; this.onWrite?.(); }
+  set g(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 1] = v; this.onWrite?.(); }
 
   get b(): number { return this.buf[this.offset + 2]!; }
-  set b(v: number) { this.buf[this.offset + 2] = v; this.onWrite?.(); }
+  set b(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 2] = v; this.onWrite?.(); }
 
   get a(): number { return this.buf[this.offset + 3]!; }
-  set a(v: number) { this.buf[this.offset + 3] = v; this.onWrite?.(); }
+  set a(v: number) { assertWritable(this.readOnly); this.buf[this.offset + 3] = v; this.onWrite?.(); }
 
   set(r: number, g: number, b: number, a = 1): this {
+    assertWritable(this.readOnly);
     this.buf[this.offset] = r;
     this.buf[this.offset + 1] = g;
     this.buf[this.offset + 2] = b;

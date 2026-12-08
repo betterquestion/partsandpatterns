@@ -1,6 +1,8 @@
+import type { Game, Plugin } from "../app/index.ts";
+import { defineResource, type ResourceToken } from "../ecs/index.ts";
 import { Vec2 } from "../math/index.ts";
 import { GamepadAxis, GamepadButton, MouseButton, ScanCode, type GamepadAxisValue, type GamepadButtonValue, type MouseButtonValue, type ScanCodeValue } from "./codes.ts";
-import type { GamepadsState, KeyboardState, MouseState } from "./devices.ts";
+import { Gamepads, Keyboard, Mouse, type GamepadsState, type KeyboardState, type MouseState } from "./devices.ts";
 
 export type DigitalBinding = ScanCodeValue | MouseButtonValue | GamepadButtonValue | GamepadAxisValue;
 
@@ -199,4 +201,24 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
     const parsed = JSON.parse(json) as Record<string, ActionBindingDef>;
     this.schema = { ...this.schema, ...parsed };
   }
+}
+
+export interface ActionResourceHandle<S extends ActionSchema> {
+  readonly token: ResourceToken<ActionMap<S>>,
+  readonly plugin: Plugin
+}
+
+export function createActionResource<S extends ActionSchema>(name: string, schema: S): ActionResourceHandle<S> {
+  const token = defineResource<ActionMap<S>>(`Actions<${name}>`);
+  const plugin: Plugin = {
+    name: `ActionMapPlugin:${name}`,
+    requires: ["InputPlugin"],
+    build(game: Game): void {
+      const kb = game.world.requireResource(Keyboard);
+      const ms = game.world.requireResource(Mouse);
+      const gps = game.world.requireResource(Gamepads);
+      game.insertResource(token, new ActionMap(schema, kb, ms, gps));
+    }
+  };
+  return { token, plugin };
 }
