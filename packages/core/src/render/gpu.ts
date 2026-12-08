@@ -46,6 +46,11 @@ export interface ExtractedPointLight {
   readonly range: number
 }
 
+export interface UiQuadBatch {
+  readonly textureId: number,
+  readonly vertices: Float32Array
+}
+
 export interface RenderFramePacket {
   readonly cameras: ExtractedCamera[],
   readonly opaqueMeshes: ExtractedMeshDraw[],
@@ -55,7 +60,8 @@ export interface RenderFramePacket {
   readonly pointLights: ExtractedPointLight[],
   readonly ambientColor: Color,
   readonly ambientBrightness: number,
-  gizmoVertices: Float32Array
+  gizmoVertices: Float32Array,
+  uiBatches: UiQuadBatch[]
 }
 
 export interface RenderStatsData {
@@ -149,6 +155,12 @@ export class HeadlessRenderBackend implements RenderBackend {
     tris += packet.sprites.length * 2;
     const gizmoVerts = Math.floor(packet.gizmoVertices.length / 7);
     if(gizmoVerts >= 2) draws++;
+    for(const batch of packet.uiBatches) {
+      if(batch.vertices.length >= 24) {
+        draws++;
+        tris += Math.floor(batch.vertices.length / 24);
+      }
+    }
 
     stats.drawCalls = draws * camCount;
     stats.triangles = tris * camCount;
@@ -180,6 +192,7 @@ export interface NativeHostGpuBinding {
     castShadows?: boolean
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
+  drawUiQuads?(vertices: Float32Array, texId?: number): void,
   endFrame(): void
 }
 
@@ -374,6 +387,17 @@ export class NativeGpuRenderBackend implements RenderBackend {
       draws++;
     }
 
+    if(this.gpu.drawUiQuads && packet.uiBatches.length > 0) {
+      for(let i = 0; i < packet.uiBatches.length; i++) {
+        const b = packet.uiBatches[i]!;
+        if(b.vertices.length >= 24) {
+          this.gpu.drawUiQuads(b.vertices, b.textureId);
+          draws++;
+          tris += Math.floor(b.vertices.length / 24);
+        }
+      }
+    }
+
     this.gpu.endFrame();
 
     stats.drawCalls = draws;
@@ -401,4 +425,12 @@ export interface GizmoVertexSource {
 
 export const GizmoSourceResource = defineResource<GizmoVertexSource>("GizmoSource", () => ({
   drainVertices() { return new Float32Array(0); }
+}));
+
+export interface UiOverlaySource {
+  drainBatches(): UiQuadBatch[]
+}
+
+export const UiOverlaySourceResource = defineResource<UiOverlaySource>("UiOverlaySource", () => ({
+  drainBatches() { return []; }
 }));

@@ -675,6 +675,23 @@ static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, in
   return JS_UNDEFINED;
 }
 
+static JSValue js_gpu_draw_ui_quads(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  uint32_t tex_id = 0;
+  if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+    JS_ToUint32(ctx, &tex_id, argv[1]);
+  }
+  JSValue v_ab = JS_UNDEFINED;
+  size_t v_n = 0;
+  const float *verts = get_f32_view(ctx, argv[0], &v_ab, &v_n);
+  if (verts && v_n >= 24) {
+    sdlts_gpu_draw_ui_quads(verts, v_n, tex_id);
+  }
+  if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
+  return JS_UNDEFINED;
+}
+
 static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)ctx; (void)this_val; (void)argc; (void)argv;
   sdlts_gpu_end_frame();
@@ -854,6 +871,7 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 5));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawUiQuads", JS_NewCFunction(ctx, js_gpu_draw_ui_quads, "drawUiQuads", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));
   JS_SetPropertyStr(ctx, host_obj, "gpu", gpu_obj);
 

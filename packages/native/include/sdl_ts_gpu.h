@@ -49,6 +49,12 @@ void sdlts_gpu_draw_gizmo_lines(
   size_t float_count
 );
 
+void sdlts_gpu_draw_ui_quads(
+  const float *vertices,
+  size_t float_count,
+  uint32_t tex_id
+);
+
 void sdlts_gpu_end_frame(void);
 
 #endif /* SDL_TS_GPU_H */

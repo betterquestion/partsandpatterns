@@ -53,6 +53,7 @@ export {
   RenderGraph,
   RenderGraphResource,
   RenderStats,
+  UiOverlaySourceResource,
   type ExtractedCamera,
   type ExtractedDirectionalLight,
   type ExtractedMeshDraw,
@@ -63,6 +64,8 @@ export {
   type RenderBackend,
   type RenderFramePacket,
   type RenderNode,
-  type RenderStatsData
+  type RenderStatsData,
+  type UiOverlaySource,
+  type UiQuadBatch
 } from "./gpu.ts";
 export { RenderPlugin } from "./plugin.ts";

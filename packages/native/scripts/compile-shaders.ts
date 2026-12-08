@@ -53,7 +53,8 @@ mkdirSync(join(nativeDir, "generated"), { recursive: true });
 const targets = [
   { name: "pbr", file: "pbr.wgsl" },
   { name: "gizmo", file: "gizmo.wgsl" },
-  { name: "shadow", file: "shadow.wgsl" }
+  { name: "shadow", file: "shadow.wgsl" },
+  { name: "ui", file: "ui.wgsl" }
 ] as const;
 
 const headerParts: string[] = [

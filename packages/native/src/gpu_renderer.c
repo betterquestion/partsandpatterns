@@ -8,6 +8,7 @@
 #define MAX_GPU_MESHES 1024
 #define MAX_GPU_TEXTURES 512
 #define MAX_FRAME_DRAWS 4096
+#define MAX_UI_BATCHES 256
 #define SHADOW_MAP_SIZE 1024
 
 typedef struct GpuMeshSlot {
@@ -34,12 +35,19 @@ typedef struct PendingMeshDraw {
   float material[12];
 } PendingMeshDraw;
 
+typedef struct PendingUiBatch {
+  uint32_t tex_id;
+  uint32_t vertex_offset;
+  uint32_t vertex_count;
+} PendingUiBatch;
+
 typedef struct GpuState {
   SDL_Window *window;
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pbr_pipeline;
   SDL_GPUGraphicsPipeline *gizmo_pipeline;
   SDL_GPUGraphicsPipeline *shadow_pipeline;
+  SDL_GPUGraphicsPipeline *ui_pipeline;
   SDL_GPUTexture *depth_texture;
   SDL_GPUTexture *white_texture;
   SDL_GPUTexture *shadow_color_tex;
@@ -56,6 +64,15 @@ typedef struct GpuState {
   size_t gizmo_buf_cap;
   float *pending_gizmo_verts;
   size_t pending_gizmo_floats;
+
+  // Dynamic UI quad buffer (8 floats per vertex: x, y, u, v, r, g, b, a)
+  SDL_GPUBuffer *ui_buf;
+  size_t ui_buf_cap;
+  float *pending_ui_verts;
+  size_t pending_ui_floats;
+  size_t pending_ui_cap;
+  PendingUiBatch ui_batches[MAX_UI_BATCHES];
+  uint32_t ui_batch_count;
 
   // Frame state
   bool frame_active;
@@ -349,6 +366,56 @@ bool sdlts_gpu_init(SDL_Window *window) {
   if (sh_vs) SDL_ReleaseGPUShader(device, sh_vs);
   if (sh_fs) SDL_ReleaseGPUShader(device, sh_fs);
 
+  // --- UI Overlay Pipeline (alpha-blended screen-space quads, no depth test) ---
+  SDL_GPUShader *ui_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_UI_VS_SPV, SDL_TS_SHADER_UI_VS_SPV_len, "vs_main", 1, 0);
+  SDL_GPUShader *ui_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_UI_FS_SPV, SDL_TS_SHADER_UI_FS_SPV_len, "fs_main", 0, 1);
+  if (ui_vs && ui_fs) {
+    SDL_GPUColorTargetDescription ui_target;
+    memset(&ui_target, 0, sizeof(ui_target));
+    ui_target.format = swap_fmt;
+    ui_target.blend_state.enable_blend = true;
+    ui_target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    ui_target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ui_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    ui_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    ui_target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    ui_target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_GPUVertexBufferDescription ui_vb_desc;
+    memset(&ui_vb_desc, 0, sizeof(ui_vb_desc));
+    ui_vb_desc.slot = 0;
+    ui_vb_desc.pitch = 8 * sizeof(float);
+    ui_vb_desc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+    SDL_GPUVertexAttribute ui_attrs[3];
+    memset(ui_attrs, 0, sizeof(ui_attrs));
+    ui_attrs[0].location = 0; ui_attrs[0].buffer_slot = 0; ui_attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; ui_attrs[0].offset = 0;
+    ui_attrs[1].location = 1; ui_attrs[1].buffer_slot = 0; ui_attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; ui_attrs[1].offset = 8;
+    ui_attrs[2].location = 2; ui_attrs[2].buffer_slot = 0; ui_attrs[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4; ui_attrs[2].offset = 16;
+
+    SDL_GPUGraphicsPipelineCreateInfo ui_pipe_info;
+    memset(&ui_pipe_info, 0, sizeof(ui_pipe_info));
+    ui_pipe_info.vertex_shader = ui_vs;
+    ui_pipe_info.fragment_shader = ui_fs;
+    ui_pipe_info.vertex_input_state.vertex_buffer_descriptions = &ui_vb_desc;
+    ui_pipe_info.vertex_input_state.num_vertex_buffers = 1;
+    ui_pipe_info.vertex_input_state.vertex_attributes = ui_attrs;
+    ui_pipe_info.vertex_input_state.num_vertex_attributes = 3;
+    ui_pipe_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    ui_pipe_info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    ui_pipe_info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    ui_pipe_info.depth_stencil_state.enable_depth_test = false;
+    ui_pipe_info.depth_stencil_state.enable_depth_write = false;
+    ui_pipe_info.target_info.color_target_descriptions = &ui_target;
+    ui_pipe_info.target_info.num_color_targets = 1;
+    ui_pipe_info.target_info.depth_stencil_format = g_gpu.depth_format;
+    ui_pipe_info.target_info.has_depth_stencil_target = true;
+
+    g_gpu.ui_pipeline = SDL_CreateGPUGraphicsPipeline(device, &ui_pipe_info);
+  }
+  if (ui_vs) SDL_ReleaseGPUShader(device, ui_vs);
+  if (ui_fs) SDL_ReleaseGPUShader(device, ui_fs);
+
   return true;
 }
 
@@ -356,6 +423,10 @@ void sdlts_gpu_shutdown(void) {
   if (g_gpu.pending_gizmo_verts) {
     free(g_gpu.pending_gizmo_verts);
     g_gpu.pending_gizmo_verts = NULL;
+  }
+  if (g_gpu.pending_ui_verts) {
+    free(g_gpu.pending_ui_verts);
+    g_gpu.pending_ui_verts = NULL;
   }
   if (!g_gpu.device) return;
 
@@ -373,12 +444,14 @@ void sdlts_gpu_shutdown(void) {
     }
   }
   if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
+  if (g_gpu.ui_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ui_buf);
   if (g_gpu.depth_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
   if (g_gpu.shadow_color_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_color_tex);
   if (g_gpu.shadow_depth_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_depth_tex);
   if (g_gpu.shadow_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.shadow_pipeline);
   if (g_gpu.pbr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_pipeline);
   if (g_gpu.gizmo_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.gizmo_pipeline);
+  if (g_gpu.ui_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.ui_pipeline);
   if (g_gpu.window) SDL_ReleaseWindowFromGPUDevice(g_gpu.device, g_gpu.window);
   SDL_DestroyGPUDevice(g_gpu.device);
   memset(&g_gpu, 0, sizeof(g_gpu));
@@ -519,6 +592,8 @@ bool sdlts_gpu_begin_frame(
   g_gpu.frame_active = true;
   g_gpu.draw_count = 0;
   g_gpu.pending_gizmo_floats = 0;
+  g_gpu.pending_ui_floats = 0;
+  g_gpu.ui_batch_count = 0;
   g_gpu.clear_color[0] = clear_r;
   g_gpu.clear_color[1] = clear_g;
   g_gpu.clear_color[2] = clear_b;
@@ -559,6 +634,28 @@ void sdlts_gpu_draw_gizmo_lines(const float *vertices, size_t float_count) {
   g_gpu.pending_gizmo_floats = float_count;
 }
 
+void sdlts_gpu_draw_ui_quads(const float *vertices, size_t float_count, uint32_t tex_id) {
+  if (!g_gpu.frame_active || !vertices || float_count < 24 || g_gpu.ui_batch_count >= MAX_UI_BATCHES) return;
+  size_t needed = g_gpu.pending_ui_floats + float_count;
+  if (needed > g_gpu.pending_ui_cap) {
+    size_t next_cap = g_gpu.pending_ui_cap == 0 ? 4096 : g_gpu.pending_ui_cap * 2;
+    while (next_cap < needed) next_cap *= 2;
+    float *grown = (float *)realloc(g_gpu.pending_ui_verts, next_cap * sizeof(float));
+    if (!grown) return;
+    g_gpu.pending_ui_verts = grown;
+    g_gpu.pending_ui_cap = next_cap;
+  }
+  uint32_t vert_offset = (uint32_t)(g_gpu.pending_ui_floats / 8);
+  uint32_t vert_count = (uint32_t)(float_count / 8);
+  memcpy(g_gpu.pending_ui_verts + g_gpu.pending_ui_floats, vertices, float_count * sizeof(float));
+  g_gpu.pending_ui_floats += float_count;
+
+  PendingUiBatch *b = &g_gpu.ui_batches[g_gpu.ui_batch_count++];
+  b->tex_id = tex_id;
+  b->vertex_offset = vert_offset;
+  b->vertex_count = vert_count;
+}
+
 void sdlts_gpu_end_frame(void) {
   if (!g_gpu.frame_active) return;
   g_gpu.frame_active = false;
@@ -597,6 +694,29 @@ void sdlts_gpu_end_frame(void) {
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb, .offset = 0 };
     SDL_GPUBufferRegion dst = { .buffer = g_gpu.gizmo_buf, .offset = 0, .size = byte_size };
+    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+    SDL_EndGPUCopyPass(copy);
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+  }
+
+  // Upload dynamic UI overlay vertices BEFORE starting render pass
+  if (g_gpu.ui_batch_count > 0 && g_gpu.pending_ui_floats >= 24 && g_gpu.pending_ui_verts) {
+    uint32_t byte_size = (uint32_t)(g_gpu.pending_ui_floats * sizeof(float));
+    if (byte_size > g_gpu.ui_buf_cap) {
+      if (g_gpu.ui_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ui_buf);
+      SDL_GPUBufferCreateInfo binfo = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = byte_size };
+      g_gpu.ui_buf = SDL_CreateGPUBuffer(g_gpu.device, &binfo);
+      g_gpu.ui_buf_cap = byte_size;
+    }
+    SDL_GPUTransferBufferCreateInfo tb_info = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = byte_size };
+    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
+    void *mapped = SDL_MapGPUTransferBuffer(g_gpu.device, tb, false);
+    memcpy(mapped, g_gpu.pending_ui_verts, byte_size);
+    SDL_UnmapGPUTransferBuffer(g_gpu.device, tb);
+
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb, .offset = 0 };
+    SDL_GPUBufferRegion dst = { .buffer = g_gpu.ui_buf, .offset = 0, .size = byte_size };
     SDL_UploadToGPUBuffer(copy, &src, &dst, true);
     SDL_EndGPUCopyPass(copy);
     SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
@@ -698,6 +818,25 @@ void sdlts_gpu_end_frame(void) {
     SDL_GPUBufferBinding vb_bind = { .buffer = g_gpu.gizmo_buf, .offset = 0 };
     SDL_BindGPUVertexBuffers(pass, 0, &vb_bind, 1);
     SDL_DrawGPUPrimitives(pass, gizmo_vert_count, 1, 0, 0);
+  }
+
+  // 3. Draw UI overlay quads (alpha-blended, screen-space pixels)
+  if (g_gpu.ui_pipeline && g_gpu.ui_batch_count > 0 && g_gpu.ui_buf) {
+    SDL_BindGPUGraphicsPipeline(pass, g_gpu.ui_pipeline);
+    float screen_uniform[4] = { (float)swap_w, (float)swap_h, 0.0f, 0.0f };
+    SDL_PushGPUVertexUniformData(cmd, 0, screen_uniform, sizeof(screen_uniform));
+    SDL_GPUBufferBinding vb_bind = { .buffer = g_gpu.ui_buf, .offset = 0 };
+    SDL_BindGPUVertexBuffers(pass, 0, &vb_bind, 1);
+
+    for (uint32_t i = 0; i < g_gpu.ui_batch_count; i++) {
+      PendingUiBatch *b = &g_gpu.ui_batches[i];
+      GpuTexSlot *tex_slot = b->tex_id != 0 ? find_tex_slot(b->tex_id, false) : NULL;
+      SDL_GPUTexture *bound_tex = (tex_slot && tex_slot->texture) ? tex_slot->texture : g_gpu.white_texture;
+      if (bound_tex) {
+        SDL_BindGPUFragmentStorageTextures(pass, 0, &bound_tex, 1);
+      }
+      SDL_DrawGPUPrimitives(pass, b->vertex_count, 1, b->vertex_offset, 0);
+    }
   }
 
   SDL_EndGPURenderPass(pass);

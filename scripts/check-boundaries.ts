@@ -19,7 +19,7 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   input: ["app", "ecs", "math", "platform"],
   render: ["app", "ecs", "math", "assets", "transform", "platform"],
   audio: ["app", "ecs", "assets", "transform", "platform"],
-  ui: ["app", "ecs", "math", "input", "render", "platform"],
+  ui: ["app", "ecs", "math", "input", "render", "transform", "platform"],
   diagnostics: ["app", "ecs", "math", "time", "render"]
 };
 

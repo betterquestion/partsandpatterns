@@ -25,6 +25,7 @@ import {
   RenderGraph,
   RenderGraphResource,
   RenderStats,
+  UiOverlaySourceResource,
   type ExtractedCamera,
   type ExtractedDirectionalLight,
   type ExtractedMeshDraw,
@@ -97,6 +98,9 @@ export const RenderPlugin: Plugin = {
     if(!game.world.hasResource(GizmoSourceResource)) {
       game.insertResource(GizmoSourceResource, GizmoSourceResource.defaultFactory!());
     }
+    if(!game.world.hasResource(UiOverlaySourceResource)) {
+      game.insertResource(UiOverlaySourceResource, UiOverlaySourceResource.defaultFactory!());
+    }
 
     const graph = new RenderGraph()
       .addNode({
@@ -156,6 +160,7 @@ export const RenderPlugin: Plugin = {
           renderGraph: RenderGraphResource,
           stats: mut(RenderStats),
           gizmoSource: GizmoSourceResource,
+          uiOverlaySource: UiOverlaySourceResource,
           cameras3d: query({ cam: Camera3D, gt: GlobalTransform }),
           cameras2d: query({ cam: Camera2D, gt: GlobalTransform }),
           meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility }),
@@ -173,6 +178,7 @@ export const RenderPlugin: Plugin = {
           renderGraph,
           stats,
           gizmoSource,
+          uiOverlaySource,
           cameras3d,
           cameras2d,
           meshEntities,
@@ -354,7 +360,8 @@ export const RenderPlugin: Plugin = {
             pointLights,
             ambientColor: ambient.color instanceof Color ? ambient.color : Color.linear(0.15, 0.17, 0.22, 1),
             ambientBrightness: ambient.brightness,
-            gizmoVertices: gizmoSource.drainVertices()
+            gizmoVertices: gizmoSource.drainVertices(),
+            uiBatches: uiOverlaySource.drainBatches()
           };
 
           renderGraph.execute(packet, backend, stats);

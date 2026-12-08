@@ -1,0 +1,233 @@
+import type { Color } from "../math/index.ts";
+import type { TextureData } from "../render/index.ts";
+
+// Compact 5x7 ASCII bitmap font (printable characters 32..126)
+// Each glyph is 7 rows of 5-bit masks (MSB = leftmost pixel).
+const GLYPH_ROWS: Record<number, readonly number[]> = {
+  32: [0, 0, 0, 0, 0, 0, 0], // ' '
+  33: [4, 4, 4, 4, 4, 0, 4], // '!'
+  34: [10, 10, 0, 0, 0, 0, 0], // '"'
+  35: [10, 31, 10, 10, 31, 10, 0], // '#'
+  36: [4, 15, 20, 14, 5, 30, 4], // '$'
+  37: [25, 26, 4, 4, 11, 19, 0], // '%'
+  38: [12, 18, 20, 8, 21, 18, 13], // '&'
+  39: [4, 4, 0, 0, 0, 0, 0], // '''
+  40: [2, 4, 8, 8, 8, 4, 2], // '('
+  41: [8, 4, 2, 2, 2, 4, 8], // ')'
+  42: [0, 4, 21, 14, 21, 4, 0], // '*'
+  43: [0, 4, 4, 31, 4, 4, 0], // '+'
+  44: [0, 0, 0, 0, 0, 4, 8], // ','
+  45: [0, 0, 0, 31, 0, 0, 0], // '-'
+  46: [0, 0, 0, 0, 0, 0, 4], // '.'
+  47: [1, 2, 2, 4, 8, 8, 16], // '/'
+  48: [14, 17, 19, 21, 25, 17, 14], // '0'
+  49: [4, 12, 4, 4, 4, 4, 14], // '1'
+  50: [14, 17, 1, 6, 8, 16, 31], // '2'
+  51: [14, 17, 1, 6, 1, 17, 14], // '3'
+  52: [2, 6, 10, 18, 31, 2, 2], // '4'
+  53: [31, 16, 30, 1, 1, 17, 14], // '5'
+  54: [6, 8, 16, 30, 17, 17, 14], // '6'
+  55: [31, 1, 2, 4, 8, 8, 8], // '7'
+  56: [14, 17, 17, 14, 17, 17, 14], // '8'
+  57: [14, 17, 17, 15, 1, 2, 12], // '9'
+  58: [0, 0, 4, 0, 0, 4, 0], // ':'
+  59: [0, 0, 4, 0, 0, 4, 8], // ';'
+  60: [2, 4, 8, 16, 8, 4, 2], // '<'
+  61: [0, 0, 31, 0, 31, 0, 0], // '='
+  62: [8, 4, 2, 1, 2, 4, 8], // '>'
+  63: [14, 17, 1, 2, 4, 0, 4], // '?'
+  64: [14, 17, 23, 21, 23, 16, 14], // '@'
+  65: [14, 17, 17, 31, 17, 17, 17], // 'A'
+  66: [30, 17, 17, 30, 17, 17, 30], // 'B'
+  67: [14, 17, 16, 16, 16, 17, 14], // 'C'
+  68: [30, 17, 17, 17, 17, 17, 30], // 'D'
+  69: [31, 16, 16, 30, 16, 16, 31], // 'E'
+  70: [31, 16, 16, 30, 16, 16, 16], // 'F'
+  71: [14, 17, 16, 23, 17, 17, 15], // 'G'
+  72: [17, 17, 17, 31, 17, 17, 17], // 'H'
+  73: [14, 4, 4, 4, 4, 4, 14], // 'I'
+  74: [7, 2, 2, 2, 2, 18, 12], // 'J'
+  75: [17, 18, 20, 24, 20, 18, 17], // 'K'
+  76: [16, 16, 16, 16, 16, 16, 31], // 'L'
+  77: [17, 27, 21, 21, 17, 17, 17], // 'M'
+  78: [17, 25, 21, 19, 17, 17, 17], // 'N'
+  79: [14, 17, 17, 17, 17, 17, 14], // 'O'
+  80: [30, 17, 17, 30, 16, 16, 16], // 'P'
+  81: [14, 17, 17, 17, 21, 18, 13], // 'Q'
+  82: [30, 17, 17, 30, 20, 18, 17], // 'R'
+  83: [15, 16, 16, 14, 1, 1, 30], // 'S'
+  84: [31, 4, 4, 4, 4, 4, 4], // 'T'
+  85: [17, 17, 17, 17, 17, 17, 14], // 'U'
+  86: [17, 17, 17, 17, 17, 10, 4], // 'V'
+  87: [17, 17, 17, 21, 21, 27, 17], // 'W'
+  88: [17, 17, 10, 4, 10, 17, 17], // 'X'
+  89: [17, 17, 10, 4, 4, 4, 4], // 'Y'
+  90: [31, 1, 2, 4, 8, 16, 31], // 'Z'
+  91: [14, 8, 8, 8, 8, 8, 14], // '['
+  92: [16, 8, 8, 4, 2, 2, 1], // '\'
+  93: [14, 2, 2, 2, 2, 2, 14], // ']'
+  94: [4, 10, 17, 0, 0, 0, 0], // '^'
+  95: [0, 0, 0, 0, 0, 0, 31], // '_'
+  96: [8, 4, 0, 0, 0, 0, 0], // '`'
+  97: [0, 0, 14, 1, 15, 17, 15], // 'a'
+  98: [16, 16, 30, 17, 17, 17, 30], // 'b'
+  99: [0, 0, 14, 16, 16, 16, 14], // 'c'
+  100: [1, 1, 15, 17, 17, 17, 15], // 'd'
+  101: [0, 0, 14, 17, 31, 16, 14], // 'e'
+  102: [6, 8, 30, 8, 8, 8, 8], // 'f'
+  103: [0, 0, 15, 17, 15, 1, 14], // 'g'
+  104: [16, 16, 30, 17, 17, 17, 17], // 'h'
+  105: [4, 0, 12, 4, 4, 4, 14], // 'i'
+  106: [2, 0, 6, 2, 2, 18, 12], // 'j'
+  107: [16, 16, 18, 20, 24, 20, 18], // 'k'
+  108: [12, 4, 4, 4, 4, 4, 14], // 'l'
+  109: [0, 0, 26, 21, 21, 21, 17], // 'm'
+  110: [0, 0, 30, 17, 17, 17, 17], // 'n'
+  111: [0, 0, 14, 17, 17, 17, 14], // 'o'
+  112: [0, 0, 30, 17, 30, 16, 16], // 'p'
+  113: [0, 0, 15, 17, 15, 1, 1], // 'q'
+  114: [0, 0, 22, 24, 16, 16, 16], // 'r'
+  115: [0, 0, 15, 16, 14, 1, 30], // 's'
+  116: [8, 8, 30, 8, 8, 9, 6], // 't'
+  117: [0, 0, 17, 17, 17, 17, 15], // 'u'
+  118: [0, 0, 17, 17, 17, 10, 4], // 'v'
+  119: [0, 0, 17, 17, 21, 21, 10], // 'w'
+  120: [0, 0, 17, 10, 4, 10, 17], // 'x'
+  121: [0, 0, 17, 17, 15, 1, 14], // 'y'
+  122: [0, 0, 31, 2, 4, 8, 31], // 'z'
+  123: [2, 4, 4, 8, 4, 4, 2], // '{'
+  124: [4, 4, 4, 4, 4, 4, 4], // '|'
+  125: [8, 4, 4, 2, 4, 4, 8], // '}'
+  126: [0, 0, 10, 21, 0, 0, 0] // '~'
+};
+
+export const FONT_CELL_W = 6;
+export const FONT_CELL_H = 8;
+export const FONT_ATLAS_COLS = 16;
+export const FONT_ATLAS_ROWS = 6;
+export const FONT_ATLAS_W = FONT_ATLAS_COLS * FONT_CELL_W; // 96
+export const FONT_ATLAS_H = FONT_ATLAS_ROWS * FONT_CELL_H; // 48
+export const BUILTIN_FONT_TEX_ID = 0xfffffffd;
+
+let cachedAtlas: TextureData | null = null;
+
+/** Build the crisp 96x48 RGBA8 bitmap font atlas for printable ASCII 32..126. */
+export function getBuiltinFontAtlas(): TextureData {
+  if(cachedAtlas) return cachedAtlas;
+  const pixels = new Uint8Array(FONT_ATLAS_W * FONT_ATLAS_H * 4);
+  for(let code = 32; code <= 126; code++) {
+    const idx = code - 32;
+    const col = idx % FONT_ATLAS_COLS;
+    const row = Math.floor(idx / FONT_ATLAS_COLS);
+    const ox = col * FONT_CELL_W;
+    const oy = row * FONT_CELL_H;
+    const rows = GLYPH_ROWS[code] ?? GLYPH_ROWS[63]!;
+    for(let gy = 0; gy < 7; gy++) {
+      const mask = rows[gy]!;
+      for(let gx = 0; gx < 5; gx++) {
+        if((mask & (1 << (4 - gx))) !== 0) {
+          const px = ox + gx;
+          const py = oy + gy;
+          const off = (py * FONT_ATLAS_W + px) * 4;
+          pixels[off] = 255;
+          pixels[off + 1] = 255;
+          pixels[off + 2] = 255;
+          pixels[off + 3] = 255;
+        }
+      }
+    }
+  }
+  cachedAtlas = { width: FONT_ATLAS_W, height: FONT_ATLAS_H, pixels };
+  return cachedAtlas;
+}
+
+export function measureUiText(text: string, fontSize: number): { width: number, height: number } {
+  const scale = Math.max(1, fontSize / 8);
+  const charW = FONT_CELL_W * scale;
+  const lineH = FONT_CELL_H * scale * 1.25;
+  const lines = text.split("\n");
+  let maxCols = 0;
+  for(let i = 0; i < lines.length; i++) {
+    if(lines[i]!.length > maxCols) maxCols = lines[i]!.length;
+  }
+  return {
+    width: maxCols * charW,
+    height: Math.max(1, lines.length) * lineH
+  };
+}
+
+export function pushUiQuad(
+  out: number[],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+  c: Color
+): void {
+  if(w <= 0 || h <= 0) return;
+  const x1 = x + w;
+  const y1 = y + h;
+  const r = c.r, g = c.g, b = c.b, a = c.a;
+  // Triangle 1
+  out.push(
+    x, y, u0, v0, r, g, b, a,
+    x1, y, u1, v0, r, g, b, a,
+    x1, y1, u1, v1, r, g, b, a
+  );
+  // Triangle 2
+  out.push(
+    x, y, u0, v0, r, g, b, a,
+    x1, y1, u1, v1, r, g, b, a,
+    x, y1, u0, v1, r, g, b, a
+  );
+}
+
+export function emitUiTextQuads(
+  out: number[],
+  text: string,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  fontSize: number,
+  align: "left" | "center" | "right",
+  color: Color
+): void {
+  if(!text) return;
+  const scale = Math.max(1, fontSize / 8);
+  const charW = FONT_CELL_W * scale;
+  const charH = FONT_CELL_H * scale;
+  const lineH = charH * 1.25;
+  const lines = text.split("\n");
+  const totalH = lines.length * lineH;
+  const startY = boxY + Math.max(0, (boxH - totalH) * 0.5);
+
+  for(let li = 0; li < lines.length; li++) {
+    const line = lines[li]!;
+    const lineW = line.length * charW;
+    let cursorX = boxX;
+    if(align === "center") cursorX = boxX + (boxW - lineW) * 0.5;
+    else if(align === "right") cursorX = boxX + (boxW - lineW);
+    const cursorY = startY + li * lineH;
+
+    for(let ci = 0; ci < line.length; ci++) {
+      let code = line.charCodeAt(ci);
+      if(code < 32 || code > 126) code = 63;
+      if(code !== 32) {
+        const idx = code - 32;
+        const col = idx % FONT_ATLAS_COLS;
+        const row = Math.floor(idx / FONT_ATLAS_COLS);
+        const u0 = (col * FONT_CELL_W) / FONT_ATLAS_W;
+        const v0 = (row * FONT_CELL_H) / FONT_ATLAS_H;
+        const u1 = ((col + 1) * FONT_CELL_W) / FONT_ATLAS_W;
+        const v1 = ((row + 1) * FONT_CELL_H) / FONT_ATLAS_H;
+        pushUiQuad(out, cursorX, cursorY, charW, charH, u0, v0, u1, v1, color);
+      }
+      cursorX += charW;
+    }
+  }
+}
