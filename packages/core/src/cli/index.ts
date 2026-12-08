@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { assertNativeHostBuilt } from "../native/index.ts";
@@ -11,7 +11,7 @@ import type { TsdlConfig } from "./config.ts";
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 
 interface CliArgs {
-  readonly command: "run" | "build",
+  readonly command: "run" | "dev" | "build",
   readonly rootDir: string,
   readonly entry?: string,
   readonly assetsDir?: string,
@@ -21,11 +21,12 @@ interface CliArgs {
   readonly height?: number,
   readonly frames?: number,
   readonly plugins: string[],
-  readonly printSummary: boolean
+  readonly printSummary: boolean,
+  readonly watch: boolean
 }
 
 function printHelp(): void {
-  console.log("Usage: tsdl [run|build] [options]");
+  console.log("Usage: tsdl [run|dev|build] [options]");
   console.log("");
   console.log("Options:");
   console.log("  --root <dir>       Project root directory (default: cwd)");
@@ -37,12 +38,13 @@ function printHelp(): void {
   console.log("  --height <px>      Window height (default: 720)");
   console.log("  --frames <n>       Exit after N frames (useful for headless/CI runs)");
   console.log("  --plugin <path>    Load a native plugin shared library (repeatable)");
+  console.log("  --watch            Watch src/ and assets/ for live hot-reload (enabled by `tsdl dev`)");
   console.log("  --summary          Print JSON diagnostics summary on shutdown");
   console.log("  -h, --help         Show this help");
 }
 
 function parseArgs(argv: readonly string[]): CliArgs {
-  let command: "run" | "build" = "run";
+  let command: "run" | "dev" | "build" = "run";
   let rootDir = process.cwd();
   let entry: string | undefined;
   let assetsDir: string | undefined;
@@ -52,11 +54,16 @@ function parseArgs(argv: readonly string[]): CliArgs {
   let height: number | undefined;
   let frames: number | undefined;
   let printSummary = false;
+  let watchMode = false;
   const plugins: string[] = [];
 
   let i = 0;
-  if(argv[0] === "run" || argv[0] === "dev") {
+  if(argv[0] === "run") {
     command = "run";
+    i = 1;
+  } else if(argv[0] === "dev") {
+    command = "dev";
+    watchMode = true;
     i = 1;
   } else if(argv[0] === "build") {
     command = "build";
@@ -86,6 +93,8 @@ function parseArgs(argv: readonly string[]): CliArgs {
       frames = Number(argv[++i]!);
     } else if(arg === "--plugin" && i + 1 < argv.length) {
       plugins.push(argv[++i]!);
+    } else if(arg === "--watch") {
+      watchMode = true;
     } else if(arg === "--summary") {
       printSummary = true;
     } else {
@@ -106,7 +115,8 @@ function parseArgs(argv: readonly string[]): CliArgs {
     height,
     frames,
     plugins,
-    printSummary
+    printSummary,
+    watch: watchMode
   };
 }
 
@@ -264,14 +274,73 @@ hooks.onShutdown = () => {
       hostArgs.push("--plugin", resolve(args.rootDir, plugin));
     }
 
-    const proc = spawnSync(hostBin, hostArgs, {
-      cwd: args.rootDir,
-      stdio: "inherit"
-    });
+    if(!args.watch) {
+      const proc = spawnSync(hostBin, hostArgs, {
+        cwd: args.rootDir,
+        stdio: "inherit"
+      });
+      process.exit(proc.status ?? 1);
+    }
 
-    process.exit(proc.status ?? 1);
+    // Dev watch mode: watch src/ and assets/ and push live hot-reloads to the running host
+    const reloadBootstrap = join(outDir, "__tsdl_reload.ts");
+    const reloadBundle = join(outDir, "reload.bundle.js");
+    const assetSignal = join(outDir, "asset.signal");
+    writeFileSync(
+      reloadBootstrap,
+      `import * as nextEntry from ${JSON.stringify(entryAbs)};
+const nextGame = nextEntry.default;
+if(nextGame && globalThis.__sdlTsApp && typeof globalThis.__sdlTsApp.onHotReload === "function") {
+  const res = globalThis.__sdlTsApp.onHotReload(nextGame);
+  console.log("[tsdl:hot-reload] Swapped " + res.swappedSystems + " system(s), cancelled " + res.cancelledFibers + " fiber(s)");
+}
+`,
+      "utf8"
+    );
+    hostArgs.push("--reload-bundle", reloadBundle, "--asset-signal", assetSignal);
+
+    const watchers: FSWatcher[] = [];
+    let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+    const srcDir = dirname(entryAbs);
+    if(existsSync(srcDir)) {
+      watchers.push(
+        watch(srcDir, { recursive: true }, () => {
+          if(rebuildTimer) clearTimeout(rebuildTimer);
+          rebuildTimer = setTimeout(() => {
+            void esbuild({
+              entryPoints: [reloadBootstrap],
+              bundle: true,
+              platform: "browser",
+              format: "iife",
+              target: "es2022",
+              outfile: reloadBundle,
+              absWorkingDir: args.rootDir,
+              logLevel: "silent"
+            }).catch(err => {
+              console.error("[tsdl:hot-reload] Rebuild failed:", err);
+            });
+          }, 80);
+        })
+      );
+    }
+    if(existsSync(assetsDir)) {
+      watchers.push(
+        watch(assetsDir, { recursive: true }, (_evt, filename) => {
+          if(!filename) return;
+          const rel = relative(assetsDir, join(assetsDir, String(filename))).replaceAll("\\", "/");
+          writeFileSync(assetSignal, rel, "utf8");
+        })
+      );
+    }
+
+    const exitCode = await new Promise<number>(resolveExit => {
+      const child = spawn(hostBin, hostArgs, { cwd: args.rootDir, stdio: "inherit" });
+      child.on("exit", code => resolveExit(code ?? 1));
+    });
+    for(const w of watchers) w.close();
+    process.exit(exitCode);
   } finally {
-    if(args.command === "run") {
+    if(args.command !== "build") {
       rmSync(outDir, { recursive: true, force: true });
     }
   }

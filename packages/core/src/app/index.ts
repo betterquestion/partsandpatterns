@@ -69,4 +69,12 @@ export {
   type FiberSpawnOptions,
   type FiberYield
 } from "./fibers.ts";
-export { createGame, Game, mountNativeApp, type GameOptions, type NativeAppHooks, type Plugin } from "./game.ts";
+export {
+  createGame,
+  Game,
+  mountNativeApp,
+  type GameOptions,
+  type HotReloadResult,
+  type NativeAppHooks,
+  type Plugin
+} from "./game.ts";

@@ -261,6 +261,40 @@ export class Game {
     this._lastError = null;
   }
 
+  /**
+   * Dev-mode hot-reload: swaps system handler functions from `nextGame` into this
+   * running Game's compiled schedules by system name while preserving World,
+   * Resources, Assets, and States. Active Fibers are cleanly cancelled (running
+   * Scope cleanup), and any devOverlay error pause is cleared.
+   */
+  hotReloadSystems(nextGame: Game): HotReloadResult {
+    const cancelledFibers = this.fibers.cancelAll();
+    this.clearError();
+
+    let swappedSystems = 0;
+    for(const [schedule, compiledList] of this.compiledSchedules) {
+      const nextList = nextGame.rawSchedules.get(schedule);
+      if(!nextList || nextList.length === 0) continue;
+
+      const nextByName = new Map<string, SystemDef<any>>();
+      for(let i = 0; i < nextList.length; i++) {
+        const s = nextList[i]!;
+        nextByName.set(s.name, s);
+      }
+
+      for(let i = 0; i < compiledList.length; i++) {
+        const compiled = compiledList[i]!;
+        const replacement = nextByName.get(compiled.def.name);
+        if(replacement) {
+          (compiled.def as { run: (resolved: any) => void }).run = replacement.run;
+          swappedSystems++;
+        }
+      }
+    }
+
+    return { swappedSystems, cancelledFibers };
+  }
+
   private assertNotStarted(action: string): void {
     if(this.started) {
       throw new Error(`Cannot ${action} after game.start() has been called`);
@@ -563,9 +597,16 @@ export function createGame(options?: GameOptions): Game {
   return new Game(options);
 }
 
+export interface HotReloadResult {
+  readonly swappedSystems: number,
+  readonly cancelledFibers: number
+}
+
 export interface NativeAppHooks {
   onFrame(dt: number, events: readonly PlatformInputEvent[]): void,
-  onShutdown(): void
+  onShutdown(): void,
+  onHotReload(nextGame: Game): HotReloadResult,
+  onAssetChanged(assetPath: string): void
 }
 
 /** Mounts a `Game` onto `globalThis.__sdlTsApp` for the native SDL3 + quickjs-ng host frame loop. */
@@ -586,6 +627,13 @@ export function mountNativeApp(game: Game): NativeAppHooks {
     },
     onShutdown() {
       game.destroy();
+    },
+    onHotReload(nextGame: Game) {
+      return game.hotReloadSystems(nextGame);
+    },
+    onAssetChanged(assetPath: string) {
+      const handler = (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler;
+      if(handler) handler(assetPath);
     }
   };
   (globalThis as { __sdlTsApp?: NativeAppHooks }).__sdlTsApp = hooks;

@@ -450,12 +450,14 @@ export class FiberScheduler {
     };
   }
 
-  cancelAll(): void {
+  cancelAll(): number {
+    const count = this.tasks.length;
     for(let i = 0; i < this.tasks.length; i++) {
       this.cancelTask(this.tasks[i]!);
     }
     this.tasks.length = 0;
     this.slots.clear();
+    return count;
   }
 
   private cancelTask(task: ActiveTask): void {

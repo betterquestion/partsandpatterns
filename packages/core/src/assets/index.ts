@@ -474,6 +474,10 @@ export const AssetPlugin: Plugin = {
 
     game.insertResource(AssetServer, server);
 
+    (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler = path => {
+      void server.reload(path);
+    };
+
     game.addSystem(
       PreUpdate,
       system({ assets: AssetServer }, ({ assets }) => {

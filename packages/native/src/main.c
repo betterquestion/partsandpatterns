@@ -35,6 +35,8 @@ typedef struct PendingFsPromise {
 typedef struct HostState {
   char asset_root[1024];
   char save_root[1024];
+  char reload_bundle[1024];
+  char asset_signal[1024];
   SDL_Window *window;
   bool quit_requested;
   uint32_t next_req_id;
@@ -44,6 +46,8 @@ typedef struct HostState {
 static HostState g_host = {
   .asset_root = ".",
   .save_root = ".sdl-ts-save",
+  .reload_bundle = "",
+  .asset_signal = "",
   .window = NULL,
   .quit_requested = false,
   .next_req_id = 1
@@ -1016,6 +1020,54 @@ static int run_script_mode(const char *code, size_t len, const char *filename) {
   return exit_code;
 }
 
+static int64_t get_file_mtime(const char *path) {
+  if (!path || path[0] == '\0') return 0;
+  struct stat st;
+  if (stat(path, &st) != 0) return 0;
+  return (int64_t)st.st_mtime;
+}
+
+static void check_dev_hot_reload(JSContext *ctx, JSValue app_obj, int64_t *last_bundle_mtime, int64_t *last_asset_mtime) {
+  if (g_host.reload_bundle[0] != '\0') {
+    int64_t mt = get_file_mtime(g_host.reload_bundle);
+    if (mt > 0 && mt != *last_bundle_mtime) {
+      *last_bundle_mtime = mt;
+      size_t len = 0;
+      uint8_t *code = read_file_all(g_host.reload_bundle, &len);
+      if (code && len > 0) {
+        JSValue ev = JS_Eval(ctx, (const char *)code, len, g_host.reload_bundle, JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(ev)) {
+          dump_js_exception(ctx);
+        } else {
+          JS_FreeValue(ctx, ev);
+        }
+        free(code);
+      }
+    }
+  }
+  if (g_host.asset_signal[0] != '\0') {
+    int64_t mt = get_file_mtime(g_host.asset_signal);
+    if (mt > 0 && mt != *last_asset_mtime) {
+      *last_asset_mtime = mt;
+      size_t len = 0;
+      uint8_t *buf = read_file_all(g_host.asset_signal, &len);
+      if (buf && len > 0) {
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) len--;
+        JSValue fn = JS_GetPropertyStr(ctx, app_obj, "onAssetChanged");
+        if (JS_IsFunction(ctx, fn)) {
+          JSValue arg = JS_NewStringLen(ctx, (const char *)buf, len);
+          JSValue r = JS_Call(ctx, fn, app_obj, 1, &arg);
+          JS_FreeValue(ctx, arg);
+          if (JS_IsException(r)) dump_js_exception(ctx);
+          else JS_FreeValue(ctx, r);
+        }
+        JS_FreeValue(ctx, fn);
+        free(buf);
+      }
+    }
+  }
+}
+
 static int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames) {
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
     fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -1073,9 +1125,15 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   uint64_t freq = SDL_GetPerformanceFrequency();
   uint64_t last_counter = SDL_GetPerformanceCounter();
   int frame_count = 0;
+  int64_t last_bundle_mtime = get_file_mtime(g_host.reload_bundle);
+  int64_t last_asset_mtime = get_file_mtime(g_host.asset_signal);
 
   while (exit_code == 0 && !g_host.quit_requested) {
     if (max_frames > 0 && frame_count >= max_frames) break;
+
+    if ((frame_count % 15) == 0 && (g_host.reload_bundle[0] != '\0' || g_host.asset_signal[0] != '\0')) {
+      check_dev_hot_reload(ctx, app_obj, &last_bundle_mtime, &last_asset_mtime);
+    }
 
     uint64_t now = SDL_GetPerformanceCounter();
     double dt = freq > 0 ? (double)(now - last_counter) / (double)freq : (1.0 / 60.0);
@@ -1183,6 +1241,14 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
       snprintf(g_host.save_root, sizeof(g_host.save_root), "%s", argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--reload-bundle") == 0 && i + 1 < argc) {
+      snprintf(g_host.reload_bundle, sizeof(g_host.reload_bundle), "%s", argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--asset-signal") == 0 && i + 1 < argc) {
+      snprintf(g_host.asset_signal, sizeof(g_host.asset_signal), "%s", argv[++i]);
       continue;
     }
     if (strcmp(argv[i], "--plugin") == 0 && i + 1 < argc) {
