@@ -1,4 +1,5 @@
 #include "sdl_ts_host.h"
+#include "sdl_ts_gpu.h"
 #include "sdl_ts_plugin_loader.h"
 #include "sdl_ts_worker_io.h"
 
@@ -420,6 +421,122 @@ static void free_pending_fs_promises(JSContext *ctx) {
   }
 }
 
+static const float *get_f32_view(JSContext *ctx, JSValueConst val, JSValue *out_ab, size_t *out_count) {
+  size_t byte_offset = 0, byte_len = 0, bpe = 0;
+  *out_ab = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_len, &bpe);
+  if (JS_IsException(*out_ab)) return NULL;
+  size_t ab_size = 0;
+  uint8_t *raw = JS_GetArrayBuffer(ctx, &ab_size, *out_ab);
+  if (!raw) {
+    JS_FreeValue(ctx, *out_ab);
+    *out_ab = JS_UNDEFINED;
+    return NULL;
+  }
+  *out_count = byte_len / sizeof(float);
+  return (const float *)(raw + byte_offset);
+}
+
+static const uint32_t *get_u32_view(JSContext *ctx, JSValueConst val, JSValue *out_ab, size_t *out_count) {
+  size_t byte_offset = 0, byte_len = 0, bpe = 0;
+  *out_ab = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_len, &bpe);
+  if (JS_IsException(*out_ab)) return NULL;
+  size_t ab_size = 0;
+  uint8_t *raw = JS_GetArrayBuffer(ctx, &ab_size, *out_ab);
+  if (!raw) {
+    JS_FreeValue(ctx, *out_ab);
+    *out_ab = JS_UNDEFINED;
+    return NULL;
+  }
+  *out_count = byte_len / sizeof(uint32_t);
+  return (const uint32_t *)(raw + byte_offset);
+}
+
+static JSValue js_gpu_is_available(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  return JS_NewBool(ctx, sdlts_gpu_is_available());
+}
+
+static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 3) return JS_FALSE;
+  uint32_t mesh_id = 0;
+  if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
+  JSValue v_ab = JS_UNDEFINED, i_ab = JS_UNDEFINED;
+  size_t v_count = 0, i_count = 0;
+  const float *verts = get_f32_view(ctx, argv[1], &v_ab, &v_count);
+  if (!verts) return JS_EXCEPTION;
+  const uint32_t *indices = get_u32_view(ctx, argv[2], &i_ab, &i_count);
+  if (!indices) {
+    JS_FreeValue(ctx, v_ab);
+    return JS_EXCEPTION;
+  }
+  bool ok = sdlts_gpu_upload_mesh(mesh_id, verts, v_count, indices, i_count);
+  JS_FreeValue(ctx, v_ab);
+  JS_FreeValue(ctx, i_ab);
+  return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 7) return JS_FALSE;
+  double cr = 0, cg = 0, cb = 0, ca = 1;
+  JS_ToFloat64(ctx, &cr, argv[0]);
+  JS_ToFloat64(ctx, &cg, argv[1]);
+  JS_ToFloat64(ctx, &cb, argv[2]);
+  JS_ToFloat64(ctx, &ca, argv[3]);
+
+  JSValue vp_ab = JS_UNDEFINED, cam_ab = JS_UNDEFINED, light_ab = JS_UNDEFINED;
+  size_t vp_n = 0, cam_n = 0, light_n = 0;
+  const float *vp = get_f32_view(ctx, argv[4], &vp_ab, &vp_n);
+  const float *cam = vp ? get_f32_view(ctx, argv[5], &cam_ab, &cam_n) : NULL;
+  const float *lights = cam ? get_f32_view(ctx, argv[6], &light_ab, &light_n) : NULL;
+
+  bool ok = false;
+  if (vp && cam && lights && vp_n >= 16 && cam_n >= 4 && light_n >= 16) {
+    ok = sdlts_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, cam, lights);
+  }
+  if (!JS_IsUndefined(vp_ab)) JS_FreeValue(ctx, vp_ab);
+  if (!JS_IsUndefined(cam_ab)) JS_FreeValue(ctx, cam_ab);
+  if (!JS_IsUndefined(light_ab)) JS_FreeValue(ctx, light_ab);
+  return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 3) return JS_UNDEFINED;
+  uint32_t mesh_id = 0;
+  if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
+  JSValue m_ab = JS_UNDEFINED, mat_ab = JS_UNDEFINED;
+  size_t m_n = 0, mat_n = 0;
+  const float *model = get_f32_view(ctx, argv[1], &m_ab, &m_n);
+  const float *mat = model ? get_f32_view(ctx, argv[2], &mat_ab, &mat_n) : NULL;
+  if (model && mat && m_n >= 16 && mat_n >= 12) {
+    sdlts_gpu_draw_mesh(mesh_id, model, mat);
+  }
+  if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
+  if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  JSValue v_ab = JS_UNDEFINED;
+  size_t v_n = 0;
+  const float *verts = get_f32_view(ctx, argv[0], &v_ab, &v_n);
+  if (verts && v_n >= 14) {
+    sdlts_gpu_draw_gizmo_lines(verts, v_n);
+  }
+  if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)ctx; (void)this_val; (void)argc; (void)argv;
+  sdlts_gpu_end_frame();
+  return JS_UNDEFINED;
+}
+
 static void format_sdl_version(char *buf, size_t size) {
   int ver = SDL_GetVersion();
   snprintf(buf, size, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver));
@@ -459,6 +576,15 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, http_obj, "poll", JS_NewCFunction(ctx, js_http_poll, "poll", 0));
   JS_SetPropertyStr(ctx, http_obj, "cancel", JS_NewCFunction(ctx, js_http_cancel, "cancel", 1));
   JS_SetPropertyStr(ctx, host_obj, "http", http_obj);
+
+  JSValue gpu_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
+  JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 7));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
+  JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));
+  JS_SetPropertyStr(ctx, host_obj, "gpu", gpu_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);
@@ -600,6 +726,9 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
     return 1;
   }
 
+  // Initialize SDL_GPU when a real GPU driver is available (gracefully skipped under SDL_VIDEODRIVER=dummy)
+  sdlts_gpu_init(g_host.window);
+
   JSRuntime *rt = JS_NewRuntime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
   if (!rt || !ctx) {
@@ -689,6 +818,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
 
+  sdlts_gpu_shutdown();
   SDL_DestroyWindow(g_host.window);
   g_host.window = NULL;
   worker_io_shutdown();

@@ -47,6 +47,7 @@ find_package(CURL QUIET)
 
 add_executable(sdl-ts-host
   src/main.c
+  src/gpu_renderer.c
   src/plugin_loader.c
   src/worker_io.c
 )
