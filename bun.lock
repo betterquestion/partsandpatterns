@@ -19,6 +19,27 @@
         "sdl-ts": "workspace:*",
       },
     },
+    "examples/materials-gallery": {
+      "name": "@sdl-ts/example-materials-gallery",
+      "version": "0.1.0",
+      "dependencies": {
+        "sdl-ts": "workspace:*",
+      },
+    },
+    "examples/solar-system": {
+      "name": "@sdl-ts/example-solar-system",
+      "version": "0.0.0",
+      "dependencies": {
+        "sdl-ts": "workspace:*",
+      },
+    },
+    "examples/sprites-2d": {
+      "name": "@sdl-ts/example-sprites-2d",
+      "version": "0.1.0",
+      "dependencies": {
+        "sdl-ts": "workspace:*",
+      },
+    },
     "packages/core": {
       "name": "sdl-ts",
       "version": "0.0.0",
@@ -161,6 +182,12 @@
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.97.0", "", { "os": "win32", "cpu": "x64" }, "sha512-zLJxu29XS+qosbfcKiwCap8tuHmSpGAWY3HYKSg60rd4xaEOucVqqlJaU6Ee60zPivahQGOHrfKxro5n5p59ww=="],
 
     "@sdl-ts/example-basic": ["@sdl-ts/example-basic@workspace:examples/basic"],
+
+    "@sdl-ts/example-materials-gallery": ["@sdl-ts/example-materials-gallery@workspace:examples/materials-gallery"],
+
+    "@sdl-ts/example-solar-system": ["@sdl-ts/example-solar-system@workspace:examples/solar-system"],
+
+    "@sdl-ts/example-sprites-2d": ["@sdl-ts/example-sprites-2d@workspace:examples/sprites-2d"],
 
     "@sdl-ts/native": ["@sdl-ts/native@workspace:packages/native"],
 

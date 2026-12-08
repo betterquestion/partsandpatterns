@@ -1,0 +1,14 @@
+{
+  "name": "@sdl-ts/example-solar-system",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "sdl-ts": "workspace:*"
+  },
+  "scripts": {
+    "start": "bun tsdl",
+    "build": "bun tsdl build",
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\""
+  }
+}

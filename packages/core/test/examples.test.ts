@@ -1,0 +1,63 @@
+import { describe, expect, it } from "bun:test";
+import { resolve } from "node:path";
+
+interface RunSummary {
+  entry: string,
+  backend: string,
+  frames: number,
+  entities: number,
+  drawCalls: number,
+  triangles: number
+}
+
+function runExample(exampleDir: string, frames = 10): RunSummary {
+  const proc = Bun.spawnSync(
+    ["bun", "tsdl", "--frames", String(frames), "--summary"],
+    {
+      cwd: exampleDir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+    }
+  );
+  if(proc.exitCode !== 0) {
+    throw new Error(`bun tsdl failed in ${exampleDir}:\n${proc.stderr.toString("utf8")}`);
+  }
+  return JSON.parse(proc.stdout.toString("utf8").trim()) as RunSummary;
+}
+
+describe("examples suite", () => {
+  const repoRoot = resolve(import.meta.dir, "..", "..", "..");
+
+  it("runs examples/solar-system with 4-level hierarchy, point light, and orbit gizmos", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "solar-system"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // Camera + point light + sun + 3 planets + 3 moons + 1 station = 10+ entities
+    expect(summary.entities).toBeGreaterThanOrEqual(8);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(7);
+    expect(summary.triangles).toBeGreaterThan(200);
+  });
+
+  it("runs examples/sprites-2d with Camera2D, Z-sorted sprites, actions, and fibers", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "sprites-2d"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 1 camera + 45 bg tiles + 8 gems + 4 drones + 1 player = 59 entities
+    expect(summary.entities).toBe(59);
+    // 58 sprites + 1 gizmo batch = 59 draw calls
+    expect(summary.drawCalls).toBe(59);
+    expect(summary.triangles).toBe(58 * 2);
+  });
+
+  it("runs examples/materials-gallery with 5x3 PBR sphere grid, shadows, and mood states", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "materials-gallery"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 1 camera + 2 lights + 1 floor + 15 grid spheres + 1 hero sphere = 20 entities
+    expect(summary.entities).toBe(20);
+    // 17 meshes + 1 gizmo batch = 18 draw calls
+    expect(summary.drawCalls).toBe(18);
+    expect(summary.triangles).toBeGreaterThan(1000);
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "name": "@sdl-ts/example-sprites-2d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsdl"
+  },
+  "dependencies": {
+    "sdl-ts": "workspace:*"
+  }
+}
