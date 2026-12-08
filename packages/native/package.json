@@ -11,7 +11,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "bun scripts/build.ts",
+    "codegen:abi": "bun scripts/codegen-abi.ts",
+    "build": "bun scripts/codegen-abi.ts && bun scripts/build.ts",
     "clean": "bun scripts/clean.ts"
   }
 }

@@ -1,1 +1,40 @@
-export {};
+export {
+  GamepadAxis,
+  GamepadButton,
+  MouseButton,
+  ScanCode,
+  type GamepadAxisValue,
+  type GamepadButtonValue,
+  type MouseButtonValue,
+  type ScanCodeValue
+} from "./codes.ts";
+export {
+  GamepadConnectedEvent,
+  GamepadDevice,
+  GamepadDisconnectedEvent,
+  Gamepads,
+  GamepadsState,
+  Keyboard,
+  KeyboardState,
+  Mouse,
+  MouseState,
+  TextInput,
+  TextInputState,
+  Touches,
+  TouchesState,
+  type RumbleRequest,
+  type TouchFinger
+} from "./devices.ts";
+export {
+  ActionMap,
+  axis2D,
+  defineActions,
+  digital,
+  type ActionBindingDef,
+  type ActionSchema,
+  type Axis2DActionDef,
+  type DigitalActionDef,
+  type DigitalBinding,
+  type DirectionalKeys
+} from "./actions.ts";
+export { InputPlugin } from "./plugin.ts";

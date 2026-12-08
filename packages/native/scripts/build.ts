@@ -30,7 +30,7 @@ console.log(`[@sdl-ts/native] Configuring (${buildType})...`);
 run(configureArgs, packageDir);
 
 console.log("[@sdl-ts/native] Building...");
-run(["cmake", "--build", buildDir, "--config", buildType], packageDir);
+run(["cmake", "--build", buildDir, "--config", buildType, "--target", "sdl-ts-host"], packageDir);
 
 const candidatePaths = [
   join(buildDir, binaryName),

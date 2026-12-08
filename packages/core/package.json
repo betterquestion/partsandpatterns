@@ -9,6 +9,7 @@
     "./ecs": "./src/ecs/index.ts",
     "./time": "./src/time/index.ts",
     "./platform": "./src/platform/index.ts",
+    "./native": "./src/native/index.ts",
     "./app": "./src/app/index.ts",
     "./transform": "./src/transform/index.ts",
     "./assets": "./src/assets/index.ts",

@@ -8,6 +8,7 @@
   "scripts": {
     "build": "bun run build:native && bun --filter sdl-ts build",
     "build:native": "bun --filter @sdl-ts/native build",
+    "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint",
