@@ -45,6 +45,7 @@ export {
   defineResource,
   isMutMarker,
   mut,
+  type DefaultResourceToken,
   type MutMarker,
   type ResourceToken
 } from "./resource.ts";

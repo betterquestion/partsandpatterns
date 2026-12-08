@@ -3,6 +3,7 @@ import {
   isMutMarker,
   Query,
   World,
+  type DefaultResourceToken,
   type ResourceToken
 } from "../ecs/index.ts";
 import { PlatformResource, type PlatformInputEvent } from "../platform/index.ts";
@@ -374,8 +375,17 @@ export class Game {
     return this;
   }
 
-  insertResource<T>(token: ResourceToken<T>, value: T): this {
-    this.world.insertResource(token, value);
+  insertResource<T>(token: DefaultResourceToken<T>): this;
+  insertResource<T>(token: ResourceToken<T>, value: T): this;
+  insertResource<T>(token: ResourceToken<T>, value?: T): this {
+    if(arguments.length < 2) {
+      if(!token.defaultFactory) {
+        throw new Error(`Cannot initialize resource "${token.name}" without a value: no defaultFactory defined`);
+      }
+      this.world.insertResource(token, token.defaultFactory());
+      return this;
+    }
+    this.world.insertResource(token, value as T);
     return this;
   }
 

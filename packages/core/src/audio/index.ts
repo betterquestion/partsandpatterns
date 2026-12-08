@@ -435,7 +435,7 @@ export class AudioPlugin extends Plugin {
     });
 
     if(!game.world.hasResource(AudioBuses)) {
-      game.insertResource(AudioBuses, AudioBuses.defaultFactory!());
+      game.insertResource(AudioBuses);
     }
     if(!game.world.hasResource(AudioBackendResource)) {
       game.insertResource(AudioBackendResource, createDefaultAudioBackend());

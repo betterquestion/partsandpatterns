@@ -110,7 +110,7 @@ export class UiPlugin extends Plugin {
     game.addEvent(FocusChanged);
 
     if(!game.world.hasResource(UiFocusState)) {
-      game.insertResource(UiFocusState, UiFocusState.defaultFactory!());
+      game.insertResource(UiFocusState);
     }
 
     const batchBuffer = new UiBatchBuffer();

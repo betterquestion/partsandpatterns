@@ -280,4 +280,20 @@ describe("sdl-ts/app", () => {
     game.frame(0.016);
     expect(runs).toEqual(["startup", "update"]);
   });
+
+  it("supports default-factory initialization via game.insertResource(token)", () => {
+    const WithDefault = defineResource<{ count: number }>("WithDefault", () => ({ count: 42 }));
+    const WithoutDefault = defineResource<{ count: number }>("WithoutDefault");
+
+    const game = createGame({ mode: "test" })
+      .insertResource(WithDefault)
+      .start();
+
+    expect(game.world.requireResource(WithDefault)).toEqual({ count: 42 });
+
+    expect(() => {
+      // @ts-expect-error token without defaultFactory requires an explicit value
+      createGame({ mode: "test" }).insertResource(WithoutDefault);
+    }).toThrow("no defaultFactory defined");
+  });
 });

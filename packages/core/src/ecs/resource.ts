@@ -6,8 +6,14 @@ export interface ResourceToken<T = unknown> {
   readonly __type?: T
 }
 
+export interface DefaultResourceToken<T = unknown> extends ResourceToken<T> {
+  readonly defaultFactory: () => T
+}
+
 let nextResourceId = 1;
 
+export function defineResource<T>(name: string, defaultFactory: () => T): DefaultResourceToken<T>;
+export function defineResource<T>(name: string): ResourceToken<T>;
 export function defineResource<T>(name: string, defaultFactory?: () => T): ResourceToken<T> {
   return {
     __kind: "resource",

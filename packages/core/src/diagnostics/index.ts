@@ -151,9 +151,9 @@ export class DiagnosticsPlugin extends Plugin {
     const gizmos = new GizmosDrawer();
     game.insertResource(Gizmos, gizmos);
     game.insertResource(GizmoSourceResource, gizmos);
-    game.insertResource(Diagnostics, Diagnostics.defaultFactory!());
+    game.insertResource(Diagnostics);
     if(!game.world.hasResource(RenderStats)) {
-      game.insertResource(RenderStats, RenderStats.defaultFactory!());
+      game.insertResource(RenderStats);
     }
 
     let prevFixedTick = 0;

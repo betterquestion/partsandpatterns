@@ -86,19 +86,19 @@ export class RenderPlugin extends Plugin {
     });
 
     if(!game.world.hasResource(AmbientLight)) {
-      game.insertResource(AmbientLight, AmbientLight.defaultFactory!());
+      game.insertResource(AmbientLight);
     }
     if(!game.world.hasResource(RenderStats)) {
-      game.insertResource(RenderStats, RenderStats.defaultFactory!());
+      game.insertResource(RenderStats);
     }
     if(!game.world.hasResource(RenderBackendResource)) {
       game.insertResource(RenderBackendResource, createDefaultRenderBackend());
     }
     if(!game.world.hasResource(GizmoSourceResource)) {
-      game.insertResource(GizmoSourceResource, GizmoSourceResource.defaultFactory!());
+      game.insertResource(GizmoSourceResource);
     }
     if(!game.world.hasResource(UiOverlaySourceResource)) {
-      game.insertResource(UiOverlaySourceResource, UiOverlaySourceResource.defaultFactory!());
+      game.insertResource(UiOverlaySourceResource);
     }
 
     const graph = new RenderGraph()
