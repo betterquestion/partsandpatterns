@@ -1,0 +1,13 @@
+{
+  "name": "@sdl-ts/example-platformer-2d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsdl"
+  },
+  "dependencies": {
+    "sdl-ts": "workspace:*",
+    "@sdl-ts/physics-2d": "workspace:*"
+  }
+}

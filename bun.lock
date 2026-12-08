@@ -19,10 +19,26 @@
         "sdl-ts": "workspace:*",
       },
     },
+    "examples/marble-3d": {
+      "name": "@sdl-ts/example-marble-3d",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sdl-ts/physics-3d": "workspace:*",
+        "sdl-ts": "workspace:*",
+      },
+    },
     "examples/materials-gallery": {
       "name": "@sdl-ts/example-materials-gallery",
       "version": "0.1.0",
       "dependencies": {
+        "sdl-ts": "workspace:*",
+      },
+    },
+    "examples/platformer-2d": {
+      "name": "@sdl-ts/example-platformer-2d",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sdl-ts/physics-2d": "workspace:*",
         "sdl-ts": "workspace:*",
       },
     },
@@ -204,7 +220,11 @@
 
     "@sdl-ts/example-basic": ["@sdl-ts/example-basic@workspace:examples/basic"],
 
+    "@sdl-ts/example-marble-3d": ["@sdl-ts/example-marble-3d@workspace:examples/marble-3d"],
+
     "@sdl-ts/example-materials-gallery": ["@sdl-ts/example-materials-gallery@workspace:examples/materials-gallery"],
+
+    "@sdl-ts/example-platformer-2d": ["@sdl-ts/example-platformer-2d@workspace:examples/platformer-2d"],
 
     "@sdl-ts/example-solar-system": ["@sdl-ts/example-solar-system@workspace:examples/solar-system"],
 

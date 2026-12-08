@@ -133,10 +133,27 @@ function resolveNativePluginPath(rootDir: string, spec: string): string {
   }
 
   const req = createRequire(join(rootDir, "package.json"));
-  let pkgJsonPath: string;
+  let pkgJsonPath: string | null = null;
   try {
     pkgJsonPath = req.resolve(`${spec}/package.json`);
   } catch {
+    try {
+      let dir = dirname(req.resolve(spec));
+      while(true) {
+        const candidate = join(dir, "package.json");
+        if(existsSync(candidate)) {
+          pkgJsonPath = candidate;
+          break;
+        }
+        const parent = dirname(dir);
+        if(parent === dir) break;
+        dir = parent;
+      }
+    } catch {
+      pkgJsonPath = null;
+    }
+  }
+  if(!pkgJsonPath) {
     throw new Error(`[tsdl] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
   }
 

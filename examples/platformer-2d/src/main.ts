@@ -1,0 +1,256 @@
+import {
+  AnimationFeature,
+  createSpriteClip,
+  Ease,
+  SpriteAnimation,
+  spriteGridFrames,
+  tween
+} from "sdl-ts/animation";
+import {
+  createGame,
+  defineSystemSet,
+  Feature,
+  fiber,
+  Fibers,
+  inState,
+  read,
+  Startup,
+  state,
+  system,
+  Update,
+  type Game
+} from "sdl-ts/app";
+import { AssetFeature, Assets } from "sdl-ts/assets";
+import { AudioBus, AudioClip, AudioFeature, AudioPlayer, createChordClip, createToneClip, type AudioClipData } from "sdl-ts/audio";
+import { DiagnosticsFeature, Gizmos } from "sdl-ts/diagnostics";
+import { Commands, Component, defineResource, mut, query, type Handle } from "sdl-ts/ecs";
+import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "sdl-ts/input";
+import { Color, Vec3 } from "sdl-ts/math";
+import { Camera2D, RenderFeature, Sprite, Texture } from "sdl-ts/render";
+import { Transform, TransformFeature } from "sdl-ts/transform";
+import { BackgroundColor, UiFeature, UiNode } from "sdl-ts/ui";
+import {
+  Collider2D,
+  LinearVelocity2D,
+  Physics2DFeature,
+  RigidBody2D,
+  Sensor2D,
+  SensorEntered2D,
+  SpatialQuery2D
+} from "@sdl-ts/physics-2d";
+
+const GameState = state<"playing" | "victory">("GameState", "playing");
+const InputSet = defineSystemSet("Input");
+const GameplaySet = defineSystemSet("Gameplay");
+const CameraSet = defineSystemSet("Camera");
+
+const Player = Component.Tag("Player");
+const Coin = Component.Tag("Coin");
+
+const Score = defineResource("Score", () => ({ coins: 0, totalCoins: 4 }));
+const SfxClips = defineResource<{ jump: Handle<AudioClipData> | null, coin: Handle<AudioClipData> | null }>(
+  "SfxClips",
+  () => ({ jump: null, coin: null })
+);
+
+const Controls = createActionResource("PlatformerControls", defineActions({
+  move: axis2D({
+    wasd: { up: ScanCode.KeyW, down: ScanCode.KeyS, left: ScanCode.KeyA, right: ScanCode.KeyD },
+    arrows: { up: ScanCode.ArrowUp, down: ScanCode.ArrowDown, left: ScanCode.ArrowLeft, right: ScanCode.ArrowRight },
+    stick: "LeftStick"
+  }),
+  jump: digital(ScanCode.Space, ScanCode.KeyW, ScanCode.ArrowUp)
+}));
+
+const popCollectFiber = fiber(function* (ctx) {
+  yield* tween(ctx, 0.2, Ease.outBack, t => {
+    const tf = ctx.get(Transform);
+    if(tf) {
+      const s = Math.max(0.01, 1 - t);
+      tf.scale.set(s, s, 1);
+    }
+  });
+  if(ctx.entity !== undefined) {
+    ctx.commands.despawn(ctx.entity);
+  }
+});
+
+class LevelFeature extends Feature {
+  static override readonly requires = [TransformFeature, AssetFeature, RenderFeature, Physics2DFeature, AnimationFeature, AudioFeature];
+
+  build(game: Game): void {
+    const spawnWorld = system(
+      {
+        commands: Commands,
+        textures: mut(Assets(Texture)),
+        audioClips: mut(Assets(AudioClip)),
+        sfx: mut(SfxClips)
+      },
+      ({ commands, textures, audioClips, sfx }) => {
+        const whiteTex = textures.add({
+          width: 2,
+          height: 2,
+          pixels: new Uint8Array([
+            255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255
+          ])
+        });
+
+        sfx.jump = audioClips.add(createToneClip(440, 0.12, { waveform: "triangle", gain: 0.25 }));
+        sfx.coin = audioClips.add(createChordClip([587.3, 880], 0.18, { gain: 0.25 }));
+
+        // 2D Camera
+        commands.spawn(
+          Transform.fromXYZ(0, 2, 10),
+          Camera2D({ zoom: 0.08, clearColor: Color.srgb(0.08, 0.11, 0.18) })
+        );
+
+        // Static platforms
+        const platforms: Array<[number, number, number, number]> = [
+          [0, -2.5, 14, 0.6],
+          [-4.2, 0.0, 2.4, 0.35],
+          [0.0, 1.4, 2.4, 0.35],
+          [4.2, 2.6, 2.6, 0.35]
+        ];
+        for(const [x, y, hx, hy] of platforms) {
+          commands.spawn(
+            Transform.fromXYZ(x, y, 0),
+            Sprite({ texture: whiteTex, width: hx * 2, height: hy * 2, color: Color.srgb(0.24, 0.32, 0.44) }),
+            RigidBody2D({ type: "static" }),
+            Collider2D({ shape: "box", p0: hx, p1: hy })
+          );
+        }
+
+        // Player with Box2D dynamic body + animated sprite sheet frames
+        const playerClip = createSpriteClip("idle", spriteGridFrames(4, 1), { fps: 6, loop: true });
+        commands.spawn(
+          Player,
+          Transform.fromXYZ(-5, 0, 1),
+          Sprite({ texture: whiteTex, width: 0.9, height: 1.2, color: Color.srgb(0.3, 0.85, 0.95) }),
+          SpriteAnimation({ clip: playerClip }),
+          RigidBody2D({ type: "dynamic", fixedRotation: true, linearDamping: 0.5 }),
+          Collider2D({ shape: "box", p0: 0.45, p1: 0.6 })
+        );
+
+        // Collectible sensor coins
+        const coinClip = createSpriteClip("spin", spriteGridFrames(4, 1), { fps: 8, loop: true });
+        const coinSpots: Array<[number, number]> = [
+          [-4.2, 1.1],
+          [0.0, 2.5],
+          [4.2, 3.7],
+          [2.0, -1.2]
+        ];
+        for(const [cx, cy] of coinSpots) {
+          commands.spawn(
+            Coin,
+            Transform.fromXYZ(cx, cy, 0.5),
+            Sprite({ texture: whiteTex, width: 0.55, height: 0.55, color: Color.srgb(1.0, 0.84, 0.2) }),
+            SpriteAnimation({ clip: coinClip }),
+            RigidBody2D({ type: "static" }),
+            Collider2D({ shape: "circle", p0: 0.35 }),
+            Sensor2D
+          );
+        }
+
+        // Minimal HUD bar
+        commands.spawn(
+          UiNode({ width: 220, height: 42 }),
+          BackgroundColor({ color: Color.srgb(0.05, 0.08, 0.14, 0.85) })
+        );
+      }
+    ).named("LevelFeature::spawnWorld");
+
+    const controlPlayer = system(
+      {
+        controls: Controls,
+        physics: mut(SpatialQuery2D),
+        sfx: SfxClips,
+        commands: Commands,
+        players: query({ tf: Transform, vel: mut(LinearVelocity2D) }).where(Player)
+      },
+      ({ controls, physics, sfx, commands, players }) => {
+        const move = controls.vec2("move");
+        const wantJump = controls.pressed("jump");
+        for(const [entity, { tf, vel }] of players) {
+          vel.value.x = move.x * 6.5;
+          if(wantJump) {
+            const ground = physics.raycast([tf.position.x, tf.position.y - 0.62], [0, -1], 0.25);
+            if(ground) {
+              physics.applyImpulse(entity, 0, 8.5);
+              if(sfx.jump) {
+                commands.spawn(AudioPlayer({ clip: sfx.jump, bus: AudioBus.Sfx, mode: "despawn" }));
+              }
+            }
+          }
+        }
+      }
+    ).inSet(InputSet).named("LevelFeature::controlPlayer");
+
+    const handleCoins = system(
+      {
+        entered: read(SensorEntered2D),
+        score: mut(Score),
+        sfx: SfxClips,
+        fibers: mut(Fibers),
+        commands: Commands,
+        coins: query({}).where(Coin)
+      },
+      ({ entered, score, sfx, fibers, commands, coins }) => {
+        const coinSet = new Set<number>();
+        for(const [e] of coins) coinSet.add(e as unknown as number);
+        for(const ev of entered) {
+          if(coinSet.has(ev.sensor as unknown as number)) {
+            score.coins++;
+            if(sfx.coin) {
+              commands.spawn(AudioPlayer({ clip: sfx.coin, bus: AudioBus.Sfx, mode: "despawn" }));
+            }
+            fibers.spawn(popCollectFiber, { entity: ev.sensor, schedule: Update });
+          }
+        }
+      }
+    ).inSet(GameplaySet).named("LevelFeature::handleCoins");
+
+    const followCamera = system(
+      {
+        players: query({ tf: Transform }).where(Player),
+        cameras: query({ tf: mut(Transform) }).where(Camera2D),
+        gizmos: mut(Gizmos)
+      },
+      ({ players, cameras, gizmos }) => {
+        const p = players.first();
+        const cam = cameras.first();
+        if(p && cam) {
+          const [, { tf: ptf }] = p;
+          const [, { tf: ctf }] = cam;
+          ctf.position.x += (ptf.position.x - ctf.position.x) * 0.1;
+          ctf.position.y += (ptf.position.y + 1.0 - ctf.position.y) * 0.1;
+          gizmos.circle(new Vec3(ptf.position.x, ptf.position.y, 1.5), 0.7, Color.srgb(0.3, 0.9, 1.0));
+        }
+      }
+    ).inSet(CameraSet).named("LevelFeature::followCamera");
+
+    game
+      .insertResource(Score)
+      .insertResource(SfxClips)
+      .configureSetChain(Update, InputSet, GameplaySet, CameraSet)
+      .configureSet(Update, GameplaySet, { runIf: inState(GameState, "playing") })
+      .addSystem(Startup, spawnWorld)
+      .addSystem(Update, controlPlayer)
+      .addSystem(Update, handleCoins)
+      .addSystem(Update, followCamera);
+  }
+}
+
+export default createGame()
+  .use(GameState)
+  .use(TransformFeature)
+  .use(AssetFeature)
+  .use(InputFeature)
+  .use(Controls)
+  .use(RenderFeature)
+  .use(AudioFeature)
+  .use(UiFeature)
+  .use(AnimationFeature)
+  .use(DiagnosticsFeature)
+  .use(new Physics2DFeature({ gravity: [0, -18] }))
+  .use(LevelFeature);

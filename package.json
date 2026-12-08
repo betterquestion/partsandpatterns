@@ -16,6 +16,8 @@
     "example:sprites-2d": "bun --cwd examples/sprites-2d tsdl",
     "example:materials-gallery": "bun --cwd examples/materials-gallery tsdl",
     "example:ui-audio": "bun --cwd examples/ui-audio tsdl",
+    "example:platformer-2d": "bun --cwd examples/platformer-2d tsdl",
+    "example:marble-3d": "bun --cwd examples/marble-3d tsdl",
     "test": "bun test packages/core/test packages/physics-2d/test packages/physics-3d/test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",

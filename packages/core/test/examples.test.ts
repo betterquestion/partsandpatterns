@@ -70,4 +70,23 @@ describe("examples suite", () => {
     expect(summary.drawCalls).toBeGreaterThanOrEqual(6);
     expect(summary.triangles).toBeGreaterThan(200);
   });
+
+  it("runs examples/platformer-2d with Box2D v3 native plugin, SpriteAnimation, fibers, and audio", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "platformer-2d"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 1 camera + 4 platforms + 1 player + 4 coins + 1 HUD = 11 entities
+    expect(summary.entities).toBe(11);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
+  });
+
+  it("runs examples/marble-3d with Box3D native plugin, PBR shadows, 3D keyframes, and spatial audio", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "marble-3d"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 1 camera + 1 sun + 1 floor + 4 walls + 1 marble + 3 bumpers + 1 checkpoint + 1 HUD = 13 entities
+    expect(summary.entities).toBe(13);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
+    expect(summary.triangles).toBeGreaterThan(300);
+  });
 });
