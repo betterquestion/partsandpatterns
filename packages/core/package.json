@@ -22,6 +22,7 @@
     "./render": "./src/render/index.ts",
     "./audio": "./src/audio/index.ts",
     "./ui": "./src/ui/index.ts",
+    "./animation": "./src/animation/index.ts",
     "./diagnostics": "./src/diagnostics/index.ts"
   },
   "dependencies": {

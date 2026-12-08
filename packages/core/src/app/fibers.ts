@@ -74,10 +74,10 @@ export interface FiberSpawnOptions {
 export class FiberContext {
   readonly entity: Entity | undefined;
   readonly commands: Commands;
+  readonly schedule: FiberSchedule;
   private readonly world: World;
   private readonly scheduler: FiberScheduler;
   private readonly scope: FiberScope;
-  private readonly schedule: FiberSchedule;
 
   constructor(
     world: World,

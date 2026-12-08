@@ -9,6 +9,7 @@ import {
   managed,
   u32,
   vec2,
+  vec4,
   type ComponentInput
 } from "../ecs/index.ts";
 import { Color } from "../math/index.ts";
@@ -185,6 +186,7 @@ export const Sprite = Component.Struct(
     width: f32(1),
     height: f32(1),
     anchor: vec2(0.5, 0.5),
+    uvRect: vec4(0, 0, 1, 1),
     flipX: bool(false),
     flipY: bool(false)
   },
