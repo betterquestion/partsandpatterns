@@ -224,4 +224,4 @@ export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions)
   return createHeadlessPlatform(fallbackOptions);
 }
 
-export const PlatformResource = defineResource<Platform>("Platform", () => createRuntimePlatform());
+export const PlatformResource = defineResource<Platform, Platform>("Platform", () => createRuntimePlatform());

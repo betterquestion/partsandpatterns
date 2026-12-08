@@ -454,27 +454,27 @@ export class World {
 
   // --- Resources ---
 
-  insertResource<T>(token: ResourceToken<T>, value: T): this {
+  insertResource<T>(token: ResourceToken<T, any>, value: T): this {
     this.resources.set(token.id, value);
     return this;
   }
 
-  getResource<T>(token: ResourceToken<T>): T | undefined {
+  getResource<T>(token: ResourceToken<T, any>): T | undefined {
     return this.resources.get(token.id) as T | undefined;
   }
 
-  requireResource<T>(token: ResourceToken<T>): T {
+  requireResource<T>(token: ResourceToken<T, any>): T {
     if(!this.resources.has(token.id)) {
       throw new Error(`Resource "${token.name}" is not registered in World`);
     }
     return this.resources.get(token.id) as T;
   }
 
-  hasResource(token: ResourceToken<any>): boolean {
+  hasResource(token: ResourceToken<any, any>): boolean {
     return this.resources.has(token.id);
   }
 
-  removeResource(token: ResourceToken<any>): boolean {
+  removeResource(token: ResourceToken<any, any>): boolean {
     return this.resources.delete(token.id);
   }
 }

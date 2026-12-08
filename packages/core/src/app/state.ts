@@ -1,4 +1,4 @@
-import { defineResource, type ResourceToken, type World } from "../ecs/index.ts";
+import { defineResource, type ExclusiveReadonly, type ResourceToken, type World } from "../ecs/index.ts";
 
 export class State<T extends string = string> {
   private _current: T;
@@ -34,12 +34,14 @@ export class NextState<T extends string = string> {
   }
 }
 
+export type ReadonlyState<T extends string = string> = ExclusiveReadonly<State<T>, "_setCurrent">;
+
 export interface StateDef<T extends string = string> {
   readonly __kind: "state",
   readonly name: string,
   readonly initial: T,
-  readonly currentToken: ResourceToken<State<T>>,
-  readonly nextToken: ResourceToken<NextState<T>>
+  readonly currentToken: ResourceToken<State<T>, ReadonlyState<T>>,
+  readonly nextToken: ResourceToken<NextState<T>, NextState<T>>
 }
 
 export function state<T extends string>(name: string, initial: T): StateDef<T> {
@@ -47,8 +49,8 @@ export function state<T extends string>(name: string, initial: T): StateDef<T> {
     __kind: "state",
     name,
     initial,
-    currentToken: defineResource<State<T>>(`State<${name}>`),
-    nextToken: defineResource<NextState<T>>(`NextState<${name}>`)
+    currentToken: defineResource<State<T>, ReadonlyState<T>>(`State<${name}>`),
+    nextToken: defineResource<NextState<T>, NextState<T>>(`NextState<${name}>`)
   };
 }
 
@@ -61,10 +63,10 @@ export function inState<T extends string>(stateDef: StateDef<T>, value: T): RunC
   };
 }
 
-export function currentState<T extends string>(stateDef: StateDef<T>): ResourceToken<State<T>> {
+export function currentState<T extends string>(stateDef: StateDef<T>): ResourceToken<State<T>, ReadonlyState<T>> {
   return stateDef.currentToken;
 }
 
-export function nextState<T extends string>(stateDef: StateDef<T>): ResourceToken<NextState<T>> {
+export function nextState<T extends string>(stateDef: StateDef<T>): ResourceToken<NextState<T>, NextState<T>> {
   return stateDef.nextToken;
 }

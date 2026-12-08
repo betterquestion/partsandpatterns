@@ -1,4 +1,4 @@
-import { defineResource } from "../ecs/index.ts";
+import { defineResource, type ExclusiveReadonly } from "../ecs/index.ts";
 
 export class RealClock {
   delta = 0;
@@ -206,6 +206,16 @@ export class Stopwatch {
   }
 }
 
-export const RealTime = defineResource<RealClock>("RealTime", () => new RealClock());
-export const Time = defineResource<VirtualClock>("Time", () => new VirtualClock());
-export const FixedTime = defineResource<FixedClock>("FixedTime", () => new FixedClock());
+export type ReadonlyRealClock = ExclusiveReadonly<RealClock, "_advance">;
+export type ReadonlyVirtualClock = ExclusiveReadonly<
+  VirtualClock,
+  "pause" | "unpause" | "addScale" | "removeScale" | "_advance"
+>;
+export type ReadonlyFixedClock = ExclusiveReadonly<
+  FixedClock,
+  "_accumulate" | "_consumeStep" | "_finalizeAlpha"
+>;
+
+export const RealTime = defineResource<RealClock, ReadonlyRealClock>("RealTime", () => new RealClock());
+export const Time = defineResource<VirtualClock, ReadonlyVirtualClock>("Time", () => new VirtualClock());
+export const FixedTime = defineResource<FixedClock, ReadonlyFixedClock>("FixedTime", () => new FixedClock());

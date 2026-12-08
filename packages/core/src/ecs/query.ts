@@ -1,5 +1,13 @@
 import type { Archetype } from "./archetype.ts";
-import { createCursorView, type AnyComponentDef, type BoundCursorView, type StructComponentDef, type TagComponentDef, type ViewOf } from "./component.ts";
+import {
+  createCursorView,
+  type AnyComponentDef,
+  type BoundCursorView,
+  type ReadonlyViewOf,
+  type StructComponentDef,
+  type TagComponentDef,
+  type ViewOf
+} from "./component.ts";
 import type { Entity } from "./entity.ts";
 import type { ColumnStorage } from "./fields.ts";
 import { isMutMarker, type MutMarker } from "./resource.ts";
@@ -27,7 +35,7 @@ type UnwrapTerm<T> =
     ? UnwrapTerm<Inner> | undefined
     : T extends MutMarker<infer C>
       ? ViewOf<C>
-      : ViewOf<T>;
+      : ReadonlyViewOf<T>;
 
 export type QueryRow<S extends QueryShape> = {
   [K in keyof S]: UnwrapTerm<S[K]>

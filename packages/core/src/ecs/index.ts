@@ -22,6 +22,13 @@ export {
   type ColumnStorage,
   type FieldDescriptor,
   type Handle,
+  type ReadonlyColorView,
+  type ReadonlyFieldValue,
+  type ReadonlyMat4View,
+  type ReadonlyQuatView,
+  type ReadonlyVec2View,
+  type ReadonlyVec3View,
+  type ReadonlyVec4View,
   type TypedArray
 } from "./fields.ts";
 export {
@@ -32,6 +39,8 @@ export {
   type ComponentOptions,
   type ComponentSchema,
   type ComponentView,
+  type ReadonlyComponentView,
+  type ReadonlyViewOf,
   type RelationDef,
   type RelationInstance,
   type RelationOptions,
@@ -46,6 +55,7 @@ export {
   isMutMarker,
   mut,
   type DefaultResourceToken,
+  type ExclusiveReadonly,
   type MutMarker,
   type ResourceToken
 } from "./resource.ts";

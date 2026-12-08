@@ -97,7 +97,7 @@ let nextEventId = 1;
 
 export function defineEvent<T>(name: string): EventToken<T> {
   const id = nextEventId++;
-  const resourceToken = defineResource<Events<T>>(`Events<${name}>`, () => new Events<T>());
+  const resourceToken = defineResource<Events<T>, Events<T>>(`Events<${name}>`, () => new Events<T>());
   return {
     __kind: "event",
     id,

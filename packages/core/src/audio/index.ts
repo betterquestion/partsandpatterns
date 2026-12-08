@@ -12,6 +12,7 @@ import {
   optional,
   query,
   type Entity,
+  type ExclusiveReadonly,
   type Handle
 } from "../ecs/index.ts";
 import { AppLifecyclePhase, getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
@@ -204,7 +205,12 @@ export class AudioBusesState {
   }
 }
 
-export const AudioBuses = defineResource<AudioBusesState>("AudioBuses", () => new AudioBusesState());
+export type ReadonlyAudioBusesState = ExclusiveReadonly<AudioBusesState, "setVolume" | "setMuted">;
+
+export const AudioBuses = defineResource<AudioBusesState, ReadonlyAudioBusesState>(
+  "AudioBuses",
+  () => new AudioBusesState()
+);
 
 // ---------------------------------------------------------------------------
 // Spatial Mixing Math
@@ -400,7 +406,7 @@ export function createDefaultAudioBackend(): AudioBackend {
   return new HeadlessAudioBackend();
 }
 
-export const AudioBackendResource = defineResource<AudioBackend>("AudioBackend", () => createDefaultAudioBackend());
+export const AudioBackendResource = defineResource<AudioBackend, AudioBackend>("AudioBackend", () => createDefaultAudioBackend());
 
 // ---------------------------------------------------------------------------
 // AudioPlugin

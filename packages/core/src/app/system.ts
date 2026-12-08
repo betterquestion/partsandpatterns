@@ -57,8 +57,8 @@ export function local<T>(init: () => T): LocalParam<T> {
 }
 
 export type SystemParamDescriptor =
-  | ResourceToken<any>
-  | MutMarker<ResourceToken<any>>
+  | ResourceToken<any, any>
+  | MutMarker<ResourceToken<any, any>>
   | QueryDescriptor<any>
   | EmitParam<any>
   | ReadParam<any>
@@ -70,10 +70,10 @@ export type SystemParamDescriptor =
 export type SystemParamsSchema = Record<string, SystemParamDescriptor>;
 
 type ResolveParam<P> =
-  P extends MutMarker<ResourceToken<infer R>>
-    ? R
-    : P extends ResourceToken<infer R>
-      ? R
+  P extends MutMarker<ResourceToken<infer RWrite, any>>
+    ? RWrite
+    : P extends ResourceToken<any, infer RRead>
+      ? RRead
       : P extends QueryDescriptor<infer S>
         ? S extends QueryShape
           ? Query<S>

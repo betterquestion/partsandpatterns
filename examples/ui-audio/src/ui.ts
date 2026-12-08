@@ -140,7 +140,7 @@ export const updateButtonVisuals = system(
 export const handleButtonClicks = system(
   {
     clicks: read(Click),
-    buses: AudioBuses,
+    buses: mut(AudioBuses),
     state: mut(DemoState),
     commands: Commands,
     buttons: query({ action: ButtonAction }),

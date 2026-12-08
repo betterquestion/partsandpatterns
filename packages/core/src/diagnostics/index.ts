@@ -133,7 +133,7 @@ export interface DiagnosticsSnapshot {
   activeFibers: number
 }
 
-export const Gizmos = defineResource<GizmosDrawer>("Gizmos", () => new GizmosDrawer());
+export const Gizmos = defineResource<GizmosDrawer, GizmosDrawer>("Gizmos", () => new GizmosDrawer());
 
 export const Diagnostics = defineResource<DiagnosticsSnapshot>("Diagnostics", () => ({
   fps: 0,

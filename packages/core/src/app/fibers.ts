@@ -116,11 +116,11 @@ export class FiberContext {
     return this.world.has(this.entity, component);
   }
 
-  resource<T>(token: ResourceToken<T>): T {
+  resource<T>(token: ResourceToken<T, any>): T {
     return this.world.requireResource(token);
   }
 
-  optionalResource<T>(token: ResourceToken<T>): T | undefined {
+  optionalResource<T>(token: ResourceToken<T, any>): T | undefined {
     return this.world.getResource(token);
   }
 
@@ -547,4 +547,4 @@ export class FiberScheduler {
   }
 }
 
-export const Fibers = defineResource<FiberScheduler>("Fibers");
+export const Fibers = defineResource<FiberScheduler, FiberScheduler>("Fibers");

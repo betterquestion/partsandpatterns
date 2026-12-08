@@ -30,7 +30,7 @@ export interface AssetType<T = unknown> {
   readonly __kind: "asset-type",
   readonly id: number,
   readonly name: string,
-  readonly storeToken: ResourceToken<AssetStore<T>>,
+  readonly storeToken: ResourceToken<AssetStore<T>, AssetStore<T>>,
   readonly __type?: T
 }
 
@@ -38,7 +38,7 @@ let nextAssetTypeId = 1;
 
 export function defineAssetType<T>(name: string): AssetType<T> {
   const id = nextAssetTypeId++;
-  const storeToken = defineResource<AssetStore<T>>(`Assets<${name}>`);
+  const storeToken = defineResource<AssetStore<T>, AssetStore<T>>(`Assets<${name}>`);
   return {
     __kind: "asset-type",
     id,
@@ -47,7 +47,7 @@ export function defineAssetType<T>(name: string): AssetType<T> {
   };
 }
 
-export function Assets<T>(type: AssetType<T>): ResourceToken<AssetStore<T>> {
+export function Assets<T>(type: AssetType<T>): ResourceToken<AssetStore<T>, AssetStore<T>> {
   return type.storeToken;
 }
 
@@ -450,7 +450,7 @@ export class AssetServerImpl {
   }
 }
 
-export const AssetServer = defineResource<AssetServerImpl>("AssetServer");
+export const AssetServer = defineResource<AssetServerImpl, AssetServerImpl>("AssetServer");
 
 export const TextAsset = defineAssetType<string>("Text");
 export const JsonAsset = defineAssetType<unknown>("Json");

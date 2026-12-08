@@ -416,14 +416,14 @@ export function createDefaultRenderBackend(): RenderBackend {
   return new HeadlessRenderBackend();
 }
 
-export const RenderBackendResource = defineResource<RenderBackend>("RenderBackend", () => createDefaultRenderBackend());
-export const RenderGraphResource = defineResource<RenderGraph>("RenderGraph", () => new RenderGraph());
+export const RenderBackendResource = defineResource<RenderBackend, RenderBackend>("RenderBackend", () => createDefaultRenderBackend());
+export const RenderGraphResource = defineResource<RenderGraph, RenderGraph>("RenderGraph", () => new RenderGraph());
 
 export interface GizmoVertexSource {
   drainVertices(): Float32Array
 }
 
-export const GizmoSourceResource = defineResource<GizmoVertexSource>("GizmoSource", () => ({
+export const GizmoSourceResource = defineResource<GizmoVertexSource, GizmoVertexSource>("GizmoSource", () => ({
   drainVertices() { return new Float32Array(0); }
 }));
 
@@ -431,6 +431,6 @@ export interface UiOverlaySource {
   drainBatches(): UiQuadBatch[]
 }
 
-export const UiOverlaySourceResource = defineResource<UiOverlaySource>("UiOverlaySource", () => ({
+export const UiOverlaySourceResource = defineResource<UiOverlaySource, UiOverlaySource>("UiOverlaySource", () => ({
   drainBatches() { return []; }
 }));

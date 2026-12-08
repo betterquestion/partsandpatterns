@@ -45,11 +45,22 @@ describe("sdl-ts/app", () => {
       .addSystem(Update, b);
     expect(() => cycleGame.start()).toThrow(/Ordering cycle/);
 
-    // Write ambiguity warning in dev mode
+    // Write ambiguity warnings are opt-in in dev mode
     const Counter = Component.Struct("Counter", { n: f32(0) });
+    const silentWarnings: string[] = [];
+    createGame({
+      mode: "dev",
+      onWarning: msg => silentWarnings.push(msg)
+    })
+      .addSystem(Update, system({ q: query({ c: mut(Counter) }) }, () => {}).named("Writer1"))
+      .addSystem(Update, system({ q: query({ c: Counter }) }, () => {}).named("Reader1"))
+      .start();
+    expect(silentWarnings.length).toBe(0);
+
     const warnings: string[] = [];
     const ambigGame = createGame({
       mode: "dev",
+      warnWriteAmbiguities: true,
       onWarning: msg => warnings.push(msg)
     })
       .addSystem(Update, system({ q: query({ c: mut(Counter) }) }, () => {}).named("Writer1"))
@@ -295,5 +306,54 @@ describe("sdl-ts/app", () => {
       // @ts-expect-error token without defaultFactory requires an explicit value
       createGame({ mode: "test" }).insertResource(WithoutDefault);
     }).toThrow("no defaultFactory defined");
+  });
+
+  it("enforces read-only access on non-mut resources and components at compile time", () => {
+    const Score = defineResource<{ value: number }>("Score", () => ({ value: 0 }));
+    const Counter = Component.Struct("Counter", { count: f32(0) });
+
+    const readOnlySys = system(
+      { score: Score, time: Time, q: query({ c: Counter }) },
+      ({ score, time, q }) => {
+        expect(score.value).toBe(0);
+        expect(time.delta).toBeGreaterThanOrEqual(0);
+        for(const [, { c }] of q) {
+          expect(c.count).toBe(0);
+        }
+        function checkCompileTimeErrors(): void {
+          // @ts-expect-error non-mut data resource is Readonly
+          score.value = 1;
+          // @ts-expect-error non-mut Time omits pause()
+          time.pause();
+          // @ts-expect-error non-mut Time scale is readonly
+          time.scale = 2;
+          for(const [, { c }] of q) {
+            // @ts-expect-error non-mut component field is readonly
+            c.count = 5;
+          }
+        }
+        expect(typeof checkCompileTimeErrors).toBe("function");
+      }
+    );
+
+    const mutSys = system(
+      { score: mut(Score), time: mut(Time), q: query({ c: mut(Counter) }) },
+      ({ score, time, q }) => {
+        score.value = 10;
+        time.scale = 2;
+        for(const [, { c }] of q) {
+          c.count = 7;
+        }
+      }
+    );
+
+    const game = createGame({ mode: "test" })
+      .insertResource(Score)
+      .addSystem(Update, readOnlySys)
+      .addSystem(Update, mutSys.after(readOnlySys))
+      .start();
+    game.world.spawn(Counter());
+    game.frame(0.016);
+    expect(game.world.requireResource(Score).value).toBe(10);
   });
 });

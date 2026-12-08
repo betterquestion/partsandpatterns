@@ -1,5 +1,5 @@
 import { Plugin, type Game } from "../app/index.ts";
-import { defineResource, type ResourceToken } from "../ecs/index.ts";
+import { defineResource, type ExclusiveReadonly, type ResourceToken } from "../ecs/index.ts";
 import { Vec2 } from "../math/index.ts";
 import { GamepadAxis, GamepadButton, MouseButton, ScanCode, type GamepadAxisValue, type GamepadButtonValue, type MouseButtonValue, type ScanCodeValue } from "./codes.ts";
 import { Gamepads, Keyboard, Mouse, type GamepadsState, type KeyboardState, type MouseState } from "./devices.ts";
@@ -204,13 +204,16 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
   }
 }
 
-export interface ActionResourceHandle<S extends ActionSchema> extends Plugin, ResourceToken<ActionMap<S>> {
-  readonly token: ResourceToken<ActionMap<S>>,
+export type ReadonlyActionMap<S extends ActionSchema> = ExclusiveReadonly<ActionMap<S>, "rebindDigital" | "loadBindings">;
+
+export interface ActionResourceHandle<S extends ActionSchema>
+  extends Plugin, ResourceToken<ActionMap<S>, ReadonlyActionMap<S>> {
+  readonly token: ResourceToken<ActionMap<S>, ReadonlyActionMap<S>>,
   readonly plugin: Plugin
 }
 
 export function createActionResource<S extends ActionSchema>(name: string, schema: S): ActionResourceHandle<S> {
-  const token = defineResource<ActionMap<S>>(`Actions<${name}>`);
+  const token = defineResource<ActionMap<S>, ReadonlyActionMap<S>>(`Actions<${name}>`);
 
   class ActionMapPlugin extends Plugin implements ActionResourceHandle<S> {
     static override readonly requires = [InputPlugin];

@@ -1,20 +1,31 @@
-export interface ResourceToken<T = unknown> {
+export type ExclusiveReadonly<T, K extends keyof T> = Readonly<Omit<T, K>>;
+
+export interface ResourceToken<TWrite = unknown, TRead = Readonly<TWrite>> {
   readonly __kind: "resource",
   readonly id: number,
   readonly name: string,
-  readonly defaultFactory?: () => T,
-  readonly __type?: T
+  readonly defaultFactory?: () => TWrite,
+  readonly __writeType?: TWrite,
+  readonly __readType?: TRead
 }
 
-export interface DefaultResourceToken<T = unknown> extends ResourceToken<T> {
-  readonly defaultFactory: () => T
+export interface DefaultResourceToken<TWrite = unknown, TRead = Readonly<TWrite>> extends ResourceToken<TWrite, TRead> {
+  readonly defaultFactory: () => TWrite
 }
 
 let nextResourceId = 1;
 
-export function defineResource<T>(name: string, defaultFactory: () => T): DefaultResourceToken<T>;
-export function defineResource<T>(name: string): ResourceToken<T>;
-export function defineResource<T>(name: string, defaultFactory?: () => T): ResourceToken<T> {
+export function defineResource<TWrite, TRead = Readonly<TWrite>>(
+  name: string,
+  defaultFactory: () => TWrite
+): DefaultResourceToken<TWrite, TRead>;
+export function defineResource<TWrite, TRead = Readonly<TWrite>>(
+  name: string
+): ResourceToken<TWrite, TRead>;
+export function defineResource<TWrite, TRead = Readonly<TWrite>>(
+  name: string,
+  defaultFactory?: () => TWrite
+): ResourceToken<TWrite, TRead> {
   return {
     __kind: "resource",
     id: nextResourceId++,

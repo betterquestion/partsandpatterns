@@ -8,6 +8,7 @@ import {
   Vec4View,
   type ColumnStorage,
   type FieldDescriptor,
+  type ReadonlyFieldValue,
   type TypedArray,
   type WriteHook
 } from "./fields.ts";
@@ -16,6 +17,10 @@ export type ComponentSchema = Record<string, FieldDescriptor<any, any>>;
 
 export type ComponentView<S extends ComponentSchema> = {
   [K in keyof S]: S[K] extends FieldDescriptor<infer V, any> ? V : never
+};
+
+export type ReadonlyComponentView<S extends ComponentSchema> = {
+  readonly [K in keyof S]: S[K] extends FieldDescriptor<infer V, any> ? ReadonlyFieldValue<V> : never
 };
 
 export type ComponentInit<S extends ComponentSchema> = {
@@ -98,6 +103,13 @@ export type ViewOf<C> =
     ? [keyof M] extends [never]
       ? ComponentView<S>
       : ComponentView<S> & M
+    : C extends TagComponentDef
+      ? true
+      : never;
+
+export type ReadonlyViewOf<C> =
+  C extends StructComponentDef<infer S, any>
+    ? ReadonlyComponentView<S>
     : C extends TagComponentDef
       ? true
       : never;

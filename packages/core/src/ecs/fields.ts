@@ -320,6 +320,65 @@ export class ColorView {
   }
 }
 
+export interface ReadonlyVec2View {
+  readonly x: number,
+  readonly y: number,
+  toVec2(out?: Vec2): Vec2
+}
+
+export interface ReadonlyVec3View {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number,
+  toVec3(out?: Vec3): Vec3
+}
+
+export interface ReadonlyVec4View {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number,
+  readonly w: number,
+  toVec4(out?: Vec4): Vec4
+}
+
+export interface ReadonlyQuatView {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number,
+  readonly w: number,
+  toQuat(out?: Quat): Quat
+}
+
+export interface ReadonlyMat4View {
+  readonly data: Float32Array,
+  readonly rawBuffer: Float32Array,
+  readonly rawOffset: number,
+  toMat4(out?: Mat4): Mat4
+}
+
+export interface ReadonlyColorView {
+  readonly r: number,
+  readonly g: number,
+  readonly b: number,
+  readonly a: number,
+  toColor(out?: Color): Color
+}
+
+export type ReadonlyFieldValue<V> =
+  V extends Vec2View
+    ? ReadonlyVec2View
+    : V extends Vec3View
+      ? ReadonlyVec3View
+      : V extends Vec4View
+        ? ReadonlyVec4View
+        : V extends QuatView
+          ? ReadonlyQuatView
+          : V extends Mat4View
+            ? ReadonlyMat4View
+            : V extends ColorView
+              ? ReadonlyColorView
+              : V;
+
 export type FieldKind =
   | "f32"
   | "u32"

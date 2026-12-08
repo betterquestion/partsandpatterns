@@ -96,7 +96,9 @@ describe("sdl-ts/ecs", () => {
     // Read-only query views reject accidental mutation
     const readOnlyQuery = world.query(query({ p: Position, v: Velocity }));
     for(const [, { p: roPos, v: roVel }] of readOnlyQuery) {
+      // @ts-expect-error read-only Vec3View disallows property mutation at compile time too
       expect(() => { roPos.pos.x = 999; }).toThrow(/read-only/);
+      // @ts-expect-error read-only component view disallows field mutation at compile time too
       expect(() => { roVel.x = 999; }).toThrow(/read-only/);
     }
   });

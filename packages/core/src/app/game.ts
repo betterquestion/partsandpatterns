@@ -48,6 +48,7 @@ export interface GameOptions {
   readonly fixedDt?: number,
   readonly maxFrameDelta?: number,
   readonly mode?: "dev" | "test" | "release",
+  readonly warnWriteAmbiguities?: boolean,
   readonly onError?: ErrorHandlerFn,
   readonly onWarning?: (message: string) => void
 }
@@ -217,6 +218,7 @@ export class Game {
   readonly fibers: FiberScheduler;
 
   private readonly mode: "dev" | "test" | "release";
+  private readonly warnWriteAmbiguities: boolean;
   private readonly maxFrameDelta: number;
   private readonly onError: ErrorHandlerFn;
   private readonly onWarning: (message: string) => void;
@@ -236,6 +238,7 @@ export class Game {
 
   constructor(options: GameOptions = {}) {
     this.mode = options.mode ?? defaultMode();
+    this.warnWriteAmbiguities = options.warnWriteAmbiguities ?? false;
     this.maxFrameDelta = options.maxFrameDelta ?? 0.25;
     this.onError =
       options.onError ??
@@ -375,9 +378,9 @@ export class Game {
     return this;
   }
 
-  insertResource<T>(token: DefaultResourceToken<T>): this;
-  insertResource<T>(token: ResourceToken<T>, value: T): this;
-  insertResource<T>(token: ResourceToken<T>, value?: T): this {
+  insertResource<T>(token: DefaultResourceToken<T, any>): this;
+  insertResource<T>(token: ResourceToken<T, any>, value: T): this;
+  insertResource<T>(token: ResourceToken<T, any>, value?: T): this {
     if(arguments.length < 2) {
       if(!token.defaultFactory) {
         throw new Error(`Cannot initialize resource "${token.name}" without a value: no defaultFactory defined`);
@@ -454,7 +457,7 @@ export class Game {
       const compiled = sorted.map(def => this.compileSystem(def));
       this.compiledSchedules.set(schedule, compiled);
 
-      if(this.mode === "dev") {
+      if(this.mode === "dev" && this.warnWriteAmbiguities) {
         detectWriteAmbiguities(schedule, compiled, reachability, this.onWarning);
       }
     }
