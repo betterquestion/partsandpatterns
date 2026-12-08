@@ -1,4 +1,5 @@
 #include "sdl_ts_host.h"
+#include "sdl_ts_gltf.h"
 #include "sdl_ts_gpu.h"
 #include "sdl_ts_plugin_loader.h"
 #include "sdl_ts_worker_io.h"
@@ -514,6 +515,56 @@ static JSValue js_image_decode(JSContext *ctx, JSValueConst this_val, int argc, 
   return obj;
 }
 
+static JSValue make_typed_array(JSContext *ctx, const char *ctor_name, const void *data, size_t byte_len) {
+  JSValue ab = JS_NewArrayBufferCopy(ctx, (const uint8_t *)data, byte_len);
+  if (JS_IsException(ab)) return ab;
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue ctor = JS_GetPropertyStr(ctx, global, ctor_name);
+  JS_FreeValue(ctx, global);
+  JSValue args[1] = { ab };
+  JSValue ta = JS_CallConstructor(ctx, ctor, 1, args);
+  JS_FreeValue(ctx, ctor);
+  JS_FreeValue(ctx, ab);
+  return ta;
+}
+
+static JSValue js_gltf_parse_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_ThrowTypeError(ctx, "gltf.parseMesh requires (bytes, meshIndex?)");
+  uint32_t mesh_index = 0;
+  if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+    JS_ToUint32(ctx, &mesh_index, argv[1]);
+  }
+  JSValue ab = JS_UNDEFINED;
+  size_t len = 0;
+  const uint8_t *bytes = get_u8_view(ctx, argv[0], &ab, &len);
+  if (!bytes || len == 0) {
+    if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    return JS_ThrowTypeError(ctx, "Expected non-empty Uint8Array");
+  }
+
+  SdlTsParsedMesh parsed;
+  char err[256] = { 0 };
+  bool ok = sdlts_gltf_parse_mesh(bytes, len, mesh_index, &parsed, err, sizeof(err));
+  JS_FreeValue(ctx, ab);
+  if (!ok) {
+    return JS_ThrowInternalError(ctx, "glTF parse error: %s", err);
+  }
+
+  JSValue pos = make_typed_array(ctx, "Float32Array", parsed.positions, parsed.vertex_count * 3 * sizeof(float));
+  JSValue norm = make_typed_array(ctx, "Float32Array", parsed.normals, parsed.vertex_count * 3 * sizeof(float));
+  JSValue uv = make_typed_array(ctx, "Float32Array", parsed.uvs, parsed.vertex_count * 2 * sizeof(float));
+  JSValue idx = make_typed_array(ctx, "Uint32Array", parsed.indices, parsed.index_count * sizeof(uint32_t));
+  sdlts_parsed_mesh_free(&parsed);
+
+  JSValue obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, obj, "positions", pos);
+  JS_SetPropertyStr(ctx, obj, "normals", norm);
+  JS_SetPropertyStr(ctx, obj, "uvs", uv);
+  JS_SetPropertyStr(ctx, obj, "indices", idx);
+  return obj;
+}
+
 static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 4) return JS_FALSE;
@@ -676,6 +727,10 @@ static void install_host_bindings(JSContext *ctx) {
   JSValue img_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, img_obj, "decode", JS_NewCFunction(ctx, js_image_decode, "decode", 1));
   JS_SetPropertyStr(ctx, host_obj, "image", img_obj);
+
+  JSValue gltf_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, gltf_obj, "parseMesh", JS_NewCFunction(ctx, js_gltf_parse_mesh, "parseMesh", 2));
+  JS_SetPropertyStr(ctx, host_obj, "gltf", gltf_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);
@@ -884,7 +939,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
     }
 
     frame_count++;
-    if (max_frames <= 0) {
+    if (max_frames <= 0 || worker_io_has_pending()) {
       SDL_Delay(1);
     }
   }

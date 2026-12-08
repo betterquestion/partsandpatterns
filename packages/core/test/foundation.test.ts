@@ -235,4 +235,126 @@ main();
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("loads a real .glb binary via cgltf with sub-asset path (#Mesh0) inside quickjs-ng", async () => {
+    const artifact = resolveNativeHostArtifact();
+    const tmp = mkdtempSync(join(tmpdir(), "sdl-ts-glb-"));
+
+    try {
+      const assetsDir = join(tmp, "assets");
+      const entryTs = join(tmp, "glb-test.ts");
+      const bundleJs = join(tmp, "glb-test.bundle.js");
+      Bun.spawnSync(["mkdir", "-p", assetsDir]);
+
+      // Build a minimal valid GLB 2.0 binary with 1 triangle (3 vertices, 3 indices)
+      const binPos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+      const binIdx = new Uint16Array([0, 1, 2]);
+      const binBytes = new Uint8Array(44); // 36 bytes pos + 6 bytes idx + 2 pad = 44 (4-byte aligned)
+      binBytes.set(new Uint8Array(binPos.buffer), 0);
+      binBytes.set(new Uint8Array(binIdx.buffer), 36);
+
+      const gltfJson = JSON.stringify({
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: 42 }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+          { buffer: 0, byteOffset: 36, byteLength: 6, target: 34963 }
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+          { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" }
+        ],
+        meshes: [{ name: "Triangle", primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }]
+      });
+      const jsonRaw = new TextEncoder().encode(gltfJson);
+      const jsonPaddedLen = (jsonRaw.length + 3) & ~3;
+      const jsonChunk = new Uint8Array(jsonPaddedLen);
+      jsonChunk.fill(0x20); // space padding per GLB spec
+      jsonChunk.set(jsonRaw);
+
+      const totalLen = 12 + 8 + jsonPaddedLen + 8 + binBytes.length;
+      const glb = new Uint8Array(totalLen);
+      const dv = new DataView(glb.buffer);
+      dv.setUint32(0, 0x46546c67, true); // "glTF"
+      dv.setUint32(4, 2, true);
+      dv.setUint32(8, totalLen, true);
+      dv.setUint32(12, jsonPaddedLen, true);
+      dv.setUint32(16, 0x4e4f534a, true); // "JSON"
+      glb.set(jsonChunk, 20);
+      const binOffset = 20 + jsonPaddedLen;
+      dv.setUint32(binOffset, binBytes.length, true);
+      dv.setUint32(binOffset + 4, 0x004e4942, true); // "BIN\0"
+      glb.set(binBytes, binOffset + 8);
+
+      writeFileSync(join(assetsDir, "tri.glb"), glb);
+
+      const coreSrc = join(import.meta.dir, "..", "src");
+      writeFileSync(
+        entryTs,
+        `
+import { createGame, mountNativeApp, Startup, system, Update } from "${join(coreSrc, "app", "index.ts")}";
+import { AssetPlugin, Assets, AssetServer } from "${join(coreSrc, "assets", "index.ts")}";
+import { Mesh, RenderPlugin } from "${join(coreSrc, "render", "index.ts")}";
+import { TransformPlugin } from "${join(coreSrc, "transform", "index.ts")}";
+
+let meshHandle = 0;
+let result = null;
+
+const game = createGame({ mode: "release" })
+  .use(AssetPlugin)
+  .use(TransformPlugin)
+  .use(RenderPlugin)
+  .addSystem(Startup, system({ assets: AssetServer }, ({ assets }) => {
+    meshHandle = assets.load(Mesh, "tri.glb#Mesh0");
+  }))
+  .addSystem(Update, system({ meshes: Assets(Mesh) }, ({ meshes }) => {
+    const m = meshes.get(meshHandle);
+    if(m && !result) {
+      result = { vertexCount: m.vertexCount, indexCount: m.indexCount, maxX: m.bounds.max.x };
+    }
+  }));
+
+const hooks = mountNativeApp(game);
+const origShutdown = hooks.onShutdown;
+hooks.onShutdown = () => {
+  origShutdown();
+  if(!result) throw new Error("GLB mesh failed to load");
+  console.log(JSON.stringify(result));
+};
+`,
+        "utf8"
+      );
+
+      const buildRes = await Bun.build({
+        entrypoints: [entryTs],
+        outdir: tmp,
+        naming: "glb-test.bundle.js",
+        target: "browser",
+        format: "iife"
+      });
+      expect(buildRes.success).toBe(true);
+
+      const proc = Bun.spawnSync(
+        [artifact.path, "--assets", assetsDir, "--frames", "15", "--app", bundleJs],
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+        }
+      );
+      if(proc.exitCode !== 0) {
+        throw new Error(`GLB host test failed:\n${proc.stderr.toString("utf8")}`);
+      }
+      const out = JSON.parse(proc.stdout.toString("utf8").trim()) as {
+        vertexCount: number,
+        indexCount: number,
+        maxX: number
+      };
+      expect(out.vertexCount).toBe(3);
+      expect(out.indexCount).toBe(3);
+      expect(out.maxX).toBe(1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

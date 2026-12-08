@@ -65,12 +65,22 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(SDL3_image)
 
+# --- cgltf (pinned v1.9, header-only glTF 2.0 / GLB parser) ---
+FetchContent_Declare(
+  cgltf
+  GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+  GIT_TAG 9306d4479d7f975843bd57350a434344c16df28e # v1.9
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(cgltf)
+
 # --- Optional libcurl for native HTTP ---
 find_package(CURL QUIET)
 
 add_executable(sdl-ts-host
   src/main.c
   src/gpu_renderer.c
+  src/gltf_loader.c
   src/plugin_loader.c
   src/worker_io.c
 )
@@ -79,6 +89,7 @@ target_include_directories(sdl-ts-host
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/generated
+    ${cgltf_SOURCE_DIR}
 )
 
 target_link_libraries(sdl-ts-host

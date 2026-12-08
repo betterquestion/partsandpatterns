@@ -1,5 +1,5 @@
 import { PostUpdate, Render, system, type Game, type Plugin } from "../app/index.ts";
-import { Assets, AssetServer } from "../assets/index.ts";
+import { Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, query } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec3, BoundingSphere } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
@@ -31,7 +31,7 @@ import {
   type RenderFramePacket
 } from "./gpu.ts";
 import { Material, StandardMaterial } from "./material.ts";
-import { Mesh, Texture } from "./mesh.ts";
+import { createMeshData, Mesh, Texture } from "./mesh.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
 
@@ -46,7 +46,8 @@ export const RenderPlugin: Plugin = {
 
     // Register native SDL3_image Texture loader when running inside the native host
     assets.registerLoader(Texture, async (path, fs) => {
-      const bytes = await fs.readAssetBytes(path);
+      const { filePath } = parseAssetPath(path);
+      const bytes = await fs.readAssetBytes(filePath);
       const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
         image?: { decode(data: Uint8Array): { width: number, height: number, pixels: Uint8Array } }
       }) | undefined;
@@ -54,6 +55,32 @@ export const RenderPlugin: Plugin = {
         throw new Error(`Texture decoding for "${path}" requires the native SDL3_image host`);
       }
       return host.image.decode(bytes);
+    });
+
+    // Register native cgltf Mesh loader supporting sub-asset paths like "models/cube.glb#Mesh0"
+    assets.registerLoader(Mesh, async (path, fs) => {
+      const { filePath, subAsset } = parseAssetPath(path);
+      let meshIndex = 0;
+      if(subAsset) {
+        const m = /^Mesh(\d+)$/i.exec(subAsset);
+        if(m) meshIndex = Number(m[1]);
+      }
+      const bytes = await fs.readAssetBytes(filePath);
+      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
+        gltf?: {
+          parseMesh(data: Uint8Array, index?: number): {
+            positions: Float32Array,
+            normals: Float32Array,
+            uvs: Float32Array,
+            indices: Uint32Array
+          }
+        }
+      }) | undefined;
+      if(!host?.gltf) {
+        throw new Error(`glTF/GLB mesh loading for "${path}" requires the native cgltf host`);
+      }
+      const parsed = host.gltf.parseMesh(bytes, meshIndex);
+      return createMeshData(parsed.positions, parsed.normals, parsed.uvs, parsed.indices);
     });
 
     if(!game.world.hasResource(AmbientLight)) {
