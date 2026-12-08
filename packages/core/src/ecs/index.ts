@@ -1,3 +1,6 @@
+import type { StructComponentDef, ViewOf } from "./component.ts";
+import type { MUTABLE_TYPE, ResourceToken } from "./resource.ts";
+
 export { entityGeneration, entityIndex, NULL_ENTITY, packEntity, type Entity } from "./entity.ts";
 export {
   bool,
@@ -61,6 +64,15 @@ export {
   type MutMarker,
   type ResourceToken
 } from "./resource.ts";
+
+export type Mutable<T> =
+  T extends ResourceToken<infer W, any>
+    ? W
+    : T extends StructComponentDef<any>
+      ? ViewOf<T>
+      : T extends { readonly [MUTABLE_TYPE]?: infer W }
+        ? NonNullable<W>
+        : { -readonly [K in keyof T]: T[K] };
 export {
   and,
   changed,

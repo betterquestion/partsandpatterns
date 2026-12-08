@@ -156,7 +156,7 @@ async function main() {
     }))
     .addSystem(Update, system({ movers: query({ t: mut(Transform) }).where(Mover) }, ({ movers }) => {
       for(const [, { t }] of movers) {
-        t.translate(2, 3, 4);
+        Transform.translate(t, 2, 3, 4);
       }
     }))
     .start();

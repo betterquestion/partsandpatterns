@@ -46,7 +46,7 @@ export const updateOrbitCamera = system(
       const cx = Math.sin(orb.yaw) * orb.distance;
       const cz = Math.cos(orb.yaw) * orb.distance;
       t.position.set(cx, orb.height, cz);
-      t.lookAt([0, 0.5, 0]);
+      Transform.lookAt(t, [0, 0.5, 0]);
     }
   }
 ).named("basic::updateOrbitCamera").after(rotateSpinners);

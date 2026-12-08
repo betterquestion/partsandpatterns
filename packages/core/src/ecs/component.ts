@@ -12,6 +12,7 @@ import {
   type TypedArray,
   type WriteHook
 } from "./fields.ts";
+import type { MUTABLE_TYPE } from "./resource.ts";
 
 export type ComponentSchema = Record<string, FieldDescriptor<any, any>>;
 
@@ -21,42 +22,31 @@ export type ComponentView<S extends ComponentSchema> = {
 
 export type ReadonlyComponentView<S extends ComponentSchema> = {
   readonly [K in keyof S]: S[K] extends FieldDescriptor<infer V, any> ? ReadonlyFieldValue<V> : never
+} & {
+  readonly [MUTABLE_TYPE]?: ComponentView<S>
 };
 
 export type ComponentInit<S extends ComponentSchema> = {
   [K in keyof S]?: S[K] extends FieldDescriptor<any, infer I> ? I : never
 };
 
-export type ComponentMethods<S extends ComponentSchema> = Record<string, (this: ComponentView<S>, ...args: any[]) => any>;
-
-export interface ComponentOptions<
-  S extends ComponentSchema = ComponentSchema,
-  M = Record<never, never>
-> {
-  readonly requires?: ReadonlyArray<() => ComponentInput>,
-  readonly methods?: M & ThisType<ComponentView<S>>
+export interface ComponentOptions {
+  readonly requires?: ReadonlyArray<() => ComponentInput>
 }
 
-export interface StructComponentDef<
-  S extends ComponentSchema = ComponentSchema,
-  M = Record<never, never>
-> {
-  (init?: ComponentInit<S>): StructComponentInstance<S, M>,
+export interface StructComponentDef<S extends ComponentSchema = ComponentSchema> {
+  (init?: ComponentInit<S>): StructComponentInstance<S>,
   readonly __kind: "struct",
   readonly id: number,
   readonly name: string,
   readonly schema: S,
   readonly fieldNames: readonly string[],
-  readonly requires: ReadonlyArray<() => ComponentInput>,
-  readonly methods: M | undefined
+  readonly requires: ReadonlyArray<() => ComponentInput>
 }
 
-export interface StructComponentInstance<
-  S extends ComponentSchema = ComponentSchema,
-  M = Record<never, never>
-> {
+export interface StructComponentInstance<S extends ComponentSchema = ComponentSchema> {
   readonly __kind: "struct-instance",
-  readonly component: StructComponentDef<S, M>,
+  readonly component: StructComponentDef<S>,
   readonly init: ComponentInit<S> | undefined
 }
 
@@ -91,9 +81,9 @@ export interface RelationInstance {
   readonly target: Entity
 }
 
-export type AnyComponentDef = StructComponentDef<any, any> | TagComponentDef;
+export type AnyComponentDef = StructComponentDef<any> | TagComponentDef;
 export type ComponentInput =
-  | StructComponentInstance<any, any>
+  | StructComponentInstance<any>
   | TagComponentInstance
   | TagComponentDef
   | RelationInstance;
@@ -114,16 +104,14 @@ export function flattenSpawnables(items: readonly Spawnable[], out: ComponentInp
 }
 
 export type ViewOf<C> =
-  C extends StructComponentDef<infer S, infer M>
-    ? [keyof M] extends [never]
-      ? ComponentView<S>
-      : ComponentView<S> & M
+  C extends StructComponentDef<infer S>
+    ? ComponentView<S>
     : C extends TagComponentDef
       ? true
       : never;
 
 export type ReadonlyViewOf<C> =
-  C extends StructComponentDef<infer S, any>
+  C extends StructComponentDef<infer S>
     ? ReadonlyComponentView<S>
     : C extends TagComponentDef
       ? true
@@ -131,26 +119,22 @@ export type ReadonlyViewOf<C> =
 
 let nextComponentId = 1;
 
-function defineStruct<
-  S extends ComponentSchema,
-  M extends Record<string, (...args: any[]) => any> = Record<never, never>
->(
+function defineStruct<S extends ComponentSchema>(
   name: string,
   schema: S,
-  options?: ComponentOptions<S, M>
-): StructComponentDef<S, M> {
+  options?: ComponentOptions
+): StructComponentDef<S> {
   const id = nextComponentId++;
   const fieldNames = Object.keys(schema);
   const requires = options?.requires ?? [];
-  const methods = options?.methods;
 
-  const factory = function createComponentInstance(init?: ComponentInit<S>): StructComponentInstance<S, M> {
+  const factory = function createComponentInstance(init?: ComponentInit<S>): StructComponentInstance<S> {
     return {
       __kind: "struct-instance",
       component: def,
       init
     };
-  } as StructComponentDef<S, M>;
+  } as StructComponentDef<S>;
 
   Object.defineProperty(factory, "name", { value: name, configurable: true });
   const def = Object.assign(factory, {
@@ -158,9 +142,8 @@ function defineStruct<
     id,
     schema,
     fieldNames,
-    requires,
-    methods
-  }) as StructComponentDef<S, M>;
+    requires
+  }) as StructComponentDef<S>;
 
   return def;
 }
@@ -223,7 +206,7 @@ export interface BoundCursorView {
 }
 
 /** Creates a single reusable zero-allocation cursor view object for a StructComponentDef. */
-export function createCursorView(def: StructComponentDef<any, any>): BoundCursorView {
+export function createCursorView(def: StructComponentDef<any>): BoundCursorView {
   let currentCols: Record<string, ColumnStorage> = {};
   let currentRow = 0;
   let currentOnWrite: WriteHook | null = null;
@@ -334,15 +317,6 @@ export function createCursorView(def: StructComponentDef<any, any>): BoundCursor
     }
   }
 
-  if(def.methods) {
-    for(const [methodName, fn] of Object.entries(def.methods)) {
-      Object.defineProperty(view, methodName, {
-        value: fn,
-        enumerable: false
-      });
-    }
-  }
-
   return {
     view,
     bind(columns, row, onWrite, readOnly = false) {
@@ -368,7 +342,7 @@ export interface EntityComponentLookup {
  * Remains valid even if the entity migrates archetypes (e.g. via `ctx.hold(Tag)`).
  */
 export function createEntityCursorView(
-  def: StructComponentDef<any, any>,
+  def: StructComponentDef<any>,
   lookup: () => EntityComponentLookup | undefined
 ): Record<string, unknown> {
   const view: Record<string, unknown> = {};
@@ -501,15 +475,6 @@ export function createEntityCursorView(
         });
         break;
       }
-    }
-  }
-
-  if(def.methods) {
-    for(const [methodName, fn] of Object.entries(def.methods)) {
-      Object.defineProperty(view, methodName, {
-        value: fn,
-        enumerable: false
-      });
     }
   }
 

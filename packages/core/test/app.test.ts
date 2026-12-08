@@ -24,7 +24,7 @@ import {
   Update
 } from "../src/app/index.ts";
 import * as Schedule from "../src/app/schedule.ts";
-import { Commands, Component, defineResource, f32, mut, query } from "../src/ecs/index.ts";
+import { Commands, Component, defineResource, f32, mut, query, type Mutable } from "../src/ecs/index.ts";
 import { FixedTime, Time } from "../src/time/index.ts";
 
 describe("sdl-ts/app", () => {
@@ -357,19 +357,34 @@ describe("sdl-ts/app", () => {
     expect(game.world.requireResource(Score).value).toBe(10);
   });
 
-  it("supports value + type parity for built-in resource tokens in helper signatures", () => {
+  it("supports value + type parity and Mutable<T> for resources and components in helper signatures", () => {
+    const Score = defineResource<{ value: number }>("ParityScore", () => ({ value: 0 }));
+
     function readDelta(time: Time): number {
       return time.delta;
     }
 
+    function speedUp(time: Mutable<Time>, factor: number): void {
+      time.scale = factor;
+    }
+
+    function bumpScore(score: Mutable<typeof Score>): void {
+      score.value += 5;
+    }
+
     let seenDelta = -1;
     const game = createGame({ mode: "test" })
-      .addSystem(Update, system({ time: Time }, ({ time }) => {
+      .insertResource(Score)
+      .addSystem(Update, system({ time: mut(Time), score: mut(Score) }, ({ time, score }) => {
         seenDelta = readDelta(time);
+        speedUp(time, 2);
+        bumpScore(score);
       }))
       .start();
 
     game.frame(0.025);
     expect(seenDelta).toBeCloseTo(0.025, 6);
+    expect(game.world.requireResource(Time).scale).toBe(2);
+    expect(game.world.requireResource(Score).value).toBe(5);
   });
 });

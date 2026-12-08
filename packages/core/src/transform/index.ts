@@ -10,6 +10,8 @@ import {
   vec3,
   type ComponentInit,
   type Entity,
+  type Mutable,
+  type ReadonlyViewOf,
   type StructComponentInstance,
   type World
 } from "../ecs/index.ts";
@@ -20,6 +22,7 @@ export const ChildOf = Component.Relation("ChildOf", { onTargetDespawn: "cascade
 export const GlobalTransform = Component.Struct("GlobalTransform", {
   matrix: mat4()
 });
+export type GlobalTransform = ReadonlyViewOf<typeof GlobalTransform>;
 
 const BaseTransform = Component.Struct(
   "Transform",
@@ -29,29 +32,13 @@ const BaseTransform = Component.Struct(
     scale: vec3(1, 1, 1)
   },
   {
-    requires: [() => GlobalTransform()],
-    methods: {
-      translate(dx: number, dy: number, dz: number): void {
-        this.position.add(dx, dy, dz);
-      },
-      lookAt(target: Vec3Like, up: Vec3Like = [0, 1, 0]): void {
-        const tx = Array.isArray(target) ? target[0] : (target as { x: number }).x;
-        const ty = Array.isArray(target) ? target[1] : (target as { y: number }).y;
-        const tz = Array.isArray(target) ? target[2] : (target as { z: number }).z;
-        const dx = tx - this.position.x;
-        const dy = ty - this.position.y;
-        const dz = tz - this.position.z;
-        const rot = Quat.lookRotation([dx, dy, dz], up);
-        this.rotation.copy(rot);
-      }
-    }
+    requires: [() => GlobalTransform()]
   }
 );
 
 type TransformSchema = typeof BaseTransform.schema;
-type TransformMethods = NonNullable<typeof BaseTransform.methods>;
 
-export interface TransformInstance extends StructComponentInstance<TransformSchema, TransformMethods> {
+export interface TransformInstance extends StructComponentInstance<TransformSchema> {
   lookingAt(x: number, y: number, z: number, up?: Vec3Like): TransformInstance
 }
 
@@ -80,8 +67,22 @@ export const Transform = Object.assign(BaseTransform, {
   lookingAt(x: number, y: number, z: number, up: Vec3Like = [0, 1, 0]): TransformInstance {
     const rot = Quat.lookRotation([x, y, z], up);
     return makeTransformInstance({ rotation: rot });
+  },
+  translate(t: Mutable<Transform>, dx: number, dy: number, dz: number): void {
+    t.position.add(dx, dy, dz);
+  },
+  lookAt(t: Mutable<Transform>, target: Vec3Like, up: Vec3Like = [0, 1, 0]): void {
+    const tx = Array.isArray(target) ? target[0] : (target as { x: number }).x;
+    const ty = Array.isArray(target) ? target[1] : (target as { y: number }).y;
+    const tz = Array.isArray(target) ? target[2] : (target as { z: number }).z;
+    const dx = tx - t.position.x;
+    const dy = ty - t.position.y;
+    const dz = tz - t.position.z;
+    const rot = Quat.lookRotation([dx, dy, dz], up);
+    t.rotation.copy(rot);
   }
 });
+export type Transform = ReadonlyViewOf<typeof BaseTransform>;
 
 export interface TransformPropagationStats {
   lastUpdatedCount: number,

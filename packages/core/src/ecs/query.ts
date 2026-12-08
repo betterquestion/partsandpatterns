@@ -18,15 +18,15 @@ export interface OptionalTerm<T> {
   readonly target: T
 }
 
-export function optional<T extends AnyComponentDef | MutMarker<StructComponentDef<any, any>>>(target: T): OptionalTerm<T> {
+export function optional<T extends AnyComponentDef | MutMarker<StructComponentDef<any>>>(target: T): OptionalTerm<T> {
   return { __kind: "optional", target };
 }
 
 export type QueryTerm =
-  | StructComponentDef<any, any>
+  | StructComponentDef<any>
   | TagComponentDef
-  | MutMarker<StructComponentDef<any, any>>
-  | OptionalTerm<StructComponentDef<any, any> | TagComponentDef | MutMarker<StructComponentDef<any, any>>>;
+  | MutMarker<StructComponentDef<any>>
+  | OptionalTerm<StructComponentDef<any> | TagComponentDef | MutMarker<StructComponentDef<any>>>;
 
 export type QueryShape = Record<string, QueryTerm>;
 

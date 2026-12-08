@@ -95,7 +95,7 @@ export class FiberContext {
     this.schedule = schedule;
   }
 
-  require<C extends StructComponentDef<any, any>>(component: C): ViewOf<C> {
+  require<C extends StructComponentDef<any>>(component: C): ViewOf<C> {
     if(this.entity === undefined) {
       throw new Error(`Fiber ctx.require(${component.name}) requires an entity-bound fiber`);
     }
@@ -106,12 +106,12 @@ export class FiberContext {
     return view;
   }
 
-  get<C extends StructComponentDef<any, any>>(component: C): ViewOf<C> | undefined {
+  get<C extends StructComponentDef<any>>(component: C): ViewOf<C> | undefined {
     if(this.entity === undefined) return undefined;
     return this.world.get(this.entity, component);
   }
 
-  has(component: StructComponentDef<any, any> | TagComponentDef): boolean {
+  has(component: StructComponentDef<any> | TagComponentDef): boolean {
     if(this.entity === undefined) return false;
     return this.world.has(this.entity, component);
   }

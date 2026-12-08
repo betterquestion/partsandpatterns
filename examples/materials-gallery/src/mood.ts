@@ -83,7 +83,7 @@ export function applyMood(mood: Mood) {
         l.illuminance = preset.sunIlluminance;
         const [sx, sy, sz] = preset.sunDir;
         t.position.set(sx, sy, sz);
-        t.lookAt([0, 0, 0]);
+        Transform.lookAt(t, [0, 0, 0]);
       }
 
       for(const [, { l }] of points) {

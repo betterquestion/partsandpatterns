@@ -1,4 +1,8 @@
-export type ExclusiveReadonly<T, K extends keyof T> = Readonly<Omit<T, K>>;
+export declare const MUTABLE_TYPE: unique symbol;
+
+export type ExclusiveReadonly<T, K extends keyof T> = Readonly<Omit<T, K>> & {
+  readonly [MUTABLE_TYPE]?: T
+};
 
 export interface ResourceToken<TWrite = unknown, TRead = Readonly<TWrite>> {
   readonly __kind: "resource",

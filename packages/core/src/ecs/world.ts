@@ -303,7 +303,7 @@ export class World {
     return out.arch !== undefined;
   }
 
-  get<C extends StructComponentDef<any, any>>(entity: Entity, def: C): ViewOf<C> | undefined {
+  get<C extends StructComponentDef<any>>(entity: Entity, def: C): ViewOf<C> | undefined {
     if(!this.alive(entity)) return undefined;
     const idx = entityIndex(entity);
     const arch = this.entityArchetypes[idx]!;

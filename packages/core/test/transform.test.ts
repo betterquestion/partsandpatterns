@@ -14,7 +14,7 @@ describe("sdl-ts/transform", () => {
         { movers: query({ t: mut(Transform) }).where(Mover) },
         ({ movers }) => {
           for(const [, { t }] of movers) {
-            t.translate(1, 0, 0);
+            Transform.translate(t, 1, 0, 0);
           }
         }
       ))
