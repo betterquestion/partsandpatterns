@@ -1,0 +1,78 @@
+# ECS-Driven Rendering & Engine Subsystems
+
+---
+
+## 1. ECS-Driven Rendering (`sdl-ts/render`)
+
+Gameplay code describes **what** exists in the world via ECS components; `RenderPlugin` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
+
+### First-Class Render Components
+- **Cameras:** `Camera3D` (perspective/orthographic, viewport, clear color, render target, order) and `Camera2D` (orthographic, zoom, pixel scaling). Both declare `requires: [Transform, GlobalTransform, Visibility]`.
+  - Built-in post-processing options are discoverable via typed bundle helpers (`camera3D({ transform, projection, bloom, colorGrading, tonemapping })`) while decomposing into plain ECS components underneath.
+  - Custom plugin effects attach directly as components (`CustomBlur(...)`) with `requires: [Camera3D]`.
+- **3D Meshes:** `Mesh3D`, `MeshMaterial`, `CastShadows`, `ReceiveShadows`, `Visibility` / `InheritedVisibility`, `RenderLayers`.
+- **2D Sprites:** `Sprite` (texture handle, optional atlas rect, anchor, flipX/Y, color tint), `Tilemap` (chunked batched layers), automatically Z-sorted by `GlobalTransform.z`.
+- **Lights:** `DirectionalLight` (with shadow maps), `PointLight`, `SpotLight`, and `AmbientLight` resource.
+
+### Staged Render Pipeline
+```mermaid
+flowchart LR
+    Extract["Extract<br/>(snapshot visible ECS data)"] --> Prepare["Prepare<br/>(upload dirty uniforms & meshes)"]
+    Prepare --> Graph["Render Graph<br/>Shadow -> Opaque 3D -> Transparent 3D<br/>-> 2D Sprites -> Post -> UI -> Gizmos -> Present"]
+```
+- **Mutable Materials:** `Material` assets live in `Assets(Material)`. Mutating a material's parameters marks it dirty and re-uploads uniforms in `Prepare` without recreating handles.
+- **Custom Escape Hatch:** Advanced users can register custom `Material` shaders or custom `RenderNode`s in the Render Graph for specialized post-processing or procedural passes.
+
+### WGSL Shader Pipeline
+- **Canonical language:** **WGSL** (`.wgsl` files).
+- **Compilation:** Dev and build tooling invoke `naga` + `SDL3_shadercross` on the developer's machine to emit target-native bytecode:
+  - **SPIR-V** (Linux, Windows/Vulkan, Android, Switch)
+  - **MSL** (macOS, iOS)
+  - **DXIL / HLSL** (Windows/D3D12, Xbox)
+- Game bundles ship precompiled shader bytecode + reflection metadata (uniform bindings, samplers, vertex layout)—no shader compiler is required on target devices.
+
+---
+
+## 2. Audio Subsystem (`sdl-ts/audio`)
+
+Backed by **`SDL3_mixer`** via the `platform.audio` capability:
+- **Components:**
+  - `AudioPlayer({ clip: Handle<AudioClip>, mode: "once" | "loop" | "despawn", volume, pitch, bus })`
+  - `SpatialAudio({ minDistance, maxDistance, rolloff })` (uses `GlobalTransform`)
+  - `AudioListener` (typically attached to the active camera or player entity)
+- **Mixer Buses:** `AudioBuses` resource (`master`, `sfx`, `music`, `ui`, plus custom buses) with volume, mute, and automatic pause/resume on `Application` backgrounding.
+
+---
+
+## 3. UI & Text Rendering (`sdl-ts/ui`)
+
+A retained ECS UI tree built on the standard `ChildOf` hierarchy:
+- **Layout:** `UiNode` (Flexbox-style `direction`, `justify`, `align`, `padding`, `margin`, `gap`, `width`/`height` in px/%/auto, `overflow: "clip"`), computed by **`Clay`** or **`Yoga`** in `PostUpdate`.
+- **Visuals:** `BackgroundColor`, `Border`, `UiImage`, `UiText` (font handle, size, color, line wrap, alignment).
+- **Typography:** **`SDL3_ttf`** (FreeType + HarfBuzz) for crisp DPI-scaled glyph atlases, kerning, and Unicode shaping, with optional MSDF atlas support for world-space/zoomed text.
+- **Interaction & Focus:** Hit-testing system updates `Interaction` (`"none" | "hovered" | "pressed"`) and emits `PointerEnter`, `PointerLeave`, `Click`, and `FocusChanged` events; supports mouse, keyboard tab/arrow navigation, gamepad focus, and `TextInput`/IME fields.
+
+---
+
+## 4. Physics & Collision (Optional Addons)
+
+Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@sdl-ts/physics-3d` backed by **Jolt Physics**) using the native plugin ABI:
+- **Components:** `RigidBody` (`dynamic` | `kinematic` | `static`), `Collider` (circle/sphere, box, capsule, convex, trimesh), `LinearVelocity`, `AngularVelocity`, `Friction`, `Restitution`, `CollisionLayers`, `Sensor`.
+- **Events:** `CollisionStarted`, `CollisionEnded`, `SensorEntered`, `SensorExited`.
+- **Spatial Queries:** `SpatialQuery` resource (`raycast`, `shapeCast`, `overlapPoint`, `overlapShape` with layer filters).
+- **Loop Sync:** Syncs `Transform` ↔ physics in `FixedPreUpdate` / `FixedPostUpdate`, with optional render interpolation via `FixedTime.alpha`.
+
+---
+
+## 5. Animation, Scenes/Serialization & Diagnostics
+
+- **Animation (`sdl-ts/animation`):**
+  - Property tweens & easing curves (usable as ECS components or `yield* ctx.tween(duration, ease, fn)` in Fibers).
+  - 2D sprite-sheet animation clips (`SpriteAnimation`).
+  - 3D keyframe & skeletal animation tracks imported from glTF 2.0, with native C skinning matrices.
+- **Scenes & Serialization (`sdl-ts/scene`):**
+  - Component schema metadata enables JSON/binary serialization of entities, component columns, and `ChildOf`/relation graphs (with automatic `Entity` ID remapping on load).
+  - Supports both save-game snapshots and spawning glTF/prefab scene assets (`SceneRoot(handle)`).
+- **Diagnostics & Debug Draw (`sdl-ts/diagnostics`):**
+  - `DiagnosticsPlugin`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
+  - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.

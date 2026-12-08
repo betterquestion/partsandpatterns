@@ -1,0 +1,179 @@
+# ECS, App Lifecycle, Scheduling, Time & Fibers
+
+---
+
+## 1. Entity-Component-System (`sdl-ts/ecs`)
+
+### Generational Entity IDs
+Entities are opaque branded numbers packed into JavaScript safe integers (32-bit index + 20-bit generation):
+- Despawned entity indices are pushed onto a free list; their slot generation increments on despawn.
+- `world.alive(entity)` performs an O(1) flat-array bounds + generation check.
+- Stale entity handles never alias newly spawned entities.
+
+### SoA Components & Composite Fields
+Components are passive data descriptors backed by contiguous `TypedArray` columns (SoA), with **composite value types** so gameplay code doesn't deal with raw flat scalars:
+
+| Field Type | Backing Storage | Accessor View |
+| :--- | :--- | :--- |
+| `f32(default?)`, `u32(default?)`, `i32(default?)`, `bool(default?)` | `Float32Array` / `Uint32Array` / `Int32Array` / `Uint8Array` | `number` / `boolean` |
+| `vec2()`, `vec3()`, `vec4()`, `quat()` | Contiguous `Float32Array` (stride 2/3/4) | Zero-alloc reusable cursor view (`t.position.x`, `t.position.set(...)`) |
+| `color()` | Contiguous `Float32Array` (RGBA linear, stride 4) | `ColorView` |
+| `handle<T>()` | `Uint32Array` (packed asset handle ID) | `Handle<T>` |
+| `entityRef()` | `Float64Array` (generational entity ID) | `Entity` |
+| `managed<T>(init)` | JS `Array<T>` (opt-in for strings/objects) | `T` |
+
+### Required Components (`requires`) & Typed Bundles
+To prevent silent "missing sibling component" bugs, any `Component.Struct` or `Component.Tag` may declare `requires`:
+
+```ts
+export const Mesh3D = Component.Struct(
+  "Mesh3D",
+  { mesh: handle<Mesh>() },
+  {
+    requires: [
+      () => Transform(),
+      () => GlobalTransform(),
+      () => MeshMaterial(DefaultMaterial),
+      () => Visibility("inherited"),
+    ],
+  },
+);
+```
+
+- When `world.spawn(Mesh3D({ mesh }))` or `world.add(e, Mesh3D({ mesh }))` runs, any missing required components are inserted automatically with their defaults (recursively, with cycle detection).
+- Explicitly supplied components always override `requires` defaults.
+- For high-level discoverability (IDE autocomplete), subsystems also export **typed bundle helpers** (e.g., `camera3D({ transform, projection, bloom, colorGrading })`) that return plain component tuples.
+
+### Relations
+`Component.Relation("ChildOf", { onTargetDespawn: "cascade" | "remove" })` is a first-class relation component with cycle detection and incoming-edge indexing.
+
+### Queries, Chunks & Structural Mutations (`Commands`)
+- **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`).
+- **Iteration modes:**
+  - Row cursor iteration (`for (const [entity, { pose, vel }] of movers)`) for ergonomic gameplay loops with zero per-row heap allocation.
+  - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff.
+  - Convenience helpers: `first()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
+- **Deferred structural edits (`Commands`):** Spawning, despawning, adding, or removing components during query iteration is queued through `Commands` (`commands.spawn(...)`, `commands.despawn(entity)`, `commands.add(...)`, `commands.remove(...)`) and flushed automatically between systems—never mutating archetype tables mid-iteration.
+
+---
+
+## 2. Systems & Static Dependency Preamble
+
+Systems are registered **once** before `game.start()` and are not dynamically added or removed during gameplay. Read-only access is the default; mutation and event cursors are opt-in:
+
+```ts
+const simulate = system(
+  {
+    time: Time,                                           // read-only Resource
+    input: Input,                                         // read-only Resource
+    balls: query({ pose: mut(Transform) }).where(Ball),   // mutable Transform
+    pickups: query({ pose: Transform }).where(Pickup),    // read-only Transform
+    hits: emit(PickupEvent),                              // EventWriter
+    commands: Commands,                                   // deferred structural edits
+    scratch: local(() => ({ combo: 0 })),                 // per-system state
+  },
+  ({ time, input, balls, pickups, hits, commands, scratch }) => {
+    for (const [entity, { pose }] of pickups) {
+      // ...
+    }
+  },
+);
+```
+
+### Startup Validation (`game.start()`)
+1. **Missing resources:** Every resource declared by every registered system (even in inactive `States`) must be present at `game.start()`. Missing resources fail immediately with a clear diagnostic naming the system and resource.
+2. **Ordering cycles:** Topological sort of `.before()` / `.after()` / `.inSet()` constraints fails fast if a cycle exists.
+3. **Write ambiguity warnings (dev mode):** Two systems in the same schedule declaring `mut(C)` (or `mut(C)` + read `C`) without an ordering edge emit a dev warning.
+
+---
+
+## 3. Schedules, States & Double-Buffered Events
+
+### Built-in Schedules
+Per `game.start()`:
+1. `PreStartup` → `Startup` → `PostStartup`
+
+Per `game.frame(elapsed)`:
+1. `First` — Host event ingestion, clock update
+2. `PreUpdate` — Input snapshot, asset event processing
+3. `FixedUpdate` (0..N ticks per frame via accumulator):
+   - `FixedFirst` → `FixedPreUpdate` → `FixedUpdate` → `FixedPostUpdate` → `FixedLast`
+4. `Update` — Variable-rate gameplay, cameras, UI, animations
+5. `PostUpdate` — `Transform` → `GlobalTransform` propagation, visibility, audio sync
+6. `Render` — Extract → Prepare → Render Graph → Present
+7. `Last` — Per-frame input edge clearing, event buffer swap, diagnostics
+
+### States & Run Conditions
+```ts
+const AppState = state<"menu" | "playing" | "paused">("AppState", "menu");
+
+game
+  .use(AppState)
+  .addSystem(OnEnter(AppState, "playing"), spawnLevel)
+  .addSystem(OnExit(AppState, "playing"), cleanupLevel)
+  .addSystem(Update, movePlayer.runIf(inState(AppState, "playing")));
+```
+State transitions requested via `NextState` apply deterministically between `PreUpdate` and `Update`.
+
+### Double-Buffered Events
+- `Events<T>` maintains **two frame buffers** (`current` and `previous`) swapped in `Last`.
+- Each system's `read(MyEvent)` parameter holds a private cursor index, ensuring every system sees every event emitted since its last run across `FixedUpdate`, `Update`, and `Render`.
+
+---
+
+## 4. Time API (`sdl-ts/time`)
+
+Three distinct, cleanly separated clock views:
+- **`RealTime` (`Real`):** Unscaled wall-clock `delta`, `elapsed`, `frameCount`.
+- **`Time` (`Virtual` — default in `Update`):** Scaled frame `delta`, `elapsed`, `scale` (`>= 0`, supporting slow-mo `0..1` and fast-forward `> 1`), `pause()` / `unpause()`, plus composable scale tokens (`addScale` / `removeScale`).
+- **`FixedTime` (`Fixed` — default in `FixedUpdate`):** Fixed `dt`, `tick`, `elapsed`, `overstep`, and interpolation fraction `alpha` (`0..1`).
+
+Utilities:
+- **`Timer`** (`once` | `repeating`, `tick(dt)`, `justFinished`, `finished`, `fraction`, `reset`).
+- **`Stopwatch`** (`tick(dt)`, `elapsed`, `pause`, `unpause`, `reset`).
+
+---
+
+## 5. Fibers (`sdl-ts/app`)
+
+Fibers provide an imperative, coroutine-style scripting primitive for multi-frame sequences, **without** a dependency preamble and with **synchronous reads**:
+
+```ts
+const dash = (speed: number) =>
+  fiber(function* (ctx) {
+    const vel = ctx.require(Velocity);   // Velocity (throws if missing)
+    const shield = ctx.get(Shield);      // Shield | undefined
+    const input = ctx.resource(Input);   // Keyboard (throws if unregistered)
+
+    ctx.hold(Dashing);                   // auto-removed on exit/cancel/error
+    vel.x = input.axis(moveKeys).x * speed;
+    yield* ctx.wait(0.2);
+    vel.x = 0;
+  });
+```
+
+### Design Rules
+- **Synchronous reads:** `ctx.require`, `ctx.get`, `ctx.resource`, `ctx.optionalResource`, `ctx.emit`, and `ctx.commands` are plain synchronous calls. `yield*` is reserved strictly for suspension points (`wait`, `waitRealtime`, `nextFrame`, `until`, `waitUntil`, `race`, `all`, `await(promise)`).
+- **Scoped cleanup:** `Scope` automatically releases `ctx.hold(tag)` tags, runs `ctx.onExit(...)` callbacks, cancels forked child fibers, and aborts `ctx.await(...)` signals on completion, cancellation, entity despawn, or thrown error.
+- **Slots & conflict policies:** `fiberSlot({ onConflict: "ignore" | "replace" })` coordinates mutually exclusive fibers on an entity.
+- **Schedule choice:** Fibers can be spawned on `FixedUpdate` (gameplay, default) or `Update` (smooth visual/UI tweens).
+- **Zero per-tick allocation:** Reusable task scratch buffer in `FiberScheduler.step()`.
+
+---
+
+## 6. Error Handling & Failure Boundaries
+
+Startup wiring errors (missing resources, plugin prerequisites, schedule cycles) **always throw loudly at `game.start()`**.
+
+Runtime exceptions in systems, fibers, or deferred commands route through a configurable `ErrorHandler`:
+
+```ts
+createGame({
+  onError: ErrorHandler.devOverlay, // or .rethrow (tests), .log, or custom (err, source) => void
+});
+```
+
+- **Fiber throws:** `Scope.close()` always runs in `finally` (releasing held tags and aborting async signals), the fiber is cancelled, and `onError` is invoked.
+- **System throws:** Aborts the remainder of that system for the current tick and invokes `onError` with `{ kind: "system", name, schedule }`.
+- **Dev mode default:** Logs stack trace and pauses simulation while keeping the host window alive so the developer can fix and hot-reload.
+- **Test mode default:** Rethrows immediately so unit tests fail loudly.

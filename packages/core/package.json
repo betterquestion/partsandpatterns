@@ -1,0 +1,29 @@
+{
+  "name": "sdl-ts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./math": "./src/math/index.ts",
+    "./ecs": "./src/ecs/index.ts",
+    "./time": "./src/time/index.ts",
+    "./platform": "./src/platform/index.ts",
+    "./app": "./src/app/index.ts",
+    "./transform": "./src/transform/index.ts",
+    "./assets": "./src/assets/index.ts",
+    "./input": "./src/input/index.ts",
+    "./render": "./src/render/index.ts",
+    "./audio": "./src/audio/index.ts",
+    "./ui": "./src/ui/index.ts",
+    "./diagnostics": "./src/diagnostics/index.ts"
+  },
+  "dependencies": {
+    "@sdl-ts/native": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun x tsc -p tsconfig.json --noEmit",
+    "test": "bun test",
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\""
+  }
+}

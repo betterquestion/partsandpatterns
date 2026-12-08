@@ -1,0 +1,130 @@
+# Native Host, QuickJS Boundary, Platform Capabilities & Hot-Reload
+
+---
+
+## 1. Runtime & Performance Boundary
+
+### `quickjs-ng`
+- Embed **`quickjs-ng`** (actively maintained C QuickJS fork with modern ES features and clean CMake support).
+- **No JIT:** Guarantees compatibility with console platforms (PlayStation, Xbox, Nintendo Switch) and iOS where `W^X` JIT memory is prohibited.
+- **Microtask draining:** After each script frame and when background native tasks complete (HTTP, asset decoding), the host drains `JS_ExecutePendingJob`.
+
+### Zero-Copy Native Bulk Systems
+The TypeScript ECS is the single source of truth. To maintain 60–120fps headroom without a JIT, heavy engine systems operate directly on the ECS's SoA `TypedArray` columns in C/C++ via `JS_GetArrayBuffer`:
+
+| Workload | Runs In | Boundary Pattern |
+| :--- | :--- | :--- |
+| Gameplay systems, AI, UI logic, Fibers, States | TypeScript (`quickjs-ng`) | Normal ECS queries & cursors |
+| Transform hierarchy propagation (`GlobalTransform`) | Native C (optional fast path) | Shared `Float32Array` column buffers + parent index buffer |
+| Frustum culling, draw sorting, uniform packing | Native C | Batched `ArrayBuffer` render extraction |
+| Physics stepping & broadphase | Native C/C++ (Box2D / Jolt) | Bulk sync of `Transform` / `Velocity` buffers |
+| Audio decoding, mixing & spatialization | Native C (`SDL3_mixer` thread) | Asynchronous command ring buffer |
+| Asset decoding & HTTP (`fetch`) | Native worker threads | Async completion queue → JS `Promise` resolution |
+
+---
+
+## 2. Schema-Generated C ↔ TS ABI
+
+All native capabilities, events, and binary buffer layouts are declared in a **single ABI schema** and code-generated into:
+1. C header structs, enum constants, and capability registration helpers (`generated/abi.h`).
+2. Typed TypeScript capability tokens, event descriptors, and `DataView`/`TypedArray` encoders (`generated/abi.ts`).
+
+Generated ABI files are never edited by hand, preventing drift between the TypeScript core, the native host, and optional `@sdl-ts/*` native plugins.
+
+---
+
+## 3. Native Library Stack
+
+Stay inside the **SDL3 ecosystem** wherever an official satellite exists (simplifying CMake, codecs, and console porting), and mix in pure-computation C/C++ libraries only where SDL has no equivalent:
+
+| Domain | Library | Role |
+| :--- | :--- | :--- |
+| Windowing, Input, Gamepad, GPU, Base I/O | **SDL3** | Core OS/hardware abstraction (`SDL_GPU`, `SDL_AppCallbacks`) |
+| Shader Cross-Compilation | **SDL3_shadercross** + **naga** (build-time) | WGSL → SPIR-V / MSL / DXIL / HLSL |
+| Image Decoding | **SDL3_image** | PNG, JPEG, WebP, AVIF |
+| Typography / Text Shaping | **SDL3_ttf** | FreeType + HarfBuzz (kerning, Unicode, RTL) |
+| Audio Mixing & Codecs | **SDL3_mixer** | WAV/OGG/MP3, tracks, buses, spatial effects |
+| HTTP / HTTPS (`fetch`) | **libcurl** (`curl_multi`) | Single-API async HTTP/TLS on desktop/mobile; thin C interface for console SDK swap |
+| 3D Models | **cgltf** | Header-only C glTF 2.0 / GLB parser |
+| 2D Physics (optional addon) | **Box2D v3** | C, multithreaded 2D rigidbodies & queries |
+| 3D Physics (optional addon) | **Jolt Physics** | C++, industry-standard 3D physics |
+| UI Layout | **Clay** (C) or **Yoga** (C++) | Flexbox layout engine |
+
+### C / C++ Toolchain Boundary & Reproducibility
+- **Core host & plugin ABI:** Written in **pure C (C11)** with a strict `extern "C"` plugin ABI so bindings remain tiny, portable, and easy to link on every desktop and console toolchain.
+- **C++ isolation:** C++20 is permitted only inside self-contained optional addons (e.g., Jolt Physics, Yoga) and never leaks across the host C ABI.
+- **Reproducible native dependencies:** Pin exact commits/versions via CMake `FetchContent` (or vendored submodules) so Linux, Windows, and macOS builds reproduce identically in CI without system-installed library drift.
+
+---
+
+## 4. Platform Capability Contracts (`sdl-ts/platform`)
+
+`sdl-ts/platform` defines host-agnostic capability tokens and events. Core TypeScript code never references SDL directly:
+
+| Capability | Purpose |
+| :--- | :--- |
+| `Application` | Lifecycle phases (`active`, `backgrounding`, `suspended`, `resuming`, `terminating`), memory pressure, quit control |
+| `Windowing` / `CreateWindow` | Multi-window creation, resize, fullscreen, focus, cursor modes (`visible`/`hidden`/`locked`/`confined`), close requests |
+| `Presentation` | Surfaces, pixel/logical size, DPI scale, safe areas, render resolution scaling |
+| `Gpu` | SDL3 GPU device, buffers, textures, samplers, pipelines, render passes, batched draw submission |
+| `Input` | Raw keyboard (scancode + keycode), mouse, gamepad, touch, and UTF-8 text/IME event stream |
+| `Filesystem` | Sandboxed read-only asset root + writable user save-data directory (`SDL_GetPrefPath`) |
+| `Http` | Thin async HTTP interface (`request`, `poll`, `cancel`) backing Web-standard `fetch(url, init)` |
+| `Audio` | Audio device, clip/stream loading, playback instances, buses, listener/emitter transforms |
+
+### Async `fetch` Integration
+```ts
+// Works directly in async functions or inside Fibers with automatic AbortSignal cleanup:
+const loadNews = fiber(function* (ctx) {
+  const res = yield* ctx.await((signal) =>
+    fetch("https://my-game.com/api/news", { signal })
+  );
+  const items = yield* ctx.await(() => res.json());
+  ctx.resource(MenuState).news = items;
+});
+```
+- The native host executes `libcurl` requests on a background worker thread (never stalling `SDL_AppIterate`).
+- Each frame, completed responses resolve their JS Promises and drain microtasks.
+- On consoles, only the thin `Http` C backend (`http_request`, `http_poll`, `http_cancel`) is swapped to the platform SDK (`sceHttp`, `WinHTTP`, etc.).
+
+---
+
+## 5. Native Plugin Loader
+
+Optional native addons (`@sdl-ts/physics-2d`, `@sdl-ts/physics-3d`, `@sdl-ts/net`, etc.) register capabilities at host startup through a versioned C ABI:
+- **Desktop targets:** Load configured shared libraries at launch and invoke `sdlts_plugin_init_v1(const SdlTsHostApi *api)`. The loaded set stays fixed for the lifetime of the process.
+- **Console / static targets:** Link the same plugin C/C++ modules at build time via a generated static registry.
+- TypeScript `GamePlugin` wrappers look up capabilities identically in both modes, failing cleanly at `game.start()` if a required native capability is missing or version-mismatched.
+
+---
+
+## 6. Hot-Reload as a Core Invariant
+
+Designed into the dev workflow from day one:
+
+1. **Asset Hot-Reload:**
+   - The dev CLI watches the project's `assets/` directory (textures, `.wgsl` shaders, `.glb` models, `.ttf` fonts, audio).
+   - On file change, shaders recompile automatically and `AssetServer` reloads the underlying GPU/audio resource **in place behind the existing `Handle<T>` ID**. Zero JS restart required.
+2. **System / Script Hot-Reload:**
+   - Because game state lives in data-oriented ECS `World` tables and `Resources` rather than tangled class instances, dev mode rebuilds the game bundle, evaluates the updated module, and swaps the registered system function pointers in the active schedule while preserving `World`, `Resources`, and `Assets`.
+   - Active `Fiber` iterators cleanly cancel (running `Scope` cleanup) on script reload; new fibers run the updated code immediately.
+   - If a reloaded system throws, `ErrorHandler.devOverlay` pauses the tick and displays the error until the next save fixes it.
+
+---
+
+## 7. CLI & Game Project Contract
+
+### Expected Project Layout
+```text
+my-game/
+├── sdl-ts.config.ts   # Window defaults, native plugins, target profiles
+├── assets/            # Source assets (PNG, GLB, TTF, OGG, WGSL shaders)
+├── src/
+│   └── main.ts        # Default-exports a configured `Game`
+└── dist/              # Build output (host binary + game.js + compiled assets)
+```
+
+### CLI Commands (`sdl-ts`)
+- **`sdl-ts init <name>`** — Scaffolds a minimal project with `sdl-ts.config.ts`, `src/main.ts`, and `assets/`.
+- **`sdl-ts dev`** — Launches the native host against `src/main.ts`, watches `src/` and `assets/`, compiles `.wgsl` shaders on the fly, and pushes live asset/system hot-reloads to the running host.
+- **`sdl-ts build [--target <id>] [--profile <name>]`** — Bundles `src/main.ts` into `dist/game.js`, compiles `.wgsl` shaders to target bytecode, copies/packs `assets/` into `dist/assets/`, and stages the native host binary (`dist/sdl-ts` or platform executable) plus any configured native plugins.

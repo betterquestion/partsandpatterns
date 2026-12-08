@@ -1,0 +1,19 @@
+{
+  "name": "tsdl",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "bun run build:native && bun --filter sdl-ts build",
+    "build:native": "bun --filter @sdl-ts/native build",
+    "test": "bun test",
+    "typecheck": "bun x tsc --noEmit",
+    "clean": "bun --filter '*' clean"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}
