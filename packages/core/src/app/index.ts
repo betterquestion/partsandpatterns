@@ -74,6 +74,7 @@ export {
   Game,
   mountNativeApp,
   type GameOptions,
+  type HotReloadOptions,
   type HotReloadResult,
   type NativeAppHooks,
   type Plugin

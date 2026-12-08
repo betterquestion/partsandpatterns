@@ -7,6 +7,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { assertNativeHostBuilt } from "../native/index.ts";
 import type { TsdlConfig } from "./config.ts";
+import {
+  createDevEsbuildPlugins,
+  createDevRuntimePreamble,
+  createSharedModulesRegistration
+} from "./dev-hot-reload.ts";
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -182,15 +187,24 @@ async function main(): Promise<void> {
   const saveDir = resolve(args.rootDir, args.saveDir ?? config.saveDir ?? ".tsdl-save");
   const plugins = [...(config.plugins ?? []), ...args.plugins];
 
-  const appModulePath = resolve(CLI_DIR, "..", "app", "index.ts");
-  const diagModulePath = resolve(CLI_DIR, "..", "diagnostics", "index.ts");
-  const renderModulePath = resolve(CLI_DIR, "..", "render", "index.ts");
+  const coreSrcDir = resolve(CLI_DIR, "..");
+  const appModulePath = resolve(coreSrcDir, "app", "index.ts");
+  const diagModulePath = resolve(coreSrcDir, "diagnostics", "index.ts");
+  const renderModulePath = resolve(coreSrcDir, "render", "index.ts");
 
-  const bootstrapSource = `
-import * as entryModule from ${JSON.stringify(entryAbs)};
-import { mountNativeApp } from ${JSON.stringify(appModulePath)};
-import { Diagnostics } from ${JSON.stringify(diagModulePath)};
-import { RenderBackendResource } from ${JSON.stringify(renderModulePath)};
+  const outDir = args.command === "build"
+    ? join(args.rootDir, "dist")
+    : join(tmpdir(), `tsdl-run-${process.pid}-${Date.now()}`);
+  mkdirSync(outDir, { recursive: true });
+
+  const appImport = args.watch ? "sdl-ts/app" : appModulePath;
+  const diagImport = args.watch ? "sdl-ts/diagnostics" : diagModulePath;
+  const renderImport = args.watch ? "sdl-ts/render" : renderModulePath;
+
+  const bootstrapSource = `import * as entryModule from ${JSON.stringify(entryAbs)};
+import { mountNativeApp } from ${JSON.stringify(appImport)};
+import { Diagnostics } from ${JSON.stringify(diagImport)};
+import { RenderBackendResource } from ${JSON.stringify(renderImport)};
 
 const game = entryModule.default;
 if(!game || typeof game !== "object" || typeof game.start !== "function" || typeof game.frame !== "function") {
@@ -209,25 +223,21 @@ hooks.onFrame = (dt, events) => {
   origFrame(dt, events);
 };
 hooks.onShutdown = () => {
-  const diag = game.world.getResource(Diagnostics);
-  const backend = game.world.getResource(RenderBackendResource);
+  const active = hooks.getActiveGame();
+  const diag = active.world.getResource(Diagnostics);
+  const backend = active.world.getResource(RenderBackendResource);
   origShutdown();
   console.log(JSON.stringify({
     entry: ${JSON.stringify(entryRel)},
     backend: backend ? backend.name : "none",
     frames: framesRun,
-    entities: diag ? diag.entityCount : game.world.entityCount,
+    entities: diag ? diag.entityCount : active.world.entityCount,
     drawCalls: diag ? diag.drawCalls : 0,
     triangles: diag ? diag.triangles : 0
   }));
 };
 ` : ""}
 `;
-
-  const outDir = args.command === "build"
-    ? join(args.rootDir, "dist")
-    : join(tmpdir(), `tsdl-run-${process.pid}-${Date.now()}`);
-  mkdirSync(outDir, { recursive: true });
 
   const bootstrapFile = join(outDir, "__tsdl_bootstrap.ts");
   const bundleName = args.command === "build" ? "game.js" : "game.bundle.js";
@@ -237,15 +247,52 @@ hooks.onShutdown = () => {
 
   try {
     try {
-      await esbuild({
-        entryPoints: [bootstrapFile],
-        bundle: true,
-        platform: "browser",
-        format: "iife",
-        target: "es2022",
-        outfile: bundlePath,
-        absWorkingDir: args.rootDir
-      });
+      if(args.watch) {
+        // Build shared engine runtime once, then compile user code against it so
+        // initial and reloaded bundles share identical module references & codegen.
+        const devRuntimeFile = join(outDir, "__tsdl_dev_runtime.ts");
+        const devRuntimeOut = join(outDir, "__tsdl_dev_runtime.js");
+        const userEntryOut = join(outDir, "__tsdl_user_entry.js");
+        writeFileSync(
+          devRuntimeFile,
+          `${createDevRuntimePreamble()}\n${createSharedModulesRegistration(coreSrcDir)}`,
+          "utf8"
+        );
+        await esbuild({
+          entryPoints: [devRuntimeFile],
+          bundle: true,
+          platform: "browser",
+          format: "iife",
+          target: "es2022",
+          outfile: devRuntimeOut,
+          absWorkingDir: args.rootDir
+        });
+        await esbuild({
+          entryPoints: [bootstrapFile],
+          bundle: true,
+          platform: "browser",
+          format: "iife",
+          target: "es2022",
+          outfile: userEntryOut,
+          absWorkingDir: args.rootDir,
+          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, true)
+        });
+        writeFileSync(
+          bundlePath,
+          `${readFileSync(devRuntimeOut, "utf8")}\n${readFileSync(userEntryOut, "utf8")}`,
+          "utf8"
+        );
+      } else {
+        await esbuild({
+          entryPoints: [bootstrapFile],
+          bundle: true,
+          platform: "browser",
+          format: "iife",
+          target: "es2022",
+          outfile: bundlePath,
+          absWorkingDir: args.rootDir
+        });
+      }
     } catch (err) {
       console.error("[tsdl] Failed to compile TypeScript entrypoint:", err);
       process.exit(1);
@@ -283,16 +330,28 @@ hooks.onShutdown = () => {
     }
 
     // Dev watch mode: watch src/ and assets/ and push live hot-reloads to the running host
+    const reloadResetFlag = join(outDir, "__tsdl_reload_reset.ts");
     const reloadBootstrap = join(outDir, "__tsdl_reload.ts");
     const reloadBundle = join(outDir, "reload.bundle.js");
     const assetSignal = join(outDir, "asset.signal");
     writeFileSync(
+      reloadResetFlag,
+      "if(globalThis.__tsdlDevRegistry) { globalThis.__tsdlDevRegistry.needsFullReset = false; }\n",
+      "utf8"
+    );
+    writeFileSync(
       reloadBootstrap,
-      `import * as nextEntry from ${JSON.stringify(entryAbs)};
+      `import "./__tsdl_reload_reset.ts";
+import * as nextEntry from ${JSON.stringify(entryAbs)};
 const nextGame = nextEntry.default;
 if(nextGame && globalThis.__sdlTsApp && typeof globalThis.__sdlTsApp.onHotReload === "function") {
-  const res = globalThis.__sdlTsApp.onHotReload(nextGame);
-  console.log("[tsdl:hot-reload] Swapped " + res.swappedSystems + " system(s), cancelled " + res.cancelledFibers + " fiber(s)");
+  const forceReset = Boolean(globalThis.__tsdlDevRegistry && globalThis.__tsdlDevRegistry.needsFullReset);
+  const res = globalThis.__sdlTsApp.onHotReload(nextGame, { forceReset });
+  if(res.mode === "full-reset") {
+    console.log("[tsdl:hot-reload] Structural change detected — reset World (cancelled " + res.cancelledFibers + " fiber(s))");
+  } else {
+    console.log("[tsdl:hot-reload] Swapped " + res.swappedSystems + " system(s), cancelled " + res.cancelledFibers + " fiber(s)");
+  }
 }
 `,
       "utf8"
@@ -315,7 +374,8 @@ if(nextGame && globalThis.__sdlTsApp && typeof globalThis.__sdlTsApp.onHotReload
               target: "es2022",
               outfile: reloadBundle,
               absWorkingDir: args.rootDir,
-              logLevel: "silent"
+              logLevel: "silent",
+              plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, true)
             }).catch(err => {
               console.error("[tsdl:hot-reload] Rebuild failed:", err);
             });

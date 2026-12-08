@@ -474,13 +474,16 @@ export const AssetPlugin: Plugin = {
 
     game.insertResource(AssetServer, server);
 
-    (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler = path => {
-      void server.reload(path);
-    };
-
+    let reloadHandlerRegistered = false;
     game.addSystem(
       PreUpdate,
       system({ assets: AssetServer }, ({ assets }) => {
+        if(!reloadHandlerRegistered) {
+          reloadHandlerRegistered = true;
+          (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler = path => {
+            void assets.reload(path);
+          };
+        }
         assets.processPending();
       }).named("AssetPlugin::processPending")
     );

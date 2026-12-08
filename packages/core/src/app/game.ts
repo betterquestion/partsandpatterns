@@ -220,6 +220,8 @@ export class Game {
   private readonly registeredStates: Array<StateDef<any>> = [];
   private readonly registeredPlugins = new Set<string>();
   private readonly pendingPluginPrerequisites: Array<{ plugin: string, requires: readonly string[] }> = [];
+  private readonly pluginSystemIds = new Set<number>();
+  private buildingPluginDepth = 0;
 
   private started = false;
   private pausedOnError = false;
@@ -262,10 +264,43 @@ export class Game {
   }
 
   /**
-   * Dev-mode hot-reload: swaps system handler functions from `nextGame` into this
-   * running Game's compiled schedules by system name while preserving World,
-   * Resources, Assets, and States. Active Fibers are cleanly cancelled (running
-   * Scope cleanup), and any devOverlay error pause is cleared.
+   * Returns true when `nextGame` has structural changes (Startup system edits or
+   * added/removed user systems) that require a clean World reset rather than an
+   * in-place system handler swap.
+   */
+  needsFullResetOnReload(nextGame: Game): boolean {
+    const startupKeys: ScheduleKey[] = [PreStartup, Startup, PostStartup];
+    for(let k = 0; k < startupKeys.length; k++) {
+      const key = startupKeys[k]!;
+      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.pluginSystemIds.has(s.id));
+      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.pluginSystemIds.has(s.id));
+      if(currUser.length !== nextUser.length) return true;
+      for(let i = 0; i < currUser.length; i++) {
+        if(currUser[i]!.name !== nextUser[i]!.name || currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {
+          return true;
+        }
+      }
+    }
+
+    // Check if any non-startup schedule added/removed user systems
+    const allSchedules = new Set<ScheduleKey>([...this.rawSchedules.keys(), ...nextGame.rawSchedules.keys()]);
+    for(const key of allSchedules) {
+      if(key === PreStartup || key === Startup || key === PostStartup) continue;
+      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.pluginSystemIds.has(s.id));
+      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.pluginSystemIds.has(s.id));
+      if(currUser.length !== nextUser.length) return true;
+      for(let i = 0; i < currUser.length; i++) {
+        if(currUser[i]!.name !== nextUser[i]!.name) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Dev-mode hot-reload: swaps user system handler functions from `nextGame` into
+   * this running Game's compiled schedules while preserving World, Resources,
+   * Assets, States, and engine plugin closures. Active Fibers are cleanly cancelled
+   * (running Scope/onExit cleanup), and any devOverlay error pause is cleared.
    */
   hotReloadSystems(nextGame: Game): HotReloadResult {
     const cancelledFibers = this.fibers.cancelAll();
@@ -273,8 +308,10 @@ export class Game {
 
     let swappedSystems = 0;
     for(const [schedule, compiledList] of this.compiledSchedules) {
-      const nextList = nextGame.rawSchedules.get(schedule);
-      if(!nextList || nextList.length === 0) continue;
+      const nextList = (nextGame.rawSchedules.get(schedule) ?? []).filter(
+        s => !nextGame.pluginSystemIds.has(s.id)
+      );
+      if(nextList.length === 0) continue;
 
       const nextByName = new Map<string, SystemDef<any>>();
       for(let i = 0; i < nextList.length; i++) {
@@ -284,6 +321,9 @@ export class Game {
 
       for(let i = 0; i < compiledList.length; i++) {
         const compiled = compiledList[i]!;
+        // Never overwrite engine plugin systems (they close over their own Game.world)
+        if(this.pluginSystemIds.has(compiled.def.id)) continue;
+
         const replacement = nextByName.get(compiled.def.name);
         if(replacement) {
           (compiled.def as { run: (resolved: any) => void }).run = replacement.run;
@@ -292,7 +332,7 @@ export class Game {
       }
     }
 
-    return { swappedSystems, cancelledFibers };
+    return { mode: "hot-swap", swappedSystems, cancelledFibers };
   }
 
   private assertNotStarted(action: string): void {
@@ -317,7 +357,12 @@ export class Game {
     if(plugin.requires && plugin.requires.length > 0) {
       this.pendingPluginPrerequisites.push({ plugin: plugin.name, requires: plugin.requires });
     }
-    plugin.build(this);
+    this.buildingPluginDepth++;
+    try {
+      plugin.build(this);
+    } finally {
+      this.buildingPluginDepth--;
+    }
     return this;
   }
 
@@ -337,6 +382,9 @@ export class Game {
 
   addSystem(schedule: ScheduleKey, sys: SystemDef<any>): this {
     this.assertNotStarted(`add system "${sys.name}"`);
+    if(this.buildingPluginDepth > 0) {
+      this.pluginSystemIds.add(sys.id);
+    }
     let list = this.rawSchedules.get(schedule);
     if(!list) {
       list = [];
@@ -597,7 +645,12 @@ export function createGame(options?: GameOptions): Game {
   return new Game(options);
 }
 
+export interface HotReloadOptions {
+  readonly forceReset?: boolean
+}
+
 export interface HotReloadResult {
+  readonly mode: "hot-swap" | "full-reset",
   readonly swappedSystems: number,
   readonly cancelledFibers: number
 }
@@ -605,35 +658,49 @@ export interface HotReloadResult {
 export interface NativeAppHooks {
   onFrame(dt: number, events: readonly PlatformInputEvent[]): void,
   onShutdown(): void,
-  onHotReload(nextGame: Game): HotReloadResult,
-  onAssetChanged(assetPath: string): void
+  onHotReload(nextGame: Game, options?: HotReloadOptions): HotReloadResult,
+  onAssetChanged(assetPath: string): void,
+  getActiveGame(): Game
 }
 
 /** Mounts a `Game` onto `globalThis.__sdlTsApp` for the native SDL3 + quickjs-ng host frame loop. */
 export function mountNativeApp(game: Game): NativeAppHooks {
-  if(!game.isStarted) {
-    game.start();
+  let activeGame = game;
+  if(!activeGame.isStarted) {
+    activeGame.start();
   }
   const hooks: NativeAppHooks = {
     onFrame(dt: number, events: readonly PlatformInputEvent[]) {
-      const plat = game.world.getResource(PlatformResource);
+      const plat = activeGame.world.getResource(PlatformResource);
       if(plat) {
         for(let i = 0; i < events.length; i++) {
           plat.input.push(events[i]!);
         }
         plat.httpBridge.pump();
       }
-      game.frame(dt);
+      activeGame.frame(dt);
     },
     onShutdown() {
-      game.destroy();
+      activeGame.destroy();
     },
-    onHotReload(nextGame: Game) {
-      return game.hotReloadSystems(nextGame);
+    onHotReload(nextGame: Game, options?: HotReloadOptions) {
+      if(options?.forceReset || activeGame.needsFullResetOnReload(nextGame)) {
+        const cancelledFibers = activeGame.fibers.cancelAll();
+        activeGame.destroy();
+        if(!nextGame.isStarted) {
+          nextGame.start();
+        }
+        activeGame = nextGame;
+        return { mode: "full-reset", swappedSystems: 0, cancelledFibers };
+      }
+      return activeGame.hotReloadSystems(nextGame);
     },
     onAssetChanged(assetPath: string) {
       const handler = (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler;
       if(handler) handler(assetPath);
+    },
+    getActiveGame() {
+      return activeGame;
     }
   };
   (globalThis as { __sdlTsApp?: NativeAppHooks }).__sdlTsApp = hooks;

@@ -1,8 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import { createGame, ErrorHandler, fiber, Fibers, mountNativeApp, system, Update } from "../src/app/index.ts";
+import { createGame, ErrorHandler, fiber, Fibers, fiberSlot, mountNativeApp, Startup, system, Update } from "../src/app/index.ts";
 import { AssetPlugin, Assets, AssetServer, TextAsset } from "../src/assets/index.ts";
-import { Component, defineResource, i32, mut, query } from "../src/ecs/index.ts";
+import { createDevRuntimePreamble, devTransformUserSource } from "../src/cli/dev-hot-reload.ts";
+import { Commands, Component, defineResource, f32, i32, mut, query, type Entity } from "../src/ecs/index.ts";
+import { InputPlugin, Keyboard, ScanCode } from "../src/input/index.ts";
+import { Quat } from "../src/math/index.ts";
 import { createHeadlessPlatform, MemoryFilesystem, PlatformResource } from "../src/platform/index.ts";
+import { HeadlessRenderBackend, RenderBackendResource, RenderPlugin } from "../src/render/index.ts";
+import { Time } from "../src/time/index.ts";
+import { GlobalTransform, Transform, TransformPlugin } from "../src/transform/index.ts";
 
 const Counter = Component.Struct("Counter", { value: i32(0) });
 const HeldTag = Component.Tag("HeldTag");
@@ -57,6 +63,7 @@ describe("dev-mode hot-reload", () => {
       );
 
     const res = game.hotReloadSystems(nextGame);
+    expect(res.mode).toBe("hot-swap");
     expect(res.swappedSystems).toBe(1);
     expect(res.cancelledFibers).toBe(1);
     expect(cleanupRan).toBe(true);
@@ -66,6 +73,144 @@ describe("dev-mode hot-reload", () => {
     game.frame(1 / 60);
     expect(game.world.get(entity, Counter)!.value).toBe(16);
     expect(game.world.requireResource(ScoreRes).score).toBe(21);
+  });
+
+  it("keeps TransformPlugin & RenderPlugin bound to live World and updates Fiber spinBoost (4.0 -> 8.0)", () => {
+    const HeroCube = Component.Tag("HeroCube");
+    const Spin = Component.Struct("Spin", { speed: f32(1.0) });
+    const boostSlot = fiberSlot({ onConflict: "replace" });
+
+    function makeGame(boostMultiplier: number) {
+      function spinBoost() {
+        return fiber(function* (ctx) {
+          const spin = ctx.require(Spin);
+          const original = spin.speed;
+          spin.speed = original * boostMultiplier;
+          ctx.onExit(() => {
+            spin.speed = original;
+          });
+          yield* ctx.wait(0.6);
+        }, "spinBoost");
+      }
+
+      const setup = system({ commands: Commands }, ({ commands }) => {
+        commands.spawn(HeroCube, Spin({ speed: 1.0 }), Transform.fromXYZ(0, 0.6, 0));
+      }).named("basic::setup");
+
+      const update = system(
+        {
+          time: Time,
+          kb: Keyboard,
+          fibers: Fibers,
+          spinners: query({ t: mut(Transform), s: Spin }),
+          heroes: query({ t: Transform }).where(HeroCube)
+        },
+        ({ time, kb, fibers, spinners, heroes }) => {
+          if(kb.justPressed(ScanCode.Space)) {
+            for(const [heroEntity] of heroes) {
+              fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: "update" });
+            }
+          }
+          for(const [, { t, s }] of spinners) {
+            t.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta * s.speed));
+          }
+        }
+      ).named("basic::update");
+
+      return createGame({ mode: "dev" })
+        .insertResource(RenderBackendResource, new HeadlessRenderBackend())
+        .use(AssetPlugin)
+        .use(TransformPlugin)
+        .use(InputPlugin)
+        .use(RenderPlugin)
+        .addSystem(Startup, setup)
+        .addSystem(Update, update);
+    }
+
+    const hooks = mountNativeApp(makeGame(4.0));
+    const liveWorld = hooks.getActiveGame().world;
+
+    // Frame 1: cube spins and GlobalTransform updates
+    hooks.onFrame(1 / 60, []);
+    let heroEntity: Entity | undefined;
+    for(const [e] of liveWorld.query(query({ s: Spin }).where(HeroCube))) {
+      heroEntity = e;
+    }
+    expect(heroEntity).toBeDefined();
+    const m0 = liveWorld.get(heroEntity!, GlobalTransform)!.matrix.data[0]!;
+
+    // Hot-reload with boostMultiplier = 8.0 (exact examples/basic edit!)
+    const reloadRes = hooks.onHotReload(makeGame(8.0));
+    expect(reloadRes.mode).toBe("hot-swap");
+    // basic::setup + basic::update (plugin systems are untouched!)
+    expect(reloadRes.swappedSystems).toBe(2);
+
+    // Next frame: TransformPlugin::propagate MUST still update liveWorld's GlobalTransform!
+    hooks.onFrame(0.1, []);
+    const m1 = liveWorld.get(heroEntity!, GlobalTransform)!.matrix.data[0]!;
+    expect(m1).not.toBeCloseTo(m0, 4);
+
+    // Press Space: reloaded spinBoost runs at 8.0x speed!
+    hooks.onFrame(1 / 60, [{ kind: "keyDown", scanCode: ScanCode.Space, keyCode: "Space" }]);
+    expect(liveWorld.get(heroEntity!, Spin)!.speed).toBeCloseTo(8.0, 4);
+  });
+
+  it("transforms user declarations with file+symbol identity and triggers full-reset on schema or Startup changes", () => {
+    const sample = `
+const HeroCube = Component.Tag("HeroCube");
+export const Spin = Component.Struct("Spin", {
+  speed: f32(1.0)
+});
+const Score = defineResource<number>("Score", () => 0);
+const slot = fiberSlot({ onConflict: "replace" });
+`;
+    const transformed = devTransformUserSource(sample, "src/main.ts");
+    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#HeroCube\", () => Component.Tag(\"HeroCube\"))");
+    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#Spin\", () => Component.Struct(\"Spin\", {\n  speed: f32(1.0)\n}))");
+    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#Score\", () => defineResource<number>(\"Score\", () => 0))");
+    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#slot\", () => fiberSlot({ onConflict: \"replace\" }))");
+
+    // Exercise the runtime dev registry directly
+    const preambleFn = new Function(createDevRuntimePreamble());
+    preambleFn();
+    const bind = (globalThis as unknown as {
+      __tsdlDevBind: <T>(key: string, factory: () => T) => T,
+      __tsdlDevRegistry: { needsFullReset: boolean }
+    }).__tsdlDevBind;
+    const reg = (globalThis as unknown as { __tsdlDevRegistry: { needsFullReset: boolean } }).__tsdlDevRegistry;
+
+    const spinV1 = bind("src/test.ts#Spin", () => Component.Struct("Spin", { speed: f32(1.0) }));
+    // Re-evaluating with same schema (even with a different debug label!) returns the exact same Component
+    const spinV2 = bind("src/test.ts#Spin", () => Component.Struct("RenamedSpin", { speed: f32(2.0) }));
+    expect(spinV2).toBe(spinV1);
+    expect(reg.needsFullReset).toBe(false);
+
+    // Changing the struct's column layout triggers needsFullReset
+    const spinV3 = bind("src/test.ts#Spin", () => Component.Struct("Spin", { speed: f32(1.0), wobble: f32(0) }));
+    expect(spinV3).not.toBe(spinV1);
+    expect(reg.needsFullReset).toBe(true);
+
+    // Editing a Startup system triggers automatic full-reset via mountNativeApp
+    const g1 = createGame({ mode: "dev" }).addSystem(
+      Startup,
+      system({ commands: Commands }, ({ commands }) => {
+        commands.spawn(Counter({ value: 1 }));
+      }).named("init")
+    );
+    const hooks = mountNativeApp(g1);
+    expect(hooks.getActiveGame().world.entityCount).toBe(1);
+
+    const g2 = createGame({ mode: "dev" }).addSystem(
+      Startup,
+      system({ commands: Commands }, ({ commands }) => {
+        commands.spawn(Counter({ value: 1 }));
+        commands.spawn(Counter({ value: 2 }));
+      }).named("init")
+    );
+    const res = hooks.onHotReload(g2);
+    expect(res.mode).toBe("full-reset");
+    expect(hooks.getActiveGame()).toBe(g2);
+    expect(hooks.getActiveGame().world.entityCount).toBe(2);
   });
 
   it("recovers from ErrorHandler.devOverlay pause when a fixed system is hot-reloaded", () => {
