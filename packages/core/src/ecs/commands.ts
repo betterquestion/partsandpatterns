@@ -1,11 +1,11 @@
-import type { AnyComponentDef, ComponentInput, RelationDef } from "./component.ts";
+import type { AnyComponentDef, RelationDef, Spawnable } from "./component.ts";
 import type { Entity } from "./entity.ts";
 import type { World } from "./world.ts";
 
 type CommandOp =
-  | { readonly kind: "spawn", readonly entity: Entity, readonly components: readonly ComponentInput[] }
+  | { readonly kind: "spawn", readonly entity: Entity, readonly components: readonly Spawnable[] }
   | { readonly kind: "despawn", readonly entity: Entity }
-  | { readonly kind: "add", readonly entity: Entity, readonly components: readonly ComponentInput[] }
+  | { readonly kind: "add", readonly entity: Entity, readonly components: readonly Spawnable[] }
   | { readonly kind: "remove", readonly entity: Entity, readonly components: readonly AnyComponentDef[] }
   | { readonly kind: "removeRelation", readonly entity: Entity, readonly relation: RelationDef, readonly target: Entity };
 
@@ -21,7 +21,7 @@ export class Commands {
     return this.queue.length;
   }
 
-  spawn(...components: ComponentInput[]): Entity {
+  spawn(...components: Spawnable[]): Entity {
     const entity = this.world._reserveEntity();
     this.queue.push({ kind: "spawn", entity, components });
     return entity;
@@ -31,7 +31,7 @@ export class Commands {
     this.queue.push({ kind: "despawn", entity });
   }
 
-  add(entity: Entity, ...components: ComponentInput[]): void {
+  add(entity: Entity, ...components: Spawnable[]): void {
     this.queue.push({ kind: "add", entity, components });
   }
 

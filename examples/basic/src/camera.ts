@@ -18,7 +18,7 @@ export const setupCamera = system(
   ({ commands }) => {
     // Perspective camera with orbit controller
     commands.spawn(
-      ...camera3D({
+      camera3D({
         transform: Transform.fromXYZ(0, 3.0, 6.5).lookingAt(0, 0.5, 0),
         projection: { type: "perspective", fovY: Math.PI / 3, near: 0.1, far: 100 },
         clearColor: Color.hex(0x0f172a),

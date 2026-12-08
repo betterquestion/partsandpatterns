@@ -11,7 +11,7 @@ export const setupCamera = system(
     // 3D Camera with AudioListener
     commands.spawn(
       AudioListener(),
-      ...camera3D({
+      camera3D({
         transform: Transform.fromXYZ(0, 3.6, 7.2).lookingAt(0, 0.3, 0),
         clearColor: Color.srgb(0.06, 0.08, 0.13)
       })

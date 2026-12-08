@@ -34,6 +34,7 @@ export {
 export {
   Component,
   type AnyComponentDef,
+  type ComponentBundle,
   type ComponentInit,
   type ComponentInput,
   type ComponentOptions,
@@ -44,6 +45,7 @@ export {
   type RelationDef,
   type RelationInstance,
   type RelationOptions,
+  type Spawnable,
   type StructComponentDef,
   type StructComponentInstance,
   type TagComponentDef,

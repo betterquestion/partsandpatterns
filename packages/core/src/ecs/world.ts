@@ -1,10 +1,12 @@
 import { Archetype, archetypeKey } from "./archetype.ts";
 import {
   createEntityCursorView,
+  flattenSpawnables,
   type AnyComponentDef,
   type ComponentInput,
   type RelationDef,
   type RelationInstance,
+  type Spawnable,
   type StructComponentDef,
   type ViewOf
 } from "./component.ts";
@@ -182,7 +184,7 @@ export class World {
     return entity;
   }
 
-  _commitReservedEntity(entity: Entity, inputs: readonly ComponentInput[]): void {
+  _commitReservedEntity(entity: Entity, inputs: readonly Spawnable[]): void {
     if(!this.alive(entity)) return;
     if(inputs.length > 0) {
       this.add(entity, ...inputs);
@@ -195,7 +197,7 @@ export class World {
     return this.aliveFlags[idx] === 1 && this.generations[idx] === entityGeneration(entity);
   }
 
-  spawn(...inputs: ComponentInput[]): Entity {
+  spawn(...inputs: Spawnable[]): Entity {
     const entity = this._reserveEntity();
     if(inputs.length > 0) {
       this.add(entity, ...inputs);
@@ -203,17 +205,20 @@ export class World {
     return entity;
   }
 
-  add(entity: Entity, ...inputs: ComponentInput[]): void {
+  add(entity: Entity, ...inputs: Spawnable[]): void {
     if(!this.alive(entity)) {
       throw new Error(`Cannot add components to dead entity ${entity}`);
     }
     if(inputs.length === 0) return;
 
+    const flatInputs = flattenSpawnables(inputs);
+    if(flatInputs.length === 0) return;
+
     const idx = entityIndex(entity);
     const oldArch = this.entityArchetypes[idx]!;
     const oldRow = this.entityRows[idx]!;
 
-    const { components, relations } = normalizeComponentInputs(inputs, oldArch.componentSet);
+    const { components, relations } = normalizeComponentInputs(flatInputs, oldArch.componentSet);
 
     if(components.size > 0) {
       const mergedDefs = new Map<number, AnyComponentDef>(oldArch.components);

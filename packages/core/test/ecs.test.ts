@@ -187,4 +187,34 @@ describe("sdl-ts/ecs", () => {
     expect(world.alive(e2)).toBe(true);
     expect(world.alive(e3)).toBe(true);
   });
+
+  it("supports nested component bundles/arrays in world.spawn, world.add, commands.spawn, and commands.add", () => {
+    const world = new World();
+    const commands = new Commands(world);
+
+    const Pos = Component.Struct("BundlePos", { x: f32(0) });
+    const Vel = Component.Struct("BundleVel", { vx: f32(0) });
+    const Tag = Component.Tag("BundleTag");
+
+    function bundle(x: number, vx: number) {
+      return [Pos({ x }), [Vel({ vx }), Tag]] as const;
+    }
+
+    const e1 = world.spawn(bundle(10, 2));
+    expect(world.get(e1, Pos)?.x).toBe(10);
+    expect(world.get(e1, Vel)?.vx).toBe(2);
+    expect(world.has(e1, Tag)).toBe(true);
+
+    const e2 = commands.spawn(bundle(20, 4));
+    commands.flush();
+    expect(world.get(e2, Pos)?.x).toBe(20);
+    expect(world.get(e2, Vel)?.vx).toBe(4);
+    expect(world.has(e2, Tag)).toBe(true);
+
+    const e3 = world.spawn();
+    commands.add(e3, bundle(30, 6));
+    commands.flush();
+    expect(world.get(e3, Pos)?.x).toBe(30);
+    expect(world.get(e3, Vel)?.vx).toBe(6);
+  });
 });

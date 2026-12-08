@@ -10,7 +10,7 @@ export const setupCamera = system(
     // Camera framing the 5x3 PBR sphere grid
     commands.spawn(
       GalleryCamera(),
-      ...camera3D({
+      camera3D({
         transform: Transform.fromXYZ(0, 5.2, 8.8).lookingAt(0, 0.35, -0.3),
         clearColor: MOOD_PRESETS.day.clear
       })
