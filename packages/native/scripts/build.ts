@@ -13,38 +13,38 @@ function run(cmd: string[], cwd: string): void {
   const result = Bun.spawnSync(cmd, {
     cwd,
     stdout: "inherit",
-    stderr: "inherit",
+    stderr: "inherit"
   });
 
-  if (result.exitCode !== 0) {
+  if(result.exitCode !== 0) {
     throw new Error(`Command failed (${result.exitCode}): ${cmd.join(" ")}`);
   }
 }
 
 const configureArgs = ["cmake", "-S", packageDir, "-B", buildDir, `-DCMAKE_BUILD_TYPE=${buildType}`];
-if (Bun.which("ninja")) {
+if(Bun.which("ninja")) {
   configureArgs.push("-G", "Ninja");
 }
 
 console.log(`[@sdl-ts/native] Configuring (${buildType})...`);
 run(configureArgs, packageDir);
 
-console.log(`[@sdl-ts/native] Building...`);
+console.log("[@sdl-ts/native] Building...");
 run(["cmake", "--build", buildDir, "--config", buildType], packageDir);
 
 const candidatePaths = [
   join(buildDir, binaryName),
-  join(buildDir, buildType, binaryName),
+  join(buildDir, buildType, binaryName)
 ];
-const builtBinary = candidatePaths.find((candidate) => existsSync(candidate));
-if (!builtBinary) {
+const builtBinary = candidatePaths.find(candidate => existsSync(candidate));
+if(!builtBinary) {
   throw new Error(`Built native host binary not found. Checked: ${candidatePaths.join(", ")}`);
 }
 
 mkdirSync(distDir, { recursive: true });
 const stagedBinary = join(distDir, binaryName);
 copyFileSync(builtBinary, stagedBinary);
-if (process.platform !== "win32") {
+if(process.platform !== "win32") {
   chmodSync(stagedBinary, 0o755);
 }
 
@@ -54,7 +54,7 @@ const manifest = {
   platform: process.platform,
   arch: process.arch,
   buildType,
-  builtAt: new Date().toISOString(),
+  builtAt: new Date().toISOString()
 };
 
 writeFileSync(join(distDir, "artifact.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

@@ -3,19 +3,19 @@ import {
   getNativeArtifactManifest,
   getNativeHostPath,
   isNativeHostBuilt,
-  type NativeArtifactManifest,
+  type NativeArtifactManifest
 } from "@sdl-ts/native";
 
 export interface NativeHostArtifact {
-  readonly path: string;
-  readonly manifest: NativeArtifactManifest | null;
+  readonly path: string,
+  readonly manifest: NativeArtifactManifest | null
 }
 
 export function resolveNativeHostArtifact(): NativeHostArtifact {
   const path = assertNativeHostBuilt();
   return {
     path,
-    manifest: getNativeArtifactManifest(),
+    manifest: getNativeArtifactManifest()
   };
 }
 
@@ -24,5 +24,5 @@ export {
   getNativeArtifactManifest,
   getNativeHostPath,
   isNativeHostBuilt,
-  type NativeArtifactManifest,
+  type NativeArtifactManifest
 };

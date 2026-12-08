@@ -13,13 +13,13 @@ describe("monorepo foundation", () => {
 
     const proc = Bun.spawnSync([artifact.path, "--info"], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "pipe"
     });
 
     expect(proc.exitCode).toBe(0);
     const info = JSON.parse(proc.stdout.toString("utf8")) as {
-      version: string;
-      abiVersion: number;
+      version: string,
+      abiVersion: number
     };
     expect(info.version).toBe("0.1.0");
     expect(info.abiVersion).toBe(1);

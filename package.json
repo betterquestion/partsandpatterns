@@ -10,10 +10,14 @@
     "build:native": "bun --filter @sdl-ts/native build",
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
+    "lint": "bun x oxlint",
+    "lint:fix": "bun x oxlint --fix",
     "clean": "bun --filter '*' clean"
   },
   "devDependencies": {
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/bun": "latest",
+    "oxlint": "^1.97.0",
     "typescript": "^5"
   }
 }

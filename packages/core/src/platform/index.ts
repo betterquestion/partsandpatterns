@@ -5,5 +5,5 @@ export {
   isNativeHostBuilt,
   resolveNativeHostArtifact,
   type NativeArtifactManifest,
-  type NativeHostArtifact,
+  type NativeHostArtifact
 } from "./native-host.ts";

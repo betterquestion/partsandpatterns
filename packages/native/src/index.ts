@@ -2,12 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export interface NativeArtifactManifest {
-  readonly name: string;
-  readonly binary: string;
-  readonly platform: string;
-  readonly arch: string;
-  readonly buildType: "Debug" | "Release";
-  readonly builtAt: string;
+  readonly name: string,
+  readonly binary: string,
+  readonly platform: string,
+  readonly arch: string,
+  readonly buildType: "Debug" | "Release",
+  readonly builtAt: string
 }
 
 const PACKAGE_ROOT = resolve(import.meta.dir, "..");
@@ -19,7 +19,7 @@ export function getNativeDistDir(): string {
 }
 
 export function getNativeArtifactManifest(): NativeArtifactManifest | null {
-  if (!existsSync(MANIFEST_PATH)) {
+  if(!existsSync(MANIFEST_PATH)) {
     return null;
   }
   return JSON.parse(readFileSync(MANIFEST_PATH, "utf8")) as NativeArtifactManifest;
@@ -37,9 +37,9 @@ export function isNativeHostBuilt(): boolean {
 
 export function assertNativeHostBuilt(): string {
   const hostPath = getNativeHostPath();
-  if (!existsSync(hostPath)) {
+  if(!existsSync(hostPath)) {
     throw new Error(
-      `Native host artifact not found at ${hostPath}. Run "bun run build:native" to build @sdl-ts/native.`,
+      `Native host artifact not found at ${hostPath}. Run "bun run build:native" to build @sdl-ts/native.`
     );
   }
   return hostPath;
