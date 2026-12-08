@@ -1,4 +1,4 @@
-import { emit, FixedLast, Last, PreUpdate, system, type Game, type Plugin } from "../app/index.ts";
+import { emit, FixedLast, Last, Plugin, PreUpdate, system, type Game } from "../app/index.ts";
 import { PlatformResource } from "../platform/index.ts";
 import {
   GamepadConnectedEvent,
@@ -15,8 +15,7 @@ import {
   TouchesState
 } from "./devices.ts";
 
-export const InputPlugin: Plugin = {
-  name: "InputPlugin",
+export class InputPlugin extends Plugin {
   build(game: Game): void {
     game.addEvent(GamepadConnectedEvent);
     game.addEvent(GamepadDisconnectedEvent);
@@ -140,4 +139,4 @@ export const InputPlugin: Plugin = {
       ).named("InputPlugin::clearFrameEdges")
     );
   }
-};
+}

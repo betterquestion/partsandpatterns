@@ -13,7 +13,9 @@ import {
   nextState,
   OnEnter,
   OnExit,
+  Plugin,
   PreUpdate,
+  type Game,
   read,
   Render,
   Startup,
@@ -215,5 +217,41 @@ describe("sdl-ts/app", () => {
     expect(game.isPausedOnError).toBe(true);
     expect(game.lastError?.source).toEqual({ kind: "system", name: "Exploder", schedule: Update });
     expect(errors).toEqual([]);
+  });
+
+  it("supports class-based Plugins with typed static requires, options, and class-identity deduplication", () => {
+    const built: string[] = [];
+
+    class BasePlugin extends Plugin {
+      build(_game: Game): void {
+        built.push("base");
+      }
+    }
+
+    class ConfigPlugin extends Plugin {
+      static override readonly requires = [BasePlugin];
+      constructor(private readonly label: string) {
+        super();
+      }
+      build(_game: Game): void {
+        built.push(`config:${this.label}`);
+      }
+    }
+
+    // Missing prerequisite throws with class names
+    expect(() => {
+      createGame({ mode: "test" }).use(new ConfigPlugin("first")).start();
+    }).toThrow("Plugin \"ConfigPlugin\" requires plugin \"BasePlugin\"");
+
+    // Duplicate registration of same class (even with different args) is deduplicated
+    built.length = 0;
+    createGame({ mode: "test" })
+      .use(BasePlugin)
+      .use(BasePlugin)
+      .use(new ConfigPlugin("a"))
+      .use(new ConfigPlugin("b"))
+      .start();
+
+    expect(built).toEqual(["base", "config:a"]);
   });
 });

@@ -1,5 +1,5 @@
-import { PostUpdate, system, type Game, type Plugin } from "../app/index.ts";
-import { Assets, AssetServer, defineAssetType, parseAssetPath } from "../assets/index.ts";
+import { Plugin, PostUpdate, system, type Game } from "../app/index.ts";
+import { AssetPlugin, Assets, AssetServer, defineAssetType, parseAssetPath } from "../assets/index.ts";
 import {
   bool,
   Commands,
@@ -15,7 +15,7 @@ import {
   type Handle
 } from "../ecs/index.ts";
 import { AppLifecyclePhase, getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { GlobalTransform, Transform, TransformPropagateSet } from "../transform/index.ts";
+import { GlobalTransform, Transform, TransformPlugin, TransformPropagateSet } from "../transform/index.ts";
 
 // ---------------------------------------------------------------------------
 // AudioClip Asset & Procedural Generators
@@ -411,9 +411,8 @@ interface ActiveVoiceEntry {
   started: boolean
 }
 
-export const AudioPlugin: Plugin = {
-  name: "AudioPlugin",
-  requires: ["AssetPlugin", "TransformPlugin"],
+export class AudioPlugin extends Plugin {
+  static override readonly requires = [AssetPlugin, TransformPlugin];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
     assets.ensureStore(AudioClip);
@@ -552,4 +551,4 @@ export const AudioPlugin: Plugin = {
       ).named("AudioPlugin::sync").after(TransformPropagateSet)
     );
   }
-};
+}

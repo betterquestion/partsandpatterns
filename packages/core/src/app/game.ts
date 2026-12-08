@@ -35,10 +35,12 @@ import {
   type SystemParamDescriptor
 } from "./system.ts";
 
-export interface Plugin {
-  readonly name: string,
-  readonly requires?: readonly string[],
-  build(game: Game): void
+export type PluginClass = abstract new (...args: any[]) => Plugin;
+export type ZeroArgPluginClass = new () => Plugin;
+
+export abstract class Plugin {
+  static readonly requires?: readonly PluginClass[];
+  abstract build(game: Game): void;
 }
 
 export interface GameOptions {
@@ -218,8 +220,8 @@ export class Game {
   private readonly compiledSchedules = new Map<ScheduleKey, CompiledSystem[]>();
   private readonly registeredEvents = new Map<number, Events<any>>();
   private readonly registeredStates: Array<StateDef<any>> = [];
-  private readonly registeredPlugins = new Set<string>();
-  private readonly pendingPluginPrerequisites: Array<{ plugin: string, requires: readonly string[] }> = [];
+  private readonly registeredPlugins = new Set<PluginClass>();
+  private readonly pendingPluginPrerequisites: Array<{ plugin: PluginClass, requires: readonly PluginClass[] }> = [];
   private readonly pluginSystemIds = new Set<number>();
   private buildingPluginDepth = 0;
 
@@ -341,21 +343,23 @@ export class Game {
     }
   }
 
-  use(item: Plugin | StateDef<any>): this {
+  use(item: Plugin | ZeroArgPluginClass | StateDef<any>): this {
     this.assertNotStarted("register plugins or states");
-    if("__kind" in item && item.__kind === "state") {
+    if(typeof item !== "function" && "__kind" in item) {
       this.registeredStates.push(item);
       this.world.insertResource(item.currentToken, new State(item.initial));
       this.world.insertResource(item.nextToken, new NextState());
       return this;
     }
-    const plugin = item as Plugin;
-    if(this.registeredPlugins.has(plugin.name)) {
+    const plugin: Plugin = typeof item === "function" ? new item() : item;
+    const ctor = plugin.constructor as PluginClass;
+    if(this.registeredPlugins.has(ctor)) {
       return this;
     }
-    this.registeredPlugins.add(plugin.name);
-    if(plugin.requires && plugin.requires.length > 0) {
-      this.pendingPluginPrerequisites.push({ plugin: plugin.name, requires: plugin.requires });
+    this.registeredPlugins.add(ctor);
+    const requires = (ctor as typeof Plugin).requires;
+    if(requires && requires.length > 0) {
+      this.pendingPluginPrerequisites.push({ plugin: ctor, requires });
     }
     this.buildingPluginDepth++;
     try {
@@ -401,7 +405,9 @@ export class Game {
     for(const { plugin, requires } of this.pendingPluginPrerequisites) {
       for(const req of requires) {
         if(!this.registeredPlugins.has(req)) {
-          throw new Error(`Plugin "${plugin}" requires plugin "${req}" to be registered before game.start()`);
+          throw new Error(
+            `Plugin "${plugin.name}" requires plugin "${req.name}" to be registered before game.start()`
+          );
         }
       }
     }

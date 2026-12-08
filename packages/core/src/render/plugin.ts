@@ -1,9 +1,9 @@
-import { PostUpdate, Render, system, type Game, type Plugin } from "../app/index.ts";
-import { Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
+import { Plugin, PostUpdate, Render, system, type Game } from "../app/index.ts";
+import { AssetPlugin, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, query } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec3, BoundingSphere } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { ChildOf, GlobalTransform } from "../transform/index.ts";
+import { ChildOf, GlobalTransform, TransformPlugin } from "../transform/index.ts";
 import {
   AmbientLight,
   Camera2D,
@@ -38,9 +38,8 @@ import { createMeshData, Mesh, Texture } from "./mesh.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
 
-export const RenderPlugin: Plugin = {
-  name: "RenderPlugin",
-  requires: ["TransformPlugin", "AssetPlugin"],
+export class RenderPlugin extends Plugin {
+  static override readonly requires = [TransformPlugin, AssetPlugin];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
     assets.ensureStore(Mesh);
@@ -369,4 +368,4 @@ export const RenderPlugin: Plugin = {
       ).named("RenderPlugin::render")
     );
   }
-};
+}

@@ -1,10 +1,11 @@
-import { emit, PostUpdate, PreUpdate, system, type Game, type Plugin } from "../app/index.ts";
+import { emit, Plugin, PostUpdate, PreUpdate, system, type Game } from "../app/index.ts";
 import { defineResource, mut, query, type Entity, type Handle } from "../ecs/index.ts";
-import { Keyboard, Mouse, MouseButton, ScanCode } from "../input/index.ts";
+import { InputPlugin, Keyboard, Mouse, MouseButton, ScanCode } from "../input/index.ts";
 import { Color } from "../math/index.ts";
 import { PlatformResource } from "../platform/index.ts";
 import {
   RenderBackendResource,
+  RenderPlugin,
   UiOverlaySourceResource,
   type TextureData,
   type UiOverlaySource,
@@ -100,9 +101,8 @@ function pointInLayout(
   return px >= x && py >= y && px <= x + w && py <= y + h;
 }
 
-export const UiPlugin: Plugin = {
-  name: "UiPlugin",
-  requires: ["InputPlugin", "RenderPlugin"],
+export class UiPlugin extends Plugin {
+  static override readonly requires = [InputPlugin, RenderPlugin];
   build(game: Game): void {
     game.addEvent(PointerEnter);
     game.addEvent(PointerLeave);
@@ -400,4 +400,4 @@ export const UiPlugin: Plugin = {
       ).named("UiPlugin::layoutAndRender")
     );
   }
-};
+}

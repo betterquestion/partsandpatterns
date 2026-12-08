@@ -1,4 +1,4 @@
-import { defineSystemSet, PostUpdate, system, type Game, type Plugin } from "../app/index.ts";
+import { defineSystemSet, Plugin, PostUpdate, system, type Game } from "../app/index.ts";
 import {
   changed,
   Component,
@@ -212,8 +212,7 @@ export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Ent
 
 export const TransformPropagateSet = defineSystemSet("TransformPropagate");
 
-export const TransformPlugin: Plugin = {
-  name: "TransformPlugin",
+export class TransformPlugin extends Plugin {
   build(game: Game): void {
     game.insertResource(TransformStats, { lastUpdatedCount: 0, totalUpdatedCount: 0 });
 
@@ -235,4 +234,4 @@ export const TransformPlugin: Plugin = {
 
     game.addSystem(PostUpdate, propagateSystem);
   }
-};
+}

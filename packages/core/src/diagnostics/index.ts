@@ -1,4 +1,4 @@
-import { Fibers, Last, system, type Game, type Plugin } from "../app/index.ts";
+import { Fibers, Last, Plugin, system, type Game } from "../app/index.ts";
 import { defineResource, mut } from "../ecs/index.ts";
 import { Color, Vec3, type Vec3Like } from "../math/index.ts";
 import { GizmoSourceResource, RenderStats, type GizmoVertexSource } from "../render/index.ts";
@@ -146,8 +146,7 @@ export const Diagnostics = defineResource<DiagnosticsSnapshot>("Diagnostics", ()
   activeFibers: 0
 }));
 
-export const DiagnosticsPlugin: Plugin = {
-  name: "DiagnosticsPlugin",
+export class DiagnosticsPlugin extends Plugin {
   build(game: Game): void {
     const gizmos = new GizmosDrawer();
     game.insertResource(Gizmos, gizmos);
@@ -182,4 +181,4 @@ export const DiagnosticsPlugin: Plugin = {
       ).named("DiagnosticsPlugin::update")
     );
   }
-};
+}

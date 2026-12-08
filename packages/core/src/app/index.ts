@@ -73,9 +73,11 @@ export {
   createGame,
   Game,
   mountNativeApp,
+  Plugin,
   type GameOptions,
   type HotReloadOptions,
   type HotReloadResult,
   type NativeAppHooks,
-  type Plugin
+  type PluginClass,
+  type ZeroArgPluginClass
 } from "./game.ts";
