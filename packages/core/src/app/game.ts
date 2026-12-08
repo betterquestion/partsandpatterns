@@ -58,6 +58,10 @@ interface CompiledSystem {
   readonly queries: Array<Query<any>>
 }
 
+function isStateDef(item: unknown): item is StateDef<any> {
+  return typeof item === "object" && item !== null && "__kind" in item && (item as { __kind: unknown }).__kind === "state";
+}
+
 function defaultMode(): "dev" | "test" | "release" {
   if(process.env.NODE_ENV === "test") return "test";
   if(process.env.NODE_ENV === "production") return "release";
@@ -345,7 +349,7 @@ export class Game {
 
   use(item: Plugin | ZeroArgPluginClass | StateDef<any>): this {
     this.assertNotStarted("register plugins or states");
-    if(typeof item !== "function" && "__kind" in item) {
+    if(isStateDef(item)) {
       this.registeredStates.push(item);
       this.world.insertResource(item.currentToken, new State(item.initial));
       this.world.insertResource(item.nextToken, new NextState());

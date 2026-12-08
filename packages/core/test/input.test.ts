@@ -124,13 +124,20 @@ describe("sdl-ts/input", () => {
     game.frame(1 / 60);
     expect(restored.down("jump")).toBe(true);
 
-    // ActionMap registered as an ECS resource via createActionResource + DPI-scaled logical mouse coords
+    // ActionMap registered directly via createActionResource + DPI-scaled logical mouse coords
     const ControlsRes = createActionResource("Player", Controls);
     const dpiPlat = createHeadlessPlatform({ dpiScale: 2 });
+    let sawJumpInSystem = false;
     const game2 = createGame({ mode: "test" })
       .insertResource(PlatformResource, dpiPlat)
       .use(InputPlugin)
-      .use(ControlsRes.plugin)
+      .use(ControlsRes)
+      .addSystem(
+        Update,
+        system({ input: ControlsRes }, ({ input }) => {
+          sawJumpInSystem = input.down("jump");
+        })
+      )
       .start();
 
     dpiPlat.input.push({ kind: "mouseMove", x: 200, y: 100, deltaX: 10, deltaY: 20 });
@@ -139,6 +146,9 @@ describe("sdl-ts/input", () => {
 
     expect(game2.world.requireResource(Mouse).logicalX).toBe(100);
     expect(game2.world.requireResource(Mouse).logicalY).toBe(50);
+    expect(sawJumpInSystem).toBe(true);
+    expect(game2.world.requireResource(ControlsRes).down("jump")).toBe(true);
     expect(game2.world.requireResource(ControlsRes.token).down("jump")).toBe(true);
+    expect(ControlsRes.plugin).toBe(ControlsRes);
   });
 });

@@ -51,7 +51,7 @@ export const setupPlayer = system(
 
 export const playerControl = system(
   {
-    input: PlayerActions.token,
+    input: PlayerActions,
     fibers: Fibers,
     players: query({
       t: mut(Transform),

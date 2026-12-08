@@ -204,15 +204,23 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
   }
 }
 
-export interface ActionResourceHandle<S extends ActionSchema> {
+export interface ActionResourceHandle<S extends ActionSchema> extends Plugin, ResourceToken<ActionMap<S>> {
   readonly token: ResourceToken<ActionMap<S>>,
   readonly plugin: Plugin
 }
 
 export function createActionResource<S extends ActionSchema>(name: string, schema: S): ActionResourceHandle<S> {
   const token = defineResource<ActionMap<S>>(`Actions<${name}>`);
-  class ActionMapPlugin extends Plugin {
+
+  class ActionMapPlugin extends Plugin implements ActionResourceHandle<S> {
     static override readonly requires = [InputPlugin];
+
+    readonly __kind = token.__kind;
+    readonly id = token.id;
+    readonly name = token.name;
+    readonly token = token;
+    readonly plugin: Plugin = this;
+
     build(game: Game): void {
       const kb = game.world.requireResource(Keyboard);
       const ms = game.world.requireResource(Mouse);
@@ -221,6 +229,6 @@ export function createActionResource<S extends ActionSchema>(name: string, schem
     }
   }
   Object.defineProperty(ActionMapPlugin, "name", { value: `ActionMapPlugin:${name}` });
-  const plugin = new ActionMapPlugin();
-  return { token, plugin };
+
+  return new ActionMapPlugin();
 }
