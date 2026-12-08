@@ -1,0 +1,24 @@
+{
+  "name": "@sdl-ts/physics-2d",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sdlTs": {
+    "nativePlugin": {
+      "linux": "dist/libsdl_ts_physics2d.so",
+      "darwin": "dist/libsdl_ts_physics2d.dylib",
+      "win32": "dist/sdl_ts_physics2d.dll"
+    }
+  },
+  "dependencies": {
+    "sdl-ts": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "test": "bun test test",
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('build', { recursive: true, force: true }); rmSync('dist', { recursive: true, force: true });\""
+  }
+}
