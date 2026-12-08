@@ -1,4 +1,5 @@
-import { createGame, Startup, Update } from "sdl-ts/app";
+import { createGame } from "sdl-ts/app";
+import * as Schedule from "sdl-ts/app/schedule";
 import { AssetPlugin } from "sdl-ts/assets";
 import { DiagnosticsPlugin } from "sdl-ts/diagnostics";
 import { InputPlugin } from "sdl-ts/input";
@@ -16,11 +17,11 @@ export default createGame({ mode: "release" })
   .use(InputPlugin)
   .use(RenderPlugin)
   .use(DiagnosticsPlugin)
-  .addSystem(Startup, setupLighting)
-  .addSystem(Startup, setupCamera)
-  .addSystem(Startup, setupScene)
-  .addSystem(Update, handleQuit)
-  .addSystem(Update, handleSpinBoost)
-  .addSystem(Update, rotateSpinners)
-  .addSystem(Update, updateOrbitCamera)
-  .addSystem(Update, drawGizmos);
+  .addSystem(Schedule.Startup, setupLighting)
+  .addSystem(Schedule.Startup, setupCamera)
+  .addSystem(Schedule.Startup, setupScene)
+  .addSystem(Schedule.Update, handleQuit)
+  .addSystem(Schedule.Update, handleSpinBoost)
+  .addSystem(Schedule.Update, rotateSpinners)
+  .addSystem(Schedule.Update, updateOrbitCamera)
+  .addSystem(Schedule.Update, drawGizmos);

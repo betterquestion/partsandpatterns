@@ -76,7 +76,7 @@ describe("sdl-ts/assets", () => {
       const data = yield* ctx.await(server.ready(JsonAsset, h1));
       fiberLoadedHp = (data as { hp: number }).hp;
     }, "waitHero");
-    game.fibers.spawn(loaderFiber, { schedule: "update" });
+    game.fibers.spawn(loaderFiber, { schedule: Update });
 
     // Let async fs microtasks settle, then step frame -> PreUpdate processes pending loads
     await new Promise(r => setTimeout(r, 0));

@@ -1,9 +1,10 @@
 import type { Entity } from "../ecs/index.ts";
+import type { ScheduleKey } from "./schedule.ts";
 
 export type ErrorSource =
-  | { readonly kind: "system", readonly name: string, readonly schedule: string }
+  | { readonly kind: "system", readonly name: string, readonly schedule: ScheduleKey }
   | { readonly kind: "fiber", readonly name: string, readonly entity?: Entity }
-  | { readonly kind: "commands", readonly schedule: string };
+  | { readonly kind: "commands", readonly schedule: ScheduleKey };
 
 export type ErrorHandlerFn = (err: unknown, source: ErrorSource) => void;
 

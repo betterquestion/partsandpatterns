@@ -108,7 +108,7 @@ describe("dev-mode hot-reload", () => {
         ({ time, kb, fibers, spinners, heroes }) => {
           if(kb.justPressed(ScanCode.Space)) {
             for(const [heroEntity] of heroes) {
-              fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: "update" });
+              fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: Update });
             }
           }
           for(const [, { t, s }] of spinners) {

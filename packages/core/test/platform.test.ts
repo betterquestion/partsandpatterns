@@ -83,7 +83,7 @@ describe("sdl-ts/platform", () => {
       received = data.items;
     }, "loadNews");
 
-    game.fibers.spawn(loadNews, { schedule: "update" });
+    game.fibers.spawn(loadNews, { schedule: Update });
     game.frame(0.016); // frame 1: starts fiber -> issues request
     game.frame(0.016); // frame 2: Update pumps HTTP -> resolves fetch promise
     await Promise.resolve();

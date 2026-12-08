@@ -11,31 +11,25 @@ import {
 import type { EmitParam, EventReader, EventWriter, ReadParam } from "./events.ts";
 import type { RunCondition, State, StateDef } from "./state.ts";
 
-export type ScheduleKey = string;
-
-export const PreStartup: ScheduleKey = "PreStartup";
-export const Startup: ScheduleKey = "Startup";
-export const PostStartup: ScheduleKey = "PostStartup";
-
-export const First: ScheduleKey = "First";
-export const PreUpdate: ScheduleKey = "PreUpdate";
-export const FixedFirst: ScheduleKey = "FixedFirst";
-export const FixedPreUpdate: ScheduleKey = "FixedPreUpdate";
-export const FixedUpdate: ScheduleKey = "FixedUpdate";
-export const FixedPostUpdate: ScheduleKey = "FixedPostUpdate";
-export const FixedLast: ScheduleKey = "FixedLast";
-export const Update: ScheduleKey = "Update";
-export const PostUpdate: ScheduleKey = "PostUpdate";
-export const Render: ScheduleKey = "Render";
-export const Last: ScheduleKey = "Last";
-
-export function OnEnter<T extends string>(stateDef: StateDef<T>, value: T): ScheduleKey {
-  return `OnEnter:${stateDef.name}:${value}`;
-}
-
-export function OnExit<T extends string>(stateDef: StateDef<T>, value: T): ScheduleKey {
-  return `OnExit:${stateDef.name}:${value}`;
-}
+export {
+  First,
+  FixedFirst,
+  FixedLast,
+  FixedPostUpdate,
+  FixedPreUpdate,
+  FixedUpdate,
+  Last,
+  OnEnter,
+  OnExit,
+  PostStartup,
+  PostUpdate,
+  PreStartup,
+  PreUpdate,
+  Render,
+  Startup,
+  Update,
+  type ScheduleKey
+} from "./schedule.ts";
 
 export interface SystemSet {
   readonly __kind: "system-set",

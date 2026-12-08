@@ -1,4 +1,5 @@
-import { createGame, OnEnter, Startup, Update } from "sdl-ts/app";
+import { createGame } from "sdl-ts/app";
+import * as Schedule from "sdl-ts/app/schedule";
 import { AssetPlugin } from "sdl-ts/assets";
 import { DiagnosticsPlugin } from "sdl-ts/diagnostics";
 import { InputPlugin } from "sdl-ts/input";
@@ -19,15 +20,15 @@ export default createGame()
   .use(RenderPlugin)
   .use(DiagnosticsPlugin)
   .use(LightingMood)
-  .addSystem(Startup, setupCamera)
-  .addSystem(Startup, setupLighting)
-  .addSystem(Startup, setupFloor)
-  .addSystem(Startup, setupSphereGrid)
-  .addSystem(Startup, setupPulseSphere)
-  .addSystem(OnEnter(LightingMood, "day"), applyMood("day"))
-  .addSystem(OnEnter(LightingMood, "sunset"), applyMood("sunset"))
-  .addSystem(OnEnter(LightingMood, "neon"), applyMood("neon"))
-  .addSystem(Update, handleQuit)
-  .addSystem(Update, handleMoodControls)
-  .addSystem(Update, animateAccentLight)
-  .addSystem(Update, animatePulseSphere);
+  .addSystem(Schedule.Startup, setupCamera)
+  .addSystem(Schedule.Startup, setupLighting)
+  .addSystem(Schedule.Startup, setupFloor)
+  .addSystem(Schedule.Startup, setupSphereGrid)
+  .addSystem(Schedule.Startup, setupPulseSphere)
+  .addSystem(Schedule.OnEnter(LightingMood, "day"), applyMood("day"))
+  .addSystem(Schedule.OnEnter(LightingMood, "sunset"), applyMood("sunset"))
+  .addSystem(Schedule.OnEnter(LightingMood, "neon"), applyMood("neon"))
+  .addSystem(Schedule.Update, handleQuit)
+  .addSystem(Schedule.Update, handleMoodControls)
+  .addSystem(Schedule.Update, animateAccentLight)
+  .addSystem(Schedule.Update, animatePulseSphere);

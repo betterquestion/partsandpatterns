@@ -27,7 +27,6 @@ export {
   type ErrorSource
 } from "./errors.ts";
 export {
-  defineSystemSet,
   First,
   FixedFirst,
   FixedLast,
@@ -35,7 +34,6 @@ export {
   FixedPreUpdate,
   FixedUpdate,
   Last,
-  local,
   OnEnter,
   OnExit,
   PostStartup,
@@ -44,12 +42,16 @@ export {
   PreUpdate,
   Render,
   Startup,
-  system,
   Update,
+  type ScheduleKey
+} from "./schedule.ts";
+export {
+  defineSystemSet,
+  local,
+  system,
   type LocalParam,
   type OrderingTarget,
   type ResolvedSystemParams,
-  type ScheduleKey,
   type SystemDef,
   type SystemParamDescriptor,
   type SystemParamsSchema,

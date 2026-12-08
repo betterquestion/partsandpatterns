@@ -10,8 +10,9 @@ import {
 } from "../ecs/index.ts";
 import type { ErrorHandlerFn } from "./errors.ts";
 import type { EventToken } from "./events.ts";
+import { FixedUpdate, Update } from "./schedule.ts";
 
-export type FiberSchedule = "fixed" | "update";
+export type FiberSchedule = typeof FixedUpdate | typeof Update;
 
 export interface FiberSlot {
   readonly __kind: "fiber-slot",
@@ -400,7 +401,7 @@ export class FiberScheduler {
   }
 
   spawn<T = void>(def: FiberDef<T>, options?: FiberSpawnOptions): FiberHandle {
-    const schedule: FiberSchedule = options?.schedule ?? "fixed";
+    const schedule: FiberSchedule = options?.schedule ?? FixedUpdate;
     const entity = options?.entity;
     const slot = options?.slot;
     const slotKey = slot !== undefined ? `${slot.id}:${entity ?? "global"}` : undefined;

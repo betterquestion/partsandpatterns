@@ -15,6 +15,7 @@
     "./platform": "./src/platform/index.ts",
     "./native": "./src/native/index.ts",
     "./app": "./src/app/index.ts",
+    "./app/schedule": "./src/app/schedule.ts",
     "./transform": "./src/transform/index.ts",
     "./assets": "./src/assets/index.ts",
     "./input": "./src/input/index.ts",

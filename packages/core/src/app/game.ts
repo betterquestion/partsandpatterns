@@ -494,7 +494,7 @@ export class Game {
       if(this.pausedOnError) return;
       this.runSchedule(FixedUpdate);
       if(this.pausedOnError) return;
-      this.fibers.step("fixed", fixed.dt, fixed.dt);
+      this.fibers.step(FixedUpdate, fixed.dt, fixed.dt);
       this.flushCommands(FixedUpdate);
       if(this.pausedOnError) return;
       this.runSchedule(FixedPostUpdate);
@@ -506,7 +506,7 @@ export class Game {
 
     this.runSchedule(Update);
     if(this.pausedOnError) return;
-    this.fibers.step("update", virtual.delta, real.delta);
+    this.fibers.step(Update, virtual.delta, real.delta);
     this.flushCommands(Update);
     if(this.pausedOnError) return;
 

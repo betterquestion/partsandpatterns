@@ -23,6 +23,7 @@ import {
   system,
   Update
 } from "../src/app/index.ts";
+import * as Schedule from "../src/app/schedule.ts";
 import { Commands, Component, defineResource, f32, mut, query } from "../src/ecs/index.ts";
 import { FixedTime, Time } from "../src/time/index.ts";
 
@@ -176,7 +177,7 @@ describe("sdl-ts/app", () => {
     }, "async-load");
 
     const tempEntity = game.world.spawn();
-    game.fibers.spawn(asyncFiber, { entity: tempEntity, schedule: "update" });
+    game.fibers.spawn(asyncFiber, { entity: tempEntity, schedule: Update });
     game.frame(0.016); // starts asyncFiber
     expect(aborted).toBe(false);
 
@@ -193,7 +194,7 @@ describe("sdl-ts/app", () => {
       );
     }, "combo");
 
-    game.fibers.spawn(comboFiber, { schedule: "fixed" });
+    game.fibers.spawn(comboFiber, { schedule: FixedUpdate });
     game.frame(0.05); // starts comboFiber
     game.frame(0.1); // completes both waits
     expect(allResult as unknown).toEqual(["a", "b"]);
@@ -253,5 +254,30 @@ describe("sdl-ts/app", () => {
       .start();
 
     expect(built).toEqual(["base", "config:a"]);
+  });
+
+  it("exports branded ScheduleKey values from sdl-ts/app/schedule and rejects raw strings at type level", () => {
+    const runs: string[] = [];
+    const Mode = state("Mode", "a" as "a" | "b");
+    const game = createGame({ mode: "test" })
+      .use(Mode)
+      .addSystem(Schedule.Startup, system({}, () => { runs.push("startup"); }))
+      .addSystem(Schedule.Update, system({}, () => { runs.push("update"); }))
+      .addSystem(Schedule.OnEnter(Mode, "b"), system({}, () => { runs.push("enter-b"); }))
+      .start();
+
+    // Compile-time checks: raw strings must not satisfy ScheduleKey or FiberSchedule
+    function checkRawStringRejected(g: Game): void {
+      // @ts-expect-error raw strings are not assignable to ScheduleKey
+      g.addSystem("Update", system({}, () => {}));
+      // @ts-expect-error raw strings are not assignable to FiberSchedule
+      g.fibers.spawn(fiber(function* () {}), { schedule: "update" });
+      // @ts-expect-error Startup is not a valid FiberSchedule (only Update | FixedUpdate)
+      g.fibers.spawn(fiber(function* () {}), { schedule: Schedule.Startup });
+    }
+    expect(typeof checkRawStringRejected).toBe("function");
+
+    game.frame(0.016);
+    expect(runs).toEqual(["startup", "update"]);
   });
 });

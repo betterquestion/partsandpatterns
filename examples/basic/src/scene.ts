@@ -1,4 +1,5 @@
 import { fiber, Fibers, fiberSlot, system } from "sdl-ts/app";
+import * as Schedule from "sdl-ts/app/schedule";
 import { AssetServer } from "sdl-ts/assets";
 import { Commands, Component, f32, mut, query } from "sdl-ts/ecs";
 import { Keyboard, ScanCode } from "sdl-ts/input";
@@ -119,7 +120,7 @@ export const handleSpinBoost = system(
     // Space triggers a Fiber spin-boost pulse on the hero cube
     if(kb.justPressed(ScanCode.Space)) {
       for(const [heroEntity] of heroes) {
-        fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: "update" });
+        fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: Schedule.Update });
       }
     }
   }
