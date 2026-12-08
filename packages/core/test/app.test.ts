@@ -1,0 +1,219 @@
+import { describe, expect, it } from "bun:test";
+import {
+  createGame,
+  defineEvent,
+  defineSystemSet,
+  emit,
+  ErrorHandler,
+  fiber,
+  fiberSlot,
+  FixedUpdate,
+  inState,
+  local,
+  nextState,
+  OnEnter,
+  OnExit,
+  PreUpdate,
+  read,
+  Render,
+  Startup,
+  state,
+  system,
+  Update
+} from "../src/app/index.ts";
+import { Commands, Component, defineResource, f32, mut, query } from "../src/ecs/index.ts";
+import { FixedTime, Time } from "../src/time/index.ts";
+
+describe("sdl-ts/app", () => {
+  it("validates missing resources, ordering cycles, and dev-mode write ambiguities at game.start()", () => {
+    const MissingRes = defineResource<{ value: number }>("MissingRes");
+    const badGame = createGame({ mode: "test" }).addSystem(
+      Update,
+      system({ r: MissingRes }, () => {}).named("NeedsMissing")
+    );
+    expect(() => badGame.start()).toThrow(/NeedsMissing.*MissingRes/);
+
+    // Ordering cycle
+    const a = system({}, () => {}).named("SysA");
+    const b = system({}, () => {}).named("SysB").after(a);
+    const aCycled = a.after(b);
+    const cycleGame = createGame({ mode: "test" })
+      .addSystem(Update, aCycled)
+      .addSystem(Update, b);
+    expect(() => cycleGame.start()).toThrow(/Ordering cycle/);
+
+    // Write ambiguity warning in dev mode
+    const Counter = Component.Struct("Counter", { n: f32(0) });
+    const warnings: string[] = [];
+    const ambigGame = createGame({
+      mode: "dev",
+      onWarning: msg => warnings.push(msg)
+    })
+      .addSystem(Update, system({ q: query({ c: mut(Counter) }) }, () => {}).named("Writer1"))
+      .addSystem(Update, system({ q: query({ c: Counter }) }, () => {}).named("Reader1"));
+    ambigGame.start();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("Writer1");
+    expect(warnings[0]).toContain("Reader1");
+  });
+
+  it("runs schedules, system sets, states, and double-buffered events deterministically", () => {
+    const AppState = state<"menu" | "playing">("AppState", "menu");
+    const Ping = defineEvent<string>("Ping");
+    const log: string[] = [];
+
+    const PhysicsSet = defineSystemSet("Physics");
+    const fixedSys = system(
+      { ft: FixedTime, pings: emit(Ping) },
+      ({ ft, pings }) => {
+        pings.send(`tick:${ft.tick}`);
+        log.push(`fixed:${ft.tick}`);
+      }
+    ).inSet(PhysicsSet);
+
+    const afterPhysics = system({}, () => {
+      log.push("after-physics");
+    }).after(PhysicsSet);
+
+    const updateReader = system(
+      { pings: read(Ping), counter: local(() => ({ seen: 0 })) },
+      ({ pings, counter }) => {
+        for(const msg of pings) {
+          counter.seen++;
+          log.push(`update-read:${msg}`);
+        }
+      }
+    ).runIf(inState(AppState, "playing"));
+
+    const renderReader = system(
+      { pings: read(Ping) },
+      ({ pings }) => {
+        for(const msg of pings) {
+          log.push(`render-read:${msg}`);
+        }
+      }
+    );
+
+    const game = createGame({ mode: "test", fixedDt: 1 / 60 })
+      .use(AppState)
+      .addEvent(Ping)
+      .addSystem(Startup, system({}, () => { log.push("startup"); }))
+      .addSystem(OnExit(AppState, "menu"), system({}, () => { log.push("exit-menu"); }))
+      .addSystem(OnEnter(AppState, "playing"), system({}, () => { log.push("enter-playing"); }))
+      .addSystem(PreUpdate, system({ next: nextState(AppState), t: Time }, ({ next, t }) => {
+        if(t.elapsed > 0 && log.indexOf("enter-playing") === -1) {
+          next.set("playing");
+        }
+      }))
+      .addSystem(FixedUpdate, afterPhysics)
+      .addSystem(FixedUpdate, fixedSys)
+      .addSystem(Update, updateReader)
+      .addSystem(Render, renderReader)
+      .start();
+
+    expect(log).toEqual(["startup"]);
+
+    game.frame(1 / 60);
+    expect(log).toEqual([
+      "startup",
+      "exit-menu",
+      "enter-playing",
+      "fixed:1",
+      "after-physics",
+      "update-read:tick:1",
+      "render-read:tick:1"
+    ]);
+  });
+
+  it("supports Fibers with synchronous reads, scoped cleanup, slots, await, and race/all", async () => {
+    const Velocity = Component.Struct("Velocity", { x: f32(0) });
+    const Dashing = Component.Tag("Dashing");
+    const dashSlot = fiberSlot({ onConflict: "replace" });
+
+    let exitCount = 0;
+    let aborted = false;
+
+    function dash(speed: number) {
+      return fiber(function* (ctx) {
+        const vel = ctx.require(Velocity);
+        ctx.hold(Dashing);
+        ctx.onExit(() => { exitCount++; });
+        vel.x = speed;
+        yield* ctx.wait(0.1);
+        vel.x = 0;
+      }, "dash");
+    }
+
+    const game = createGame({ mode: "test", fixedDt: 0.05 }).start();
+    const player = game.world.spawn(Velocity({ x: 0 }));
+
+    game.fibers.spawn(dash(10), { entity: player, slot: dashSlot });
+    game.frame(0.05); // tick 1: starts fiber, sets vel=10, holds Dashing, yields wait(0.1)
+    expect(game.world.get(player, Velocity)!.x).toBe(10);
+    expect(game.world.has(player, Dashing)).toBe(true);
+
+    // Replace in same slot -> cancels previous fiber (runs onExit, releases Dashing) and starts new one
+    game.fibers.spawn(dash(20), { entity: player, slot: dashSlot });
+    expect(exitCount).toBe(1);
+    expect(game.world.has(player, Dashing)).toBe(false);
+
+    game.frame(0.05); // starts replacement fiber
+    expect(game.world.get(player, Velocity)!.x).toBe(20);
+    expect(game.world.has(player, Dashing)).toBe(true);
+
+    game.frame(0.1); // 2 fixed ticks (0.1s) -> completes wait(0.1), sets vel=0, cleans up
+    expect(game.world.get(player, Velocity)!.x).toBe(0);
+    expect(game.world.has(player, Dashing)).toBe(false);
+    expect(exitCount).toBe(2);
+
+    // Test await + AbortSignal cancellation on entity despawn
+    const asyncFiber = fiber(function* (ctx) {
+      yield* ctx.await(signal => new Promise<void>(() => {
+        signal.addEventListener("abort", () => { aborted = true; });
+      }));
+    }, "async-load");
+
+    const tempEntity = game.world.spawn();
+    game.fibers.spawn(asyncFiber, { entity: tempEntity, schedule: "update" });
+    game.frame(0.016); // starts asyncFiber
+    expect(aborted).toBe(false);
+
+    game.world.despawn(tempEntity);
+    game.frame(0.016); // detects despawn -> cancels fiber & aborts signal
+    expect(aborted).toBe(true);
+
+    // Test all() combinator
+    let allResult: unknown[] | null = null;
+    const comboFiber = fiber(function* (ctx) {
+      allResult = yield* ctx.all(
+        (function* () { yield* ctx.wait(0.05); return "a"; })(),
+        (function* () { yield* ctx.wait(0.1); return "b"; })()
+      );
+    }, "combo");
+
+    game.fibers.spawn(comboFiber, { schedule: "fixed" });
+    game.frame(0.05); // starts comboFiber
+    game.frame(0.1); // completes both waits
+    expect(allResult as unknown).toEqual(["a", "b"]);
+  });
+
+  it("routes runtime errors to ErrorHandler and pauses on devOverlay", () => {
+    const errors: string[] = [];
+    const game = createGame({
+      mode: "dev",
+      onError: ErrorHandler.devOverlay
+    })
+      .addSystem(Update, system({ cmds: Commands }, () => {
+        throw new Error("boom");
+      }).named("Exploder"))
+      .addSystem(Update, system({}, () => {
+        errors.push("should-not-run-after-pause");
+      }))
+      .start();
+
+    game.frame(0.016);
+    expect(game.isPausedOnError).toBe(true);
+    expect(game.lastError?.source).toEqual({ kind: "system", name: "Exploder", schedule: Update });
+    expect(errors).toEqual([]);
+  });
+});
