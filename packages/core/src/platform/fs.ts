@@ -106,15 +106,33 @@ export class MemoryFilesystem implements PlatformFilesystem {
 export interface NativeHostFsBinding {
   readAssetBytes(path: string): Uint8Array,
   readAssetText(path: string): string,
+  readAssetBytesAsync?(path: string): Promise<Uint8Array>,
   assetExists(path: string): boolean,
   readSaveBytes(path: string): Uint8Array,
   writeSaveBytes(path: string, data: Uint8Array): void
 }
 
+export interface NativeHostHttpCompletion {
+  readonly requestId: number,
+  readonly status?: number,
+  readonly body?: Uint8Array,
+  readonly error?: string
+}
+
+export interface NativeHostHttpBinding {
+  request(method: string, url: string): number,
+  poll(): readonly NativeHostHttpCompletion[],
+  cancel(requestId: number): void
+}
+
 export interface NativeHostGlobal {
   readonly abiVersion: number,
   readonly jsRuntime: string,
+  readonly sdlVersion?: string,
   readonly fs: NativeHostFsBinding,
+  readonly http?: NativeHostHttpBinding,
+  requestQuit?(): void,
+  getWindowSize?(): { readonly width: number, readonly height: number },
   sumFloat32Buffer(buf: Float32Array): number
 }
 
@@ -122,7 +140,7 @@ export function getNativeHostGlobal(): NativeHostGlobal | undefined {
   return (globalThis as { __sdlTsHost?: NativeHostGlobal }).__sdlTsHost;
 }
 
-/** Filesystem adapter backed by the native quickjs-ng host's sandboxed C bindings. */
+/** Filesystem adapter backed by the native quickjs-ng host's sandboxed C bindings (uses worker thread when available). */
 export class NativeHostFilesystem implements PlatformFilesystem {
   private readonly binding: NativeHostFsBinding;
 
@@ -131,10 +149,17 @@ export class NativeHostFilesystem implements PlatformFilesystem {
   }
 
   async readAssetBytes(path: string): Promise<Uint8Array> {
-    return this.binding.readAssetBytes(assertSafePath(path));
+    const safe = assertSafePath(path);
+    if(this.binding.readAssetBytesAsync) {
+      return await this.binding.readAssetBytesAsync(safe);
+    }
+    return this.binding.readAssetBytes(safe);
   }
 
   async readAssetText(path: string): Promise<string> {
+    if(this.binding.readAssetBytesAsync) {
+      return decodeUtf8(await this.readAssetBytes(path));
+    }
     return this.binding.readAssetText(assertSafePath(path));
   }
 

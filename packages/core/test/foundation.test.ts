@@ -23,11 +23,103 @@ describe("monorepo foundation & quickjs-ng host", () => {
     const info = JSON.parse(proc.stdout.toString("utf8")) as {
       version: string,
       abiVersion: number,
-      jsRuntime: string
+      jsRuntime: string,
+      sdlVersion: string
     };
     expect(info.version).toBe("0.2.0");
     expect(info.abiVersion).toBe(1);
     expect(info.jsRuntime).toBe("quickjs-ng");
+    expect(info.sdlVersion).toMatch(/^3\.2\./);
+  });
+
+  it("runs a real SDL3 window + frame loop (--app) with mountNativeApp and worker-thread async fs under SDL_VIDEODRIVER=dummy", async () => {
+    const artifact = resolveNativeHostArtifact();
+    const tmp = mkdtempSync(join(tmpdir(), "sdl-ts-sdl3-app-"));
+
+    try {
+      const assetsDir = join(tmp, "assets");
+      const entryTs = join(tmp, "app.ts");
+      const bundleJs = join(tmp, "app.bundle.js");
+
+      Bun.spawnSync(["mkdir", "-p", assetsDir]);
+      writeFileSync(join(assetsDir, "hello.txt"), "from-sdl3-worker-thread", "utf8");
+
+      const coreSrc = join(import.meta.dir, "..", "src");
+      writeFileSync(
+        entryTs,
+        `
+import { createGame, mountNativeApp, Update, system } from "${join(coreSrc, "app", "index.ts")}";
+import { AssetPlugin, Assets, AssetServer, TextAsset } from "${join(coreSrc, "assets", "index.ts")}";
+import { InputPlugin } from "${join(coreSrc, "input", "index.ts")}";
+import { getNativeHostGlobal } from "${join(coreSrc, "platform", "index.ts")}";
+
+let frames = 0;
+let loadedText = "";
+let handle = 0;
+
+const game = createGame({ mode: "release" })
+  .use(AssetPlugin)
+  .use(InputPlugin)
+  .addSystem(Update, system({ assets: AssetServer, texts: Assets(TextAsset) }, ({ assets, texts }) => {
+    if(frames === 0) {
+      handle = assets.load(TextAsset, "hello.txt");
+    }
+    frames++;
+    const val = texts.get(handle);
+    if(val) loadedText = val;
+  }));
+
+const hooks = mountNativeApp(game);
+const origShutdown = hooks.onShutdown;
+hooks.onShutdown = () => {
+  origShutdown();
+  const host = getNativeHostGlobal();
+  console.log(JSON.stringify({
+    frames,
+    loadedText,
+    sdlVersion: host.sdlVersion,
+    windowSize: host.getWindowSize()
+  }));
+};
+`,
+        "utf8"
+      );
+
+      const buildRes = await Bun.build({
+        entrypoints: [entryTs],
+        outdir: tmp,
+        naming: "app.bundle.js",
+        target: "browser",
+        format: "iife"
+      });
+      expect(buildRes.success).toBe(true);
+
+      const runProc = Bun.spawnSync(
+        [artifact.path, "--assets", assetsDir, "--width", "800", "--height", "600", "--frames", "10", "--app", bundleJs],
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+        }
+      );
+
+      if(runProc.exitCode !== 0) {
+        throw new Error(`SDL3 app mode failed:\n${runProc.stderr.toString("utf8")}`);
+      }
+
+      const out = JSON.parse(runProc.stdout.toString("utf8").trim()) as {
+        frames: number,
+        loadedText: string,
+        sdlVersion: string,
+        windowSize: { width: number, height: number }
+      };
+      expect(out.frames).toBe(10);
+      expect(out.loadedText).toBe("from-sdl3-worker-thread");
+      expect(out.sdlVersion).toMatch(/^3\.2\./);
+      expect(out.windowSize).toEqual({ width: 800, height: 600 });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("executes a bundled sdl-ts ECS + Transform + Assets game inside quickjs-ng with zero-copy buffer handoff and sandboxed fs", async () => {

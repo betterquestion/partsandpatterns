@@ -5,6 +5,7 @@ import {
   World,
   type ResourceToken
 } from "../ecs/index.ts";
+import { PlatformResource, type PlatformInputEvent } from "../platform/index.ts";
 import { FixedClock, FixedTime, RealClock, RealTime, Time, VirtualClock } from "../time/index.ts";
 import { ErrorHandler, isDevOverlayHandler, type ErrorHandlerFn, type ErrorSource } from "./errors.ts";
 import { EventReader, Events, EventWriter, type EventToken } from "./events.ts";
@@ -560,4 +561,33 @@ export class Game {
 
 export function createGame(options?: GameOptions): Game {
   return new Game(options);
+}
+
+export interface NativeAppHooks {
+  onFrame(dt: number, events: readonly PlatformInputEvent[]): void,
+  onShutdown(): void
+}
+
+/** Mounts a `Game` onto `globalThis.__sdlTsApp` for the native SDL3 + quickjs-ng host frame loop. */
+export function mountNativeApp(game: Game): NativeAppHooks {
+  if(!game.isStarted) {
+    game.start();
+  }
+  const hooks: NativeAppHooks = {
+    onFrame(dt: number, events: readonly PlatformInputEvent[]) {
+      const plat = game.world.getResource(PlatformResource);
+      if(plat) {
+        for(let i = 0; i < events.length; i++) {
+          plat.input.push(events[i]!);
+        }
+        plat.httpBridge.pump();
+      }
+      game.frame(dt);
+    },
+    onShutdown() {
+      game.destroy();
+    }
+  };
+  (globalThis as { __sdlTsApp?: NativeAppHooks }).__sdlTsApp = hooks;
+  return hooks;
 }

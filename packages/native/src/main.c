@@ -1,5 +1,9 @@
 #include "sdl_ts_host.h"
+#include "sdl_ts_plugin_loader.h"
+#include "sdl_ts_worker_io.h"
+
 #include "quickjs.h"
+#include <SDL3/SDL.h>
 
 #include <errno.h>
 #include <stdbool.h>
@@ -15,12 +19,31 @@
 #define sdlts_mkdir(path) mkdir((path), 0755)
 #endif
 
+#define MAX_PENDING_FS 128
+
+typedef struct PendingFsPromise {
+  uint32_t request_id;
+  JSValue resolve_fn;
+  JSValue reject_fn;
+  bool active;
+} PendingFsPromise;
+
 typedef struct HostState {
   char asset_root[1024];
   char save_root[1024];
+  SDL_Window *window;
+  bool quit_requested;
+  uint32_t next_req_id;
+  PendingFsPromise pending_fs[MAX_PENDING_FS];
 } HostState;
 
-static HostState g_host = { ".", ".sdl-ts-save" };
+static HostState g_host = {
+  .asset_root = ".",
+  .save_root = ".sdl-ts-save",
+  .window = NULL,
+  .quit_requested = false,
+  .next_req_id = 1
+};
 
 static bool is_safe_rel_path(const char *rel) {
   if (!rel || rel[0] == '\0') return false;
@@ -75,6 +98,19 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
   return buf;
 }
 
+static JSValue make_uint8_array(JSContext *ctx, const uint8_t *data, size_t len) {
+  JSValue ab = JS_NewArrayBufferCopy(ctx, data, len);
+  if (JS_IsException(ab)) return ab;
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue u8_ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
+  JS_FreeValue(ctx, global);
+  JSValue args[1] = { ab };
+  JSValue u8 = JS_CallConstructor(ctx, u8_ctor, 1, args);
+  JS_FreeValue(ctx, u8_ctor);
+  JS_FreeValue(ctx, ab);
+  return u8;
+}
+
 static JSValue js_console_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
   (void)this_val;
   FILE *stream = magic == 0 ? stdout : stderr;
@@ -105,16 +141,8 @@ static JSValue js_fs_read_bytes_from(JSContext *ctx, const char *root, JSValueCo
   if (!data) {
     return JS_ThrowReferenceError(ctx, "File not found: %s", full);
   }
-  JSValue ab = JS_NewArrayBufferCopy(ctx, data, len);
+  JSValue u8 = make_uint8_array(ctx, data, len);
   free(data);
-  if (JS_IsException(ab)) return ab;
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue u8_ctor = JS_GetPropertyStr(ctx, global, "Uint8Array");
-  JS_FreeValue(ctx, global);
-  JSValue args[1] = { ab };
-  JSValue u8 = JS_CallConstructor(ctx, u8_ctor, 1, args);
-  JS_FreeValue(ctx, u8_ctor);
-  JS_FreeValue(ctx, ab);
   return u8;
 }
 
@@ -148,6 +176,50 @@ static JSValue js_fs_read_asset_text(JSContext *ctx, JSValueConst this_val, int 
   (void)this_val;
   if (argc < 1) return JS_ThrowTypeError(ctx, "readAssetText requires a path");
   return js_fs_read_text_from(ctx, g_host.asset_root, argv[0]);
+}
+
+static JSValue js_fs_read_asset_bytes_async(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_ThrowTypeError(ctx, "readAssetBytesAsync requires a path");
+  const char *rel = JS_ToCString(ctx, argv[0]);
+  if (!rel) return JS_EXCEPTION;
+  char full[1024];
+  if (!join_sandbox_path(g_host.asset_root, rel, full, sizeof(full))) {
+    JS_FreeCString(ctx, rel);
+    return JS_ThrowRangeError(ctx, "Invalid or unsafe sandbox path");
+  }
+  JS_FreeCString(ctx, rel);
+
+  int slot = -1;
+  for (int i = 0; i < MAX_PENDING_FS; i++) {
+    if (!g_host.pending_fs[i].active) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    return JS_ThrowInternalError(ctx, "Too many concurrent async fs requests");
+  }
+
+  JSValue funcs[2];
+  JSValue promise = JS_NewPromiseCapability(ctx, funcs);
+  if (JS_IsException(promise)) return promise;
+
+  uint32_t req_id = g_host.next_req_id++;
+  g_host.pending_fs[slot].request_id = req_id;
+  g_host.pending_fs[slot].resolve_fn = funcs[0];
+  g_host.pending_fs[slot].reject_fn = funcs[1];
+  g_host.pending_fs[slot].active = true;
+
+  if (!worker_io_enqueue_fs_read(req_id, full)) {
+    JS_FreeValue(ctx, funcs[0]);
+    JS_FreeValue(ctx, funcs[1]);
+    g_host.pending_fs[slot].active = false;
+    JS_FreeValue(ctx, promise);
+    return JS_ThrowInternalError(ctx, "Worker I/O queue full");
+  }
+
+  return promise;
 }
 
 static JSValue js_fs_asset_exists(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -217,7 +289,36 @@ static JSValue js_fs_write_save_bytes(JSContext *ctx, JSValueConst this_val, int
   return JS_UNDEFINED;
 }
 
-/** Zero-copy ArrayBuffer verification helper: sums Float32Array directly in C via JS_GetArrayBuffer. */
+static JSValue js_http_request(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 2) return JS_ThrowTypeError(ctx, "http.request requires (method, url)");
+  const char *method = JS_ToCString(ctx, argv[0]);
+  const char *url = JS_ToCString(ctx, argv[1]);
+  if (!method || !url) {
+    if (method) JS_FreeCString(ctx, method);
+    if (url) JS_FreeCString(ctx, url);
+    return JS_EXCEPTION;
+  }
+  uint32_t req_id = g_host.next_req_id++;
+  bool ok = worker_io_enqueue_http(req_id, method, url);
+  JS_FreeCString(ctx, method);
+  JS_FreeCString(ctx, url);
+  if (!ok) {
+    return JS_ThrowInternalError(ctx, "HTTP worker queue full");
+  }
+  return JS_NewUint32(ctx, req_id);
+}
+
+static JSValue js_http_cancel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  uint32_t req_id = 0;
+  if (JS_ToUint32(ctx, &req_id, argv[0]) == 0) {
+    worker_io_cancel(req_id);
+  }
+  return JS_UNDEFINED;
+}
+
 static JSValue js_sum_f32_buffer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 1) return JS_ThrowTypeError(ctx, "sumFloat32Buffer requires a Float32Array");
@@ -242,6 +343,88 @@ static JSValue js_sum_f32_buffer(JSContext *ctx, JSValueConst this_val, int argc
   return JS_NewFloat64(ctx, sum);
 }
 
+static JSValue js_request_quit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)ctx; (void)this_val; (void)argc; (void)argv;
+  g_host.quit_requested = true;
+  return JS_UNDEFINED;
+}
+
+static JSValue js_get_window_size(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  int w = 0, h = 0;
+  if (g_host.window) {
+    SDL_GetWindowSize(g_host.window, &w, &h);
+  }
+  JSValue obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+  JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+  return obj;
+}
+
+static void pump_worker_completions(JSContext *ctx, JSValue http_completions_arr) {
+  WorkerCompletion comp;
+  uint32_t http_idx = 0;
+  while (worker_io_pop_completion(&comp)) {
+    if (comp.kind == WORKER_TASK_FS_READ) {
+      for (int i = 0; i < MAX_PENDING_FS; i++) {
+        if (g_host.pending_fs[i].active && g_host.pending_fs[i].request_id == comp.request_id) {
+          JSValue res_fn = g_host.pending_fs[i].resolve_fn;
+          JSValue rej_fn = g_host.pending_fs[i].reject_fn;
+          g_host.pending_fs[i].active = false;
+
+          if (comp.ok) {
+            JSValue u8 = make_uint8_array(ctx, comp.data, comp.data_len);
+            JSValue ret = JS_Call(ctx, res_fn, JS_UNDEFINED, 1, &u8);
+            JS_FreeValue(ctx, ret);
+            JS_FreeValue(ctx, u8);
+          } else {
+            JSValue err = JS_NewString(ctx, comp.error);
+            JSValue ret = JS_Call(ctx, rej_fn, JS_UNDEFINED, 1, &err);
+            JS_FreeValue(ctx, ret);
+            JS_FreeValue(ctx, err);
+          }
+          JS_FreeValue(ctx, res_fn);
+          JS_FreeValue(ctx, rej_fn);
+          break;
+        }
+      }
+    } else if (comp.kind == WORKER_TASK_HTTP_REQ && !JS_IsUndefined(http_completions_arr)) {
+      JSValue item = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, item, "requestId", JS_NewUint32(ctx, comp.request_id));
+      if (comp.ok) {
+        JS_SetPropertyStr(ctx, item, "status", JS_NewInt32(ctx, comp.http_status));
+        JS_SetPropertyStr(ctx, item, "body", make_uint8_array(ctx, comp.data ? comp.data : (const uint8_t *)"", comp.data_len));
+      } else {
+        JS_SetPropertyStr(ctx, item, "error", JS_NewString(ctx, comp.error));
+      }
+      JS_SetPropertyUint32(ctx, http_completions_arr, http_idx++, item);
+    }
+    worker_completion_free(&comp);
+  }
+}
+
+static JSValue js_http_poll(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  JSValue arr = JS_NewArray(ctx);
+  pump_worker_completions(ctx, arr);
+  return arr;
+}
+
+static void free_pending_fs_promises(JSContext *ctx) {
+  for (int i = 0; i < MAX_PENDING_FS; i++) {
+    if (g_host.pending_fs[i].active) {
+      JS_FreeValue(ctx, g_host.pending_fs[i].resolve_fn);
+      JS_FreeValue(ctx, g_host.pending_fs[i].reject_fn);
+      g_host.pending_fs[i].active = false;
+    }
+  }
+}
+
+static void format_sdl_version(char *buf, size_t size) {
+  int ver = SDL_GetVersion();
+  snprintf(buf, size, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver));
+}
+
 static void install_host_bindings(JSContext *ctx) {
   JSValue global = JS_GetGlobalObject(ctx);
 
@@ -251,18 +434,31 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, console_obj, "error", JS_NewCFunctionMagic(ctx, js_console_print, "error", 1, JS_CFUNC_generic_magic, 1));
   JS_SetPropertyStr(ctx, global, "console", console_obj);
 
+  char sdl_ver[32];
+  format_sdl_version(sdl_ver, sizeof(sdl_ver));
+
   JSValue host_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, host_obj, "abiVersion", JS_NewInt32(ctx, SDL_TS_ABI_VERSION));
   JS_SetPropertyStr(ctx, host_obj, "jsRuntime", JS_NewString(ctx, "quickjs-ng"));
+  JS_SetPropertyStr(ctx, host_obj, "sdlVersion", JS_NewString(ctx, sdl_ver));
   JS_SetPropertyStr(ctx, host_obj, "sumFloat32Buffer", JS_NewCFunction(ctx, js_sum_f32_buffer, "sumFloat32Buffer", 1));
+  JS_SetPropertyStr(ctx, host_obj, "requestQuit", JS_NewCFunction(ctx, js_request_quit, "requestQuit", 0));
+  JS_SetPropertyStr(ctx, host_obj, "getWindowSize", JS_NewCFunction(ctx, js_get_window_size, "getWindowSize", 0));
 
   JSValue fs_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, fs_obj, "readAssetBytes", JS_NewCFunction(ctx, js_fs_read_asset_bytes, "readAssetBytes", 1));
   JS_SetPropertyStr(ctx, fs_obj, "readAssetText", JS_NewCFunction(ctx, js_fs_read_asset_text, "readAssetText", 1));
+  JS_SetPropertyStr(ctx, fs_obj, "readAssetBytesAsync", JS_NewCFunction(ctx, js_fs_read_asset_bytes_async, "readAssetBytesAsync", 1));
   JS_SetPropertyStr(ctx, fs_obj, "assetExists", JS_NewCFunction(ctx, js_fs_asset_exists, "assetExists", 1));
   JS_SetPropertyStr(ctx, fs_obj, "readSaveBytes", JS_NewCFunction(ctx, js_fs_read_save_bytes, "readSaveBytes", 1));
   JS_SetPropertyStr(ctx, fs_obj, "writeSaveBytes", JS_NewCFunction(ctx, js_fs_write_save_bytes, "writeSaveBytes", 2));
   JS_SetPropertyStr(ctx, host_obj, "fs", fs_obj);
+
+  JSValue http_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, http_obj, "request", JS_NewCFunction(ctx, js_http_request, "request", 2));
+  JS_SetPropertyStr(ctx, http_obj, "poll", JS_NewCFunction(ctx, js_http_poll, "poll", 0));
+  JS_SetPropertyStr(ctx, http_obj, "cancel", JS_NewCFunction(ctx, js_http_cancel, "cancel", 1));
+  JS_SetPropertyStr(ctx, host_obj, "http", http_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);
@@ -299,16 +495,63 @@ static int drain_microtasks(JSRuntime *rt) {
   return 0;
 }
 
-static int eval_script(const char *code, size_t len, const char *filename) {
-  JSRuntime *rt = JS_NewRuntime();
-  if (!rt) {
-    fprintf(stderr, "Failed to allocate QuickJS runtime\n");
+static JSValue poll_sdl_events_to_js(JSContext *ctx) {
+  JSValue arr = JS_NewArray(ctx);
+  uint32_t idx = 0;
+  SDL_Event ev;
+  while (SDL_PollEvent(&ev)) {
+    if (ev.type == SDL_EVENT_QUIT) {
+      g_host.quit_requested = true;
+      continue;
+    }
+    if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
+      JSValue obj = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, obj, "kind", JS_NewString(ctx, ev.type == SDL_EVENT_KEY_DOWN ? "keyDown" : "keyUp"));
+      JS_SetPropertyStr(ctx, obj, "scanCode", JS_NewString(ctx, SDL_GetScancodeName(ev.key.scancode)));
+      JS_SetPropertyStr(ctx, obj, "keyCode", JS_NewString(ctx, SDL_GetKeyName(ev.key.key)));
+      JS_SetPropertyStr(ctx, obj, "repeat", JS_NewBool(ctx, ev.key.repeat));
+      JS_SetPropertyUint32(ctx, arr, idx++, obj);
+    } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+      JSValue obj = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, obj, "kind", JS_NewString(ctx, "mouseMove"));
+      JS_SetPropertyStr(ctx, obj, "x", JS_NewFloat64(ctx, ev.motion.x));
+      JS_SetPropertyStr(ctx, obj, "y", JS_NewFloat64(ctx, ev.motion.y));
+      JS_SetPropertyStr(ctx, obj, "deltaX", JS_NewFloat64(ctx, ev.motion.xrel));
+      JS_SetPropertyStr(ctx, obj, "deltaY", JS_NewFloat64(ctx, ev.motion.yrel));
+      JS_SetPropertyUint32(ctx, arr, idx++, obj);
+    } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+      const char *btn = "left";
+      if (ev.button.button == SDL_BUTTON_RIGHT) btn = "right";
+      else if (ev.button.button == SDL_BUTTON_MIDDLE) btn = "middle";
+      else if (ev.button.button == SDL_BUTTON_X1) btn = "x1";
+      else if (ev.button.button == SDL_BUTTON_X2) btn = "x2";
+      JSValue obj = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, obj, "kind", JS_NewString(ctx, ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? "mouseButtonDown" : "mouseButtonUp"));
+      JS_SetPropertyStr(ctx, obj, "button", JS_NewString(ctx, btn));
+      JS_SetPropertyUint32(ctx, arr, idx++, obj);
+    } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+      JSValue obj = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, obj, "kind", JS_NewString(ctx, "mouseWheel"));
+      JS_SetPropertyStr(ctx, obj, "deltaX", JS_NewFloat64(ctx, ev.wheel.x));
+      JS_SetPropertyStr(ctx, obj, "deltaY", JS_NewFloat64(ctx, ev.wheel.y));
+      JS_SetPropertyUint32(ctx, arr, idx++, obj);
+    }
+  }
+  return arr;
+}
+
+static int run_script_mode(const char *code, size_t len, const char *filename) {
+  if (!worker_io_init()) {
+    fprintf(stderr, "Failed to initialize worker I/O thread\n");
     return 1;
   }
-  JSContext *ctx = JS_NewContext(rt);
-  if (!ctx) {
-    JS_FreeRuntime(rt);
-    fprintf(stderr, "Failed to allocate QuickJS context\n");
+
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
+  if (!rt || !ctx) {
+    if (ctx) JS_FreeContext(ctx);
+    if (rt) JS_FreeRuntime(rt);
+    worker_io_shutdown();
     return 1;
   }
 
@@ -321,24 +564,154 @@ static int eval_script(const char *code, size_t len, const char *filename) {
     exit_code = 1;
   } else {
     JS_FreeValue(ctx, res);
+    for (int spins = 0; spins < 500; spins++) {
+      pump_worker_completions(ctx, JS_UNDEFINED);
+      if (drain_microtasks(rt) != 0) {
+        exit_code = 1;
+        break;
+      }
+      if (!worker_io_has_pending()) break;
+      SDL_Delay(1);
+    }
+  }
+
+  free_pending_fs_promises(ctx);
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+  worker_io_shutdown();
+  return exit_code;
+}
+
+static int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames) {
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
+    fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+    return 1;
+  }
+  if (!worker_io_init()) {
+    SDL_Quit();
+    return 1;
+  }
+
+  g_host.window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
+  if (!g_host.window) {
+    fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+    worker_io_shutdown();
+    SDL_Quit();
+    return 1;
+  }
+
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
+  if (!rt || !ctx) {
+    if (ctx) JS_FreeContext(ctx);
+    if (rt) JS_FreeRuntime(rt);
+    SDL_DestroyWindow(g_host.window);
+    g_host.window = NULL;
+    worker_io_shutdown();
+    SDL_Quit();
+    return 1;
+  }
+
+  install_host_bindings(ctx);
+
+  int exit_code = 0;
+  JSValue eval_res = JS_Eval(ctx, code, len, filename, JS_EVAL_TYPE_GLOBAL);
+  if (JS_IsException(eval_res)) {
+    dump_js_exception(ctx);
+    exit_code = 1;
+  } else {
+    JS_FreeValue(ctx, eval_res);
     if (drain_microtasks(rt) != 0) {
       exit_code = 1;
     }
   }
 
+  JSValue global = JS_GetGlobalObject(ctx);
+  JSValue app_obj = JS_GetPropertyStr(ctx, global, "__sdlTsApp");
+  JSValue on_frame = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onFrame") : JS_UNDEFINED;
+  JSValue on_shutdown = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onShutdown") : JS_UNDEFINED;
+
+  uint64_t freq = SDL_GetPerformanceFrequency();
+  uint64_t last_counter = SDL_GetPerformanceCounter();
+  int frame_count = 0;
+
+  while (exit_code == 0 && !g_host.quit_requested) {
+    if (max_frames > 0 && frame_count >= max_frames) break;
+
+    uint64_t now = SDL_GetPerformanceCounter();
+    double dt = freq > 0 ? (double)(now - last_counter) / (double)freq : (1.0 / 60.0);
+    if (dt <= 0.0 || dt > 0.25) dt = 1.0 / 60.0;
+    last_counter = now;
+
+    pump_worker_completions(ctx, JS_UNDEFINED);
+    JSValue events = poll_sdl_events_to_js(ctx);
+
+    if (JS_IsFunction(ctx, on_frame)) {
+      JSValue args[2] = { JS_NewFloat64(ctx, dt), events };
+      JSValue r = JS_Call(ctx, on_frame, app_obj, 2, args);
+      JS_FreeValue(ctx, args[0]);
+      if (JS_IsException(r)) {
+        dump_js_exception(ctx);
+        exit_code = 1;
+      } else {
+        JS_FreeValue(ctx, r);
+      }
+    }
+    JS_FreeValue(ctx, events);
+
+    if (exit_code == 0 && drain_microtasks(rt) != 0) {
+      exit_code = 1;
+    }
+
+    frame_count++;
+    if (max_frames <= 0) {
+      SDL_Delay(1);
+    }
+  }
+
+  if (exit_code == 0 && JS_IsFunction(ctx, on_shutdown)) {
+    JSValue r = JS_Call(ctx, on_shutdown, app_obj, 0, NULL);
+    if (JS_IsException(r)) {
+      dump_js_exception(ctx);
+      exit_code = 1;
+    } else {
+      JS_FreeValue(ctx, r);
+    }
+    drain_microtasks(rt);
+  }
+
+  JS_FreeValue(ctx, on_shutdown);
+  JS_FreeValue(ctx, on_frame);
+  JS_FreeValue(ctx, app_obj);
+  JS_FreeValue(ctx, global);
+
+  free_pending_fs_promises(ctx);
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
+
+  SDL_DestroyWindow(g_host.window);
+  g_host.window = NULL;
+  worker_io_shutdown();
+  SDL_Quit();
   return exit_code;
 }
 
 static void print_usage(void) {
-  printf("sdl-ts-host %s (ABI v%d, quickjs-ng)\n", SDL_TS_HOST_VERSION, SDL_TS_ABI_VERSION);
-  printf("Usage: sdl-ts-host [--version | --abi-version | --info | --eval <code> | --run <file>] [--assets <dir>] [--save-dir <dir>]\n");
+  char sdl_ver[32];
+  format_sdl_version(sdl_ver, sizeof(sdl_ver));
+  printf("sdl-ts-host %s (ABI v%d, quickjs-ng, SDL %s)\n", SDL_TS_HOST_VERSION, SDL_TS_ABI_VERSION, sdl_ver);
+  printf("Usage: sdl-ts-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
+  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--width <w>] [--height <h>] [--title <t>]\n");
 }
 
 int main(int argc, char **argv) {
   const char *eval_code = NULL;
   const char *run_path = NULL;
+  const char *app_path = NULL;
+  const char *title = "sdl-ts";
+  int width = 1280;
+  int height = 720;
+  int max_frames = 0;
 
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--version") == 0) {
@@ -350,10 +723,14 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (strcmp(argv[i], "--info") == 0) {
+      char sdl_ver[32];
+      format_sdl_version(sdl_ver, sizeof(sdl_ver));
       printf(
-        "{\"version\":\"%s\",\"abiVersion\":%d,\"jsRuntime\":\"quickjs-ng\"}\n",
+        "{\"version\":\"%s\",\"abiVersion\":%d,\"jsRuntime\":\"quickjs-ng\",\"sdlVersion\":\"%s\",\"hasCurl\":%s}\n",
         SDL_TS_HOST_VERSION,
-        SDL_TS_ABI_VERSION
+        SDL_TS_ABI_VERSION,
+        sdl_ver,
+        SDL_TS_HAS_CURL ? "true" : "false"
       );
       return 0;
     }
@@ -365,6 +742,26 @@ int main(int argc, char **argv) {
       snprintf(g_host.save_root, sizeof(g_host.save_root), "%s", argv[++i]);
       continue;
     }
+    if (strcmp(argv[i], "--plugin") == 0 && i + 1 < argc) {
+      if (!sdlts_plugins_load(argv[++i])) return 1;
+      continue;
+    }
+    if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+      max_frames = atoi(argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+      width = atoi(argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+      height = atoi(argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
+      title = argv[++i];
+      continue;
+    }
     if (strcmp(argv[i], "--eval") == 0 && i + 1 < argc) {
       eval_code = argv[++i];
       continue;
@@ -373,24 +770,39 @@ int main(int argc, char **argv) {
       run_path = argv[++i];
       continue;
     }
+    if (strcmp(argv[i], "--app") == 0 && i + 1 < argc) {
+      app_path = argv[++i];
+      continue;
+    }
   }
 
+  int rc = 0;
   if (eval_code) {
-    return eval_script(eval_code, strlen(eval_code), "<eval>");
-  }
-
-  if (run_path) {
+    rc = run_script_mode(eval_code, strlen(eval_code), "<eval>");
+  } else if (run_path) {
     size_t len = 0;
     uint8_t *code = read_file_all(run_path, &len);
     if (!code) {
       fprintf(stderr, "Failed to read script: %s\n", run_path);
-      return 1;
+      rc = 1;
+    } else {
+      rc = run_script_mode((const char *)code, len, run_path);
+      free(code);
     }
-    int rc = eval_script((const char *)code, len, run_path);
-    free(code);
-    return rc;
+  } else if (app_path) {
+    size_t len = 0;
+    uint8_t *code = read_file_all(app_path, &len);
+    if (!code) {
+      fprintf(stderr, "Failed to read app script: %s\n", app_path);
+      rc = 1;
+    } else {
+      rc = run_sdl_app_mode((const char *)code, len, app_path, width, height, title, max_frames);
+      free(code);
+    }
+  } else {
+    print_usage();
   }
 
-  print_usage();
-  return 0;
+  sdlts_plugins_unload_all();
+  return rc;
 }

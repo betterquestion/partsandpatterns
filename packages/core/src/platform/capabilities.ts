@@ -1,7 +1,7 @@
 import { defineResource } from "../ecs/index.ts";
-import { getNativeHostGlobal, MemoryFilesystem, NativeHostFilesystem, type PlatformFilesystem } from "./fs.ts";
+import { getNativeHostGlobal, MemoryFilesystem, NativeHostFilesystem, type NativeHostHttpBinding, type PlatformFilesystem } from "./fs.ts";
 import { AppLifecyclePhase, CursorMode, type AppLifecyclePhaseValue, type CursorModeValue } from "./generated/abi.ts";
-import { createHttpBridge, MockHttp, type HttpBridge, type PlatformHttp } from "./http.ts";
+import { createHttpBridge, MockHttp, type HttpBridge, type HttpCompletion, type HttpRequestOptions, type PlatformHttp } from "./http.ts";
 
 export interface PlatformApplication {
   phase: AppLifecyclePhaseValue,
@@ -164,14 +164,62 @@ export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): P
   };
 }
 
+class NativeHostHttp implements PlatformHttp {
+  private readonly binding: NativeHostHttpBinding;
+
+  constructor(binding: NativeHostHttpBinding) {
+    this.binding = binding;
+  }
+
+  request(options: HttpRequestOptions): number {
+    return this.binding.request(options.method ?? "GET", options.url);
+  }
+
+  poll(): readonly HttpCompletion[] {
+    const raw = this.binding.poll();
+    const out: HttpCompletion[] = [];
+    for(let i = 0; i < raw.length; i++) {
+      const item = raw[i]!;
+      if(item.error !== undefined) {
+        out.push({ requestId: item.requestId, error: new Error(item.error) });
+      } else {
+        out.push({
+          requestId: item.requestId,
+          response: {
+            status: item.status ?? 200,
+            statusText: "",
+            headers: {},
+            body: item.body ?? new Uint8Array(0)
+          }
+        });
+      }
+    }
+    return out;
+  }
+
+  cancel(requestId: number): void {
+    this.binding.cancel(requestId);
+  }
+}
+
 /** Creates a Platform wired to `globalThis.__sdlTsHost` when running inside the quickjs-ng native host, or headless otherwise. */
 export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions): Platform {
   const native = getNativeHostGlobal();
   if(native) {
-    return createHeadlessPlatform({
+    const winSize = native.getWindowSize?.();
+    const plat = createHeadlessPlatform({
       ...fallbackOptions,
-      fs: new NativeHostFilesystem(native.fs)
+      width: winSize && winSize.width > 0 ? winSize.width : fallbackOptions?.width,
+      height: winSize && winSize.height > 0 ? winSize.height : fallbackOptions?.height,
+      fs: new NativeHostFilesystem(native.fs),
+      http: native.http ? new NativeHostHttp(native.http) : fallbackOptions?.http
     });
+    const baseQuit = plat.application.requestQuit.bind(plat.application);
+    plat.application.requestQuit = () => {
+      baseQuit();
+      native.requestQuit?.();
+    };
+    return plat;
   }
   return createHeadlessPlatform(fallbackOptions);
 }
