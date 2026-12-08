@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -123,6 +124,45 @@ function parseArgs(argv: readonly string[]): CliArgs {
     printSummary,
     watch: watchMode
   };
+}
+
+function resolveNativePluginPath(rootDir: string, spec: string): string {
+  const direct = resolve(rootDir, spec);
+  if(spec.startsWith(".") || spec.startsWith("/") || existsSync(direct)) {
+    return direct;
+  }
+
+  const req = createRequire(join(rootDir, "package.json"));
+  let pkgJsonPath: string;
+  try {
+    pkgJsonPath = req.resolve(`${spec}/package.json`);
+  } catch {
+    throw new Error(`[tsdl] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
+  }
+
+  const pkgDir = dirname(pkgJsonPath);
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
+    sdlTs?: { nativePlugin?: string | Record<string, string> }
+  };
+  const entry = pkg.sdlTs?.nativePlugin;
+  let relLib: string | undefined;
+  if(typeof entry === "string") {
+    relLib = entry;
+  } else if(entry && typeof entry === "object") {
+    relLib = entry[process.platform];
+  }
+  if(!relLib) {
+    throw new Error(
+      `[tsdl] Package "${spec}" does not declare "sdlTs.nativePlugin" for platform "${process.platform}" in package.json`
+    );
+  }
+  const resolved = resolve(pkgDir, relLib);
+  if(!existsSync(resolved)) {
+    throw new Error(
+      `[tsdl] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
+    );
+  }
+  return resolved;
 }
 
 async function loadProjectConfig(rootDir: string): Promise<TsdlConfig> {
@@ -318,7 +358,7 @@ hooks.onShutdown = () => {
       hostArgs.push("--frames", String(args.frames));
     }
     for(const plugin of plugins) {
-      hostArgs.push("--plugin", resolve(args.rootDir, plugin));
+      hostArgs.push("--plugin", resolveNativePluginPath(args.rootDir, plugin));
     }
 
     if(!args.watch) {

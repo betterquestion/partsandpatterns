@@ -125,12 +125,24 @@ export interface NativeHostHttpBinding {
   cancel(requestId: number): void
 }
 
+export interface NativeHostAddonsBinding {
+  has(name: string): boolean,
+  list(): readonly string[],
+  invoke(
+    name: string,
+    op: number,
+    inBuf?: ArrayBuffer | ArrayBufferView | null,
+    outBuf?: ArrayBuffer | ArrayBufferView | null
+  ): number
+}
+
 export interface NativeHostGlobal {
   readonly abiVersion: number,
   readonly jsRuntime: string,
   readonly sdlVersion?: string,
   readonly fs: NativeHostFsBinding,
   readonly http?: NativeHostHttpBinding,
+  readonly addons?: NativeHostAddonsBinding,
   requestQuit?(): void,
   getWindowSize?(): { readonly width: number, readonly height: number },
   sumFloat32Buffer(buf: Float32Array): number

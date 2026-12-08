@@ -828,6 +828,91 @@ static JSValue js_audio_set_paused(JSContext *ctx, JSValueConst this_val, int ar
   return JS_UNDEFINED;
 }
 
+static uint8_t *get_mut_byte_view(JSContext *ctx, JSValueConst val, JSValue *out_ab, size_t *out_len) {
+  *out_ab = JS_UNDEFINED;
+  *out_len = 0;
+  if (JS_IsNull(val) || JS_IsUndefined(val)) {
+    return NULL;
+  }
+  size_t byte_offset = 0, byte_len = 0, bpe = 0;
+  JSValue ab = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_len, &bpe);
+  if (!JS_IsException(ab)) {
+    size_t ab_size = 0;
+    uint8_t *raw = JS_GetArrayBuffer(ctx, &ab_size, ab);
+    if (!raw) {
+      JS_FreeValue(ctx, ab);
+      return NULL;
+    }
+    *out_ab = ab;
+    *out_len = byte_len;
+    return raw + byte_offset;
+  }
+  /* Clear exception from JS_GetTypedArrayBuffer and try raw ArrayBuffer */
+  JS_FreeValue(ctx, JS_GetException(ctx));
+  size_t ab_size = 0;
+  uint8_t *raw = JS_GetArrayBuffer(ctx, &ab_size, val);
+  if (!raw) {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return NULL;
+  }
+  *out_len = ab_size;
+  return raw;
+}
+
+static JSValue js_addons_has(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_FALSE;
+  const char *name = JS_ToCString(ctx, argv[0]);
+  if (!name) return JS_EXCEPTION;
+  bool found = sdlts_plugins_has_addon(name);
+  JS_FreeCString(ctx, name);
+  return JS_NewBool(ctx, found);
+}
+
+static JSValue js_addons_list(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  JSValue arr = JS_NewArray(ctx);
+  int count = sdlts_plugins_addon_count();
+  for (int i = 0; i < count; i++) {
+    const char *name = sdlts_plugins_addon_name(i);
+    if (name) {
+      JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewString(ctx, name));
+    }
+  }
+  return arr;
+}
+
+static JSValue js_addons_invoke(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 2) return JS_ThrowTypeError(ctx, "addons.invoke(name, op, inBuf?, outBuf?) requires name and op");
+  const char *name = JS_ToCString(ctx, argv[0]);
+  if (!name) return JS_EXCEPTION;
+  uint32_t op = 0;
+  if (JS_ToUint32(ctx, &op, argv[1]) != 0) {
+    JS_FreeCString(ctx, name);
+    return JS_EXCEPTION;
+  }
+
+  JSValue in_ab = JS_UNDEFINED;
+  JSValue out_ab = JS_UNDEFINED;
+  size_t in_len = 0;
+  size_t out_cap = 0;
+  const uint8_t *in_ptr = argc >= 3 ? get_mut_byte_view(ctx, argv[2], &in_ab, &in_len) : NULL;
+  uint8_t *out_ptr = argc >= 4 ? get_mut_byte_view(ctx, argv[3], &out_ab, &out_cap) : NULL;
+
+  size_t written = 0;
+  int rc = sdlts_plugins_invoke_addon(name, op, in_ptr, in_len, out_ptr, out_cap, &written);
+
+  JS_FreeCString(ctx, name);
+  if (!JS_IsUndefined(in_ab)) JS_FreeValue(ctx, in_ab);
+  if (!JS_IsUndefined(out_ab)) JS_FreeValue(ctx, out_ab);
+
+  if (rc < 0) {
+    return JS_NewInt32(ctx, rc);
+  }
+  return JS_NewInt64(ctx, (int64_t)written);
+}
+
 static void format_sdl_version(char *buf, size_t size) {
   int ver = SDL_GetVersion();
   snprintf(buf, size, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver));
@@ -897,6 +982,12 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, audio_obj, "stop", JS_NewCFunction(ctx, js_audio_stop, "stop", 1));
   JS_SetPropertyStr(ctx, audio_obj, "setPaused", JS_NewCFunction(ctx, js_audio_set_paused, "setPaused", 1));
   JS_SetPropertyStr(ctx, host_obj, "audio", audio_obj);
+
+  JSValue addons_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, addons_obj, "has", JS_NewCFunction(ctx, js_addons_has, "has", 1));
+  JS_SetPropertyStr(ctx, addons_obj, "list", JS_NewCFunction(ctx, js_addons_list, "list", 0));
+  JS_SetPropertyStr(ctx, addons_obj, "invoke", JS_NewCFunction(ctx, js_addons_invoke, "invoke", 4));
+  JS_SetPropertyStr(ctx, host_obj, "addons", addons_obj);
 
   JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
   JS_FreeValue(ctx, global);

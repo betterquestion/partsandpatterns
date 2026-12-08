@@ -5,6 +5,7 @@ export {
   getNativeHostGlobal,
   MemoryFilesystem,
   NativeHostFilesystem,
+  type NativeHostAddonsBinding,
   type NativeHostFsBinding,
   type NativeHostGlobal,
   type PlatformFilesystem

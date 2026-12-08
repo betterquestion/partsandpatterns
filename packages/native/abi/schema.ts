@@ -28,7 +28,9 @@ export const ABI_SCHEMA = {
         { name: "Input", value: 5 },
         { name: "Filesystem", value: 6 },
         { name: "Http", value: 7 },
-        { name: "Audio", value: 8 }
+        { name: "Audio", value: 8 },
+        { name: "Physics2D", value: 9 },
+        { name: "Physics3D", value: 10 }
       ]
     },
     {

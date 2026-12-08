@@ -14,7 +14,9 @@ typedef enum SdlTsCapabilityId {
   SDL_TS_CAP_INPUT = 5,
   SDL_TS_CAP_FILESYSTEM = 6,
   SDL_TS_CAP_HTTP = 7,
-  SDL_TS_CAP_AUDIO = 8
+  SDL_TS_CAP_AUDIO = 8,
+  SDL_TS_CAP_PHYSICS2D = 9,
+  SDL_TS_CAP_PHYSICS3D = 10
 } SdlTsCapabilityId;
 
 typedef enum SdlTsAppLifecyclePhase {
