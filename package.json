@@ -7,15 +7,16 @@
     "examples/*"
   ],
   "scripts": {
-    "build": "bun run build:native && bun --filter sdl-ts build",
+    "build": "bun run build:native && bun run build:physics && bun --filter sdl-ts build",
     "build:native": "bun --filter @sdl-ts/native build",
+    "build:physics": "bun --filter @sdl-ts/physics-2d build && bun --filter @sdl-ts/physics-3d build",
     "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
     "example:basic": "bun --cwd examples/basic tsdl",
     "example:solar-system": "bun --cwd examples/solar-system tsdl",
     "example:sprites-2d": "bun --cwd examples/sprites-2d tsdl",
     "example:materials-gallery": "bun --cwd examples/materials-gallery tsdl",
     "example:ui-audio": "bun --cwd examples/ui-audio tsdl",
-    "test": "bun test packages/core/test",
+    "test": "bun test packages/core/test packages/physics-2d/test packages/physics-3d/test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
     "lint:fix": "bun x oxlint --fix",
