@@ -1,4 +1,4 @@
-#include "sdl_ts_plugin_abi.h"
+#include "parts_and_patterns_plugin_abi.h"
 
 #include <box3d/box3d.h>
 #include <box3d/collision.h>
@@ -9,9 +9,9 @@
 #include <string.h>
 
 #ifdef _WIN32
-#define SDLTS_PLUGIN_EXPORT __declspec(dllexport)
+#define PARTS_AND_PATTERNS_PLUGIN_EXPORT __declspec(dllexport)
 #else
-#define SDLTS_PLUGIN_EXPORT __attribute__((visibility("default")))
+#define PARTS_AND_PATTERNS_PLUGIN_EXPORT __attribute__((visibility("default")))
 #endif
 
 enum Physics3DOp {
@@ -492,8 +492,8 @@ static void physics3d_shutdown(void *user_data) {
   free(st);
 }
 
-SDLTS_PLUGIN_EXPORT int sdlts_plugin_init_v1(const SdlTsHostApi *api) {
-  if (!api || api->abi_version != SDL_TS_SCHEMA_ABI_VERSION || !api->register_js_addon) {
+PARTS_AND_PATTERNS_PLUGIN_EXPORT int parts_and_patterns_plugin_init_v1(const PartsAndPatternsHostApi *api) {
+  if (!api || api->abi_version != PARTS_AND_PATTERNS_SCHEMA_ABI_VERSION || !api->register_js_addon) {
     return -1;
   }
   Physics3DState *st = (Physics3DState *)calloc(1, sizeof(Physics3DState));
@@ -503,7 +503,7 @@ SDLTS_PLUGIN_EXPORT int sdlts_plugin_init_v1(const SdlTsHostApi *api) {
     return -3;
   }
   if (api->register_capability) {
-    api->register_capability(SDL_TS_CAP_PHYSICS3D, (void *)physics3d_invoke);
+    api->register_capability(PARTS_AND_PATTERNS_CAP_PHYSICS3D, (void *)physics3d_invoke);
   }
   return 0;
 }

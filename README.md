@@ -1,6 +1,6 @@
-# `sdl-ts` Architecture Specification
+# `partsandpatterns` Architecture Specification
 
-`sdl-ts` is a data-oriented, ECS-first game engine for TypeScript ("the Bevy of TypeScript") powered by an embeddable QuickJS runtime and an SDL3 native host.
+`partsandpatterns` is a data-oriented, ECS-first game engine for TypeScript ("the Bevy of TypeScript") powered by an embeddable QuickJS runtime and an SDL3 native host.
 
 ## Specification Index
 
@@ -8,7 +8,7 @@
 | :--- | :--- |
 | [ecs-and-app.md](./ecs-and-app.md) | ECS storage, Required Components, Scheduling, States, Events, Time, Fibers, Error Handling |
 | [native-and-platform.md](./native-and-platform.md) | `quickjs-ng`, zero-copy native bulk systems, C↔TS ABI codegen, SDL3 ecosystem, `fetch`/HTTP, Hot-Reload |
-| [math-assets-input.md](./math-assets-input.md) | `sdl-ts/math`, Unified 3D `Transform` hierarchy, `AssetServer`/`Handle<T>`, Multi-device Input & Action Mapping |
+| [math-assets-input.md](./math-assets-input.md) | `partsandpatterns/math`, Unified 3D `Transform` hierarchy, `AssetServer`/`Handle<T>`, Multi-device Input & Action Mapping |
 | [rendering-and-subsystems.md](./rendering-and-subsystems.md) | ECS-driven Render Graph, WGSL shader pipeline, Audio, UI/Text, Physics, Animation, Scenes & Gizmos |
 
 ---
@@ -19,7 +19,7 @@
 | :--- | :--- | :--- |
 | **JS Runtime** | `quickjs-ng` (no JIT) | Console-legal (PS/Xbox/Switch/iOS prohibit `W^X` JIT), tiny binary, deterministic memory, native `Promise`/`async`/`await`. |
 | **Performance Model** | TS SoA ECS + Zero-Copy Native Bulk Systems | Gameplay logic runs in TypeScript; heavy per-entity bulk loops (transform propagation, culling, render extraction, physics, skinning) read/write the ECS's shared `ArrayBuffer` columns directly in C/C++. |
-| **Packaging** | Single `sdl-ts/*` core + optional `@sdl-ts/<extra>` | Subpath exports (`sdl-ts/ecs`, `sdl-ts/render`, etc.) keep core lockstep-versioned and tree-shakable; heavy native addons (e.g., `@sdl-ts/physics-3d`) install independently. |
+| **Packaging** | Single `partsandpatterns/*` core + optional `@partsandpatterns/<extra>` | Subpath exports (`partsandpatterns/ecs`, `partsandpatterns/render`, etc.) keep core lockstep-versioned and tree-shakable; heavy native addons (e.g., `@partsandpatterns/physics-3d`) install independently. |
 | **Native Libraries** | SDL3 ecosystem + pure-C specialty libs | `SDL3`, `SDL3_shadercross`, `SDL3_image`, `SDL3_ttf`, `SDL3_mixer` keep OS/console porting unified; `libcurl`, `cgltf`, `Box2D v3`, `Box3D`, `Clay` fill non-SDL domains. |
 | **Shader Language** | **WGSL** (compiled at build/dev time) | Modern, WebGPU-aligned; compiled via `naga` → SPIR-V / MSL / DXIL / HLSL on the dev machine so every desktop, mobile, and console target receives native shader bytecode. |
 | **Transforms** | Unified 3D `Transform` + `GlobalTransform` | 2D lives on the XY plane using Z for depth/layering; one hierarchy system (`ChildOf`) serves 2D, 3D, and cameras. |
@@ -30,21 +30,21 @@
 
 ## Package & Module Topology
 
-Core ships as a single package (`sdl-ts`, with subpath exports) while enforcing strict one-way internal module boundaries via linter import rules:
+Core ships as a single package (`partsandpatterns`, with subpath exports) while enforcing strict one-way internal module boundaries via linter import rules:
 
 ```mermaid
 flowchart TD
-    math["sdl-ts/math"]
-    ecs["sdl-ts/ecs"]
-    app["sdl-ts/app"]
-    platform["sdl-ts/platform"]
-    assets["sdl-ts/assets"]
-    transform["sdl-ts/transform"]
-    input["sdl-ts/input"]
-    render["sdl-ts/render"]
-    audio["sdl-ts/audio"]
-    ui["sdl-ts/ui"]
-    diag["sdl-ts/diagnostics"]
+    math["partsandpatterns/math"]
+    ecs["partsandpatterns/ecs"]
+    app["partsandpatterns/app"]
+    platform["partsandpatterns/platform"]
+    assets["partsandpatterns/assets"]
+    transform["partsandpatterns/transform"]
+    input["partsandpatterns/input"]
+    render["partsandpatterns/render"]
+    audio["partsandpatterns/audio"]
+    ui["partsandpatterns/ui"]
+    diag["partsandpatterns/diagnostics"]
 
     ecs --> math
     app --> ecs
@@ -67,15 +67,15 @@ flowchart TD
     diag --> render
 ```
 
-### Optional Addon Packages (`@sdl-ts/*`)
-Heavy or specialized subsystems ship as separate packages depending only on `sdl-ts` (and loading via the native plugin ABI when they include C/C++ libraries):
-- `@sdl-ts/physics-2d` (Box2D v3)
-- `@sdl-ts/physics-3d` (Box3D)
-- `@sdl-ts/net` (ENet / GameNetworkingSockets)
-- `@sdl-ts/editor` (Inspector, scene gizmos, profiler UI)
+### Optional Addon Packages (`@partsandpatterns/*`)
+Heavy or specialized subsystems ship as separate packages depending only on `partsandpatterns` (and loading via the native plugin ABI when they include C/C++ libraries):
+- `@partsandpatterns/physics-2d` (Box2D v3)
+- `@partsandpatterns/physics-3d` (Box3D)
+- `@partsandpatterns/net` (ENet / GameNetworkingSockets)
+- `@partsandpatterns/editor` (Inspector, scene gizmos, profiler UI)
 
 ### Headless Invariant
-Everything above `sdl-ts/platform` (`math`, `ecs`, `app`, `transform`, `assets`, `input`, and game logic) **must run headless in unit tests** with zero native binary, window, or GPU required.
+Everything above `partsandpatterns/platform` (`math`, `ecs`, `app`, `transform`, `assets`, `input`, and game logic) **must run headless in unit tests** with zero native binary, window, or GPU required.
 
 ---
 
@@ -85,7 +85,7 @@ Everything above `sdl-ts/platform` (`math`, `ecs`, `app`, `transform`, `assets`,
 2. **M2 — Platform, Assets & Input:** Schema-generated C↔TS ABI, `quickjs-ng` host, `platform.fs` + `platform.http` (`fetch`), `AssetServer` + `Handle<T>`, Mouse/Keyboard/Gamepad/Text/ActionMap.
 3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** `naga` + `SDL3_shadercross` WGSL toolchain, Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
 4. **M4 — Audio, UI & Hot-Reload:** `SDL3_mixer` audio plugin, ECS UI tree + `Clay`/`Yoga` + `SDL3_ttf`, asset & system hot-reload in dev mode.
-5. **M5 — Physics, Animation & Sample Games:** Native plugin ABI + `tsdl.config.ts` loading, `@sdl-ts/physics-2d` (Box2D v3) & `@sdl-ts/physics-3d` (Box3D), `sdl-ts/animation` (easing, Fiber tweens, 2D sprites, 3D glTF skeletal/keyframe), playable 2D & 3D sample games. *(Scenes & serialization deferred.)*
+5. **M5 — Physics, Animation & Sample Games:** Native plugin ABI + `partsandpatterns.config.ts` loading, `@partsandpatterns/physics-2d` (Box2D v3) & `@partsandpatterns/physics-3d` (Box3D), `partsandpatterns/animation` (easing, Fiber tweens, 2D sprites, 3D glTF skeletal/keyframe), playable 2D & 3D sample games. *(Scenes & serialization deferred.)*
 
 ---
 
@@ -94,12 +94,12 @@ Everything above `sdl-ts/platform` (`math`, `ecs`, `app`, `transform`, `assets`,
 This minimal game defines the target ergonomics for M1–M3:
 
 ```ts
-import { Component, createGame, DefaultFeatures, mut, query, Startup, system, Update } from "sdl-ts";
-import { AssetServer } from "sdl-ts/assets";
-import { Color, Quat } from "sdl-ts/math";
-import { camera3D, DirectionalLight, Mesh, Mesh3D, MeshMaterial, StandardMaterial } from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { Component, createGame, DefaultFeatures, mut, query, Startup, system, Update } from "partsandpatterns";
+import { AssetServer } from "partsandpatterns/assets";
+import { Color, Quat } from "partsandpatterns/math";
+import { camera3D, DirectionalLight, Mesh, Mesh3D, MeshMaterial, StandardMaterial } from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 
 const Spin = Component.Tag("Spin");
 
@@ -146,6 +146,6 @@ export default createGame()
 
 - **No JIT JS runtime:** Do not introduce V8/JSC/Node-only APIs into the game runtime; console portability requires `quickjs-ng` (no JIT).
 - **No dynamic system add/remove after `game.start()`:** Control runtime execution via `States`, `runIf`, empty queries, and `Fibers`.
-- **No visual GUI editor in M1–M4:** Focus on code-first ergonomics, `Gizmos`, `Diagnostics`, and hot-reload first; an editor belongs in `@sdl-ts/editor` later.
-- **No Web/WebGPU backend until desktop stabilizes:** Keep `sdl-ts/platform` backend-agnostic so a web target remains possible, without blocking desktop delivery.
+- **No visual GUI editor in M1–M4:** Focus on code-first ergonomics, `Gizmos`, `Diagnostics`, and hot-reload first; an editor belongs in `@partsandpatterns/editor` later.
+- **No Web/WebGPU backend until desktop stabilizes:** Keep `partsandpatterns/platform` backend-agnostic so a web target remains possible, without blocking desktop delivery.
 - **No hand-authored SPIR-V/MSL/DXIL:** All shaders are authored in WGSL and compiled by the toolchain.

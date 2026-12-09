@@ -2,7 +2,7 @@
 
 ---
 
-## 1. Entity-Component-System (`sdl-ts/ecs`)
+## 1. Entity-Component-System (`partsandpatterns/ecs`)
 
 ### Generational Entity IDs
 Entities are opaque branded numbers packed into JavaScript safe integers (32-bit index + 20-bit generation):
@@ -141,7 +141,7 @@ game
 
 ---
 
-## 4. Time API (`sdl-ts/time`)
+## 4. Time API (`partsandpatterns/time`)
 
 Three distinct, cleanly separated clock views:
 - **`RealTime` (`Real`):** Unscaled wall-clock `delta`, `elapsed`, `frameCount`.
@@ -154,7 +154,7 @@ Utilities:
 
 ---
 
-## 5. Fibers (`sdl-ts/app`)
+## 5. Fibers (`partsandpatterns/app`)
 
 Fibers provide an imperative, coroutine-style scripting primitive for multi-frame sequences, **without** a dependency preamble and with **synchronous reads**:
 

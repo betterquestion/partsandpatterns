@@ -1,11 +1,11 @@
-import { fiber, Fibers, fiberSlot, system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { Commands, mut, optional, query } from "sdl-ts/ecs";
-import { axis2D, createActionResource, defineActions, digital, ScanCode } from "sdl-ts/input";
-import { Color } from "sdl-ts/math";
-import { Sprite, Texture } from "sdl-ts/render";
-import { FixedTime } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { fiber, Fibers, fiberSlot, system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { Commands, mut, optional, query } from "partsandpatterns/ecs";
+import { axis2D, createActionResource, defineActions, digital, ScanCode } from "partsandpatterns/input";
+import { Color } from "partsandpatterns/math";
+import { Sprite, Texture } from "partsandpatterns/render";
+import { FixedTime } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { ARENA_HALF_H, ARENA_HALF_W, Dashing, Player, Velocity2D } from "./components.ts";
 import { makeShipTexture } from "./textures.ts";
 

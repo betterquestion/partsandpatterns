@@ -1,8 +1,8 @@
-import { read, system } from "sdl-ts/app";
-import { AudioBus, AudioBuses, AudioPlayer } from "sdl-ts/audio";
-import { Commands, Component, managed, mut, query } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
-import { ChildOf } from "sdl-ts/transform";
+import { read, system } from "partsandpatterns/app";
+import { AudioBus, AudioBuses, AudioPlayer } from "partsandpatterns/audio";
+import { Commands, Component, managed, mut, query } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
+import { ChildOf } from "partsandpatterns/transform";
 import {
   BackgroundColor,
   Border,
@@ -11,7 +11,7 @@ import {
   uiEdges,
   UiNode,
   UiText
-} from "sdl-ts/ui";
+} from "partsandpatterns/ui";
 import { DemoState } from "./state.ts";
 
 const StatusText = Component.Tag("StatusText");
@@ -44,7 +44,7 @@ export const setupUi = system(
     commands.spawn(
       ChildOf(panel),
       UiNode({ height: 24 }),
-      UiText({ text: "SDL-TS AUDIO + UI HUD", fontSize: 16, color: Color.hex(0x38bdf8) })
+      UiText({ text: "PARTS AND PATTERNS AUDIO + UI HUD", fontSize: 16, color: Color.hex(0x38bdf8) })
     );
 
     commands.spawn(

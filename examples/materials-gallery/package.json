@@ -1,12 +1,12 @@
 {
-  "name": "@sdl-ts/example-materials-gallery",
+  "name": "@partsandpatterns/example-materials-gallery",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsdl"
+    "start": "partsandpatterns"
   },
   "dependencies": {
-    "sdl-ts": "workspace:*"
+    "partsandpatterns": "workspace:*"
   }
 }

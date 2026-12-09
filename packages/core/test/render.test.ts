@@ -28,7 +28,7 @@ import {
 } from "../src/render/index.ts";
 import { ChildOf, Transform, TransformFeature } from "../src/transform/index.ts";
 
-describe("sdl-ts/render", () => {
+describe("partsandpatterns/render", () => {
   it("generates procedural meshes and packs interleaved vertex buffers", () => {
     const cube = createCubeMesh(2);
     expect(cube.vertexCount).toBe(24);

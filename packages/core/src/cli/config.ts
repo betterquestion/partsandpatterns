@@ -1,11 +1,11 @@
-export interface TsdlConfig {
+export interface PartsAndPatternsConfig {
   /** Entrypoint TypeScript/JavaScript module that default-exports a `Game`. Defaults to `"src/main.ts"`. */
   readonly entry?: string,
   /** Directory containing game assets. Defaults to `"assets"`. */
   readonly assetsDir?: string,
-  /** Writable save-data directory. Defaults to `".tsdl-save"`. */
+  /** Writable save-data directory. Defaults to `".partsandpatterns-save"`. */
   readonly saveDir?: string,
-  /** Window title. Defaults to package name or `"tsdl"`. */
+  /** Window title. Defaults to package name or `"partsandpatterns"`. */
   readonly title?: string,
   /** Initial window width in logical pixels. Defaults to `1280`. */
   readonly width?: number,
@@ -15,6 +15,6 @@ export interface TsdlConfig {
   readonly plugins?: readonly string[]
 }
 
-export function defineConfig(config: TsdlConfig): TsdlConfig {
+export function defineConfig(config: PartsAndPatternsConfig): PartsAndPatternsConfig {
   return config;
 }

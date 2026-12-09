@@ -1,5 +1,5 @@
-import type { AudioClipData } from "sdl-ts/audio";
-import { defineResource, type Handle } from "sdl-ts/ecs";
+import type { AudioClipData } from "partsandpatterns/audio";
+import { defineResource, type Handle } from "partsandpatterns/ecs";
 
 export interface AudioDemoState {
   clicks: number,

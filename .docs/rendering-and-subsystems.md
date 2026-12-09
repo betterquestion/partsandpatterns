@@ -2,7 +2,7 @@
 
 ---
 
-## 1. ECS-Driven Rendering (`sdl-ts/render`)
+## 1. ECS-Driven Rendering (`partsandpatterns/render`)
 
 Gameplay code describes **what** exists in the world via ECS components; `RenderFeature` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
 
@@ -33,7 +33,7 @@ flowchart LR
 
 ---
 
-## 2. Audio Subsystem (`sdl-ts/audio`)
+## 2. Audio Subsystem (`partsandpatterns/audio`)
 
 Backed by **`SDL3_mixer`** via the `platform.audio` capability:
 - **Components:**
@@ -44,7 +44,7 @@ Backed by **`SDL3_mixer`** via the `platform.audio` capability:
 
 ---
 
-## 3. UI & Text Rendering (`sdl-ts/ui`)
+## 3. UI & Text Rendering (`partsandpatterns/ui`)
 
 A retained ECS UI tree built on the standard `ChildOf` hierarchy:
 - **Layout:** `UiNode` (Flexbox-style `direction`, `justify`, `align`, `padding`, `margin`, `gap`, `width`/`height` in px/%/auto, `overflow: "clip"`), computed by **`Clay`** or **`Yoga`** in `PostUpdate`.
@@ -56,7 +56,7 @@ A retained ECS UI tree built on the standard `ChildOf` hierarchy:
 
 ## 4. Physics & Collision (Optional Addons)
 
-Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@sdl-ts/physics-3d` backed by **Box3D**) using the native plugin ABI:
+Shipped as independent packages (`@partsandpatterns/physics-2d` backed by **Box2D v3**, `@partsandpatterns/physics-3d` backed by **Box3D**) using the native plugin ABI:
 - **Components:** `RigidBody` (`dynamic` | `kinematic` | `static`), `Collider` (circle/sphere, box, capsule, convex, trimesh), `LinearVelocity`, `AngularVelocity`, `Friction`, `Restitution`, `CollisionLayers`, `Sensor`.
 - **Events:** `CollisionStarted`, `CollisionEnded`, `SensorEntered`, `SensorExited`.
 - **Spatial Queries:** `SpatialQuery` resource (`raycast`, `shapeCast`, `overlapPoint`, `overlapShape` with layer filters).
@@ -66,12 +66,12 @@ Shipped as independent packages (`@sdl-ts/physics-2d` backed by **Box2D v3**, `@
 
 ## 5. Animation, Scenes/Serialization & Diagnostics
 
-- **Animation (`sdl-ts/animation`):**
+- **Animation (`partsandpatterns/animation`):**
   - Easing curves (`Ease.*`), interpolation helpers, and Fiber tweens (`yield* tween(ctx, duration, ease, fn)` / `tweenValue(...)`). Bespoke component tweens remain user-space.
   - 2D sprite-sheet animation clips (`SpriteAnimation`).
   - 3D keyframe & skeletal animation tracks imported from glTF 2.0, with skinning matrices.
-- **Scenes & Serialization (`sdl-ts/scene`) *(deferred)*:**
+- **Scenes & Serialization (`partsandpatterns/scene`) *(deferred)*:**
   - Component schema metadata for JSON/binary serialization of entities, component columns, and `ChildOf`/relation graphs (with automatic `Entity` ID remapping on load), plus glTF/prefab `SceneRoot(handle)`.
-- **Diagnostics & Debug Draw (`sdl-ts/diagnostics`):**
+- **Diagnostics & Debug Draw (`partsandpatterns/diagnostics`):**
   - `DiagnosticsFeature`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
   - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.

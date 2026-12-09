@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Aabb3D, BoundingSphere, Color, Frustum, Mat4, Quat, Ray, Vec2, Vec3, Vec4 } from "../src/math/index.ts";
 
-describe("sdl-ts/math", () => {
+describe("partsandpatterns/math", () => {
   it("supports Vec2/Vec3/Vec4 arithmetic and zero-alloc Into methods", () => {
     const a = new Vec3(1, 2, 3);
     const b = new Vec3(4, 5, 6);

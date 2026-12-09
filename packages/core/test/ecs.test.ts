@@ -21,7 +21,7 @@ import {
 } from "../src/ecs/index.ts";
 import { Color, Quat } from "../src/math/index.ts";
 
-describe("sdl-ts/ecs", () => {
+describe("partsandpatterns/ecs", () => {
   it("supports generational entity IDs with free-list recycling and stale-handle rejection", () => {
     const world = new World();
     const e1 = world.spawn();

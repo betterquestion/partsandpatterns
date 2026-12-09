@@ -8,12 +8,12 @@ import {
   system,
   Update,
   type Game
-} from "sdl-ts/app";
-import { bool, Component, defineResource, f32, managed, mut, query, u32, vec3, type Entity } from "sdl-ts/ecs";
-import { Quat, Vec3 } from "sdl-ts/math";
-import { getNativeHostGlobal } from "sdl-ts/platform";
-import { FixedTime } from "sdl-ts/time";
-import { Transform, TransformFeature } from "sdl-ts/transform";
+} from "partsandpatterns/app";
+import { bool, Component, defineResource, f32, managed, mut, query, u32, vec3, type Entity } from "partsandpatterns/ecs";
+import { Quat, Vec3 } from "partsandpatterns/math";
+import { getNativeHostGlobal } from "partsandpatterns/platform";
+import { FixedTime } from "partsandpatterns/time";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
 import {
   HeadlessPhysics3DBackend,
   NativeBox3DBackend,

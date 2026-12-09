@@ -1,5 +1,5 @@
-import type { Entity } from "sdl-ts/ecs";
-import type { NativeHostAddonsBinding } from "sdl-ts/platform";
+import type { Entity } from "partsandpatterns/ecs";
+import type { NativeHostAddonsBinding } from "partsandpatterns/platform";
 
 export type BodyType2D = "static" | "kinematic" | "dynamic";
 export type ShapeKind2D = "box" | "circle" | "capsule";

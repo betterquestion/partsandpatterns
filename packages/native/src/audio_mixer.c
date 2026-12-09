@@ -1,4 +1,4 @@
-#include "sdl_ts_audio.h"
+#include "parts_and_patterns_audio.h"
 
 #include <SDL3/SDL.h>
 
@@ -85,7 +85,7 @@ static void feed_clip_to_stream(SDL_AudioStream *stream, const AudioClipSlot *cl
   free(stereo);
 }
 
-bool sdlts_audio_init(void) {
+bool parts_and_patterns_audio_init(void) {
   if (g_audio_ready) return true;
   memset(g_clips, 0, sizeof(g_clips));
   memset(g_voices, 0, sizeof(g_voices));
@@ -108,7 +108,7 @@ bool sdlts_audio_init(void) {
   return true;
 }
 
-void sdlts_audio_shutdown(void) {
+void parts_and_patterns_audio_shutdown(void) {
   for (int i = 0; i < MAX_AUDIO_VOICES; i++) {
     if (g_voices[i].used && g_voices[i].stream) {
       SDL_DestroyAudioStream(g_voices[i].stream);
@@ -130,11 +130,11 @@ void sdlts_audio_shutdown(void) {
   g_audio_ready = false;
 }
 
-bool sdlts_audio_is_available(void) {
+bool parts_and_patterns_audio_is_available(void) {
   return g_audio_ready;
 }
 
-bool sdlts_audio_upload_clip(
+bool parts_and_patterns_audio_upload_clip(
   uint32_t clip_id,
   const float *samples,
   size_t sample_count,
@@ -170,7 +170,7 @@ bool sdlts_audio_upload_clip(
   return true;
 }
 
-bool sdlts_audio_decode_wav(
+bool parts_and_patterns_audio_decode_wav(
   const uint8_t *bytes,
   size_t byte_len,
   float **out_samples,
@@ -222,7 +222,7 @@ bool sdlts_audio_decode_wav(
   return true;
 }
 
-bool sdlts_audio_play_voice(
+bool parts_and_patterns_audio_play_voice(
   uint32_t voice_id,
   uint32_t clip_id,
   float volume,
@@ -234,7 +234,7 @@ bool sdlts_audio_play_voice(
   const AudioClipSlot *clip = find_clip(clip_id);
   if (!clip) return false;
 
-  sdlts_audio_stop_voice(voice_id);
+  parts_and_patterns_audio_stop_voice(voice_id);
 
   AudioVoiceSlot *slot = NULL;
   for (int i = 0; i < MAX_AUDIO_VOICES; i++) {
@@ -284,7 +284,7 @@ bool sdlts_audio_play_voice(
   return true;
 }
 
-void sdlts_audio_update_voice(uint32_t voice_id, float volume, float pitch, float pan) {
+void parts_and_patterns_audio_update_voice(uint32_t voice_id, float volume, float pitch, float pan) {
   AudioVoiceSlot *slot = find_voice(voice_id);
   if (!slot || !slot->stream) return;
 
@@ -297,14 +297,14 @@ void sdlts_audio_update_voice(uint32_t voice_id, float volume, float pitch, floa
   SDL_SetAudioStreamFrequencyRatio(slot->stream, clamped_pitch);
 }
 
-bool sdlts_audio_is_voice_playing(uint32_t voice_id) {
+bool parts_and_patterns_audio_is_voice_playing(uint32_t voice_id) {
   AudioVoiceSlot *slot = find_voice(voice_id);
   if (!slot || !slot->stream) return false;
   if (slot->loop) return true;
   return SDL_GetAudioStreamQueued(slot->stream) > 0;
 }
 
-void sdlts_audio_stop_voice(uint32_t voice_id) {
+void parts_and_patterns_audio_stop_voice(uint32_t voice_id) {
   AudioVoiceSlot *slot = find_voice(voice_id);
   if (!slot) return;
   if (slot->stream) {
@@ -314,7 +314,7 @@ void sdlts_audio_stop_voice(uint32_t voice_id) {
   slot->used = false;
 }
 
-void sdlts_audio_set_paused(bool paused) {
+void parts_and_patterns_audio_set_paused(bool paused) {
   if (!g_audio_ready || g_audio_device == 0) return;
   if (paused) {
     SDL_PauseAudioDevice(g_audio_device);
@@ -323,7 +323,7 @@ void sdlts_audio_set_paused(bool paused) {
   }
 }
 
-void sdlts_audio_tick(void) {
+void parts_and_patterns_audio_tick(void) {
   if (!g_audio_ready) return;
   for (int i = 0; i < MAX_AUDIO_VOICES; i++) {
     AudioVoiceSlot *slot = &g_voices[i];

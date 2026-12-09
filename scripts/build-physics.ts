@@ -5,9 +5,9 @@ import { buildCmake, configureCmake } from "./native-build.ts";
 export function createPhysicsBuild(packageDir: string, dimension: "2d" | "3d") {
   const buildDir = join(packageDir, "build");
   const distDir = join(packageDir, "dist");
-  const label = `[@sdl-ts/physics-${dimension}]`;
+  const label = `[@partsandpatterns/physics-${dimension}]`;
   const buildType = "Release";
-  const target = `sdl_ts_physics${dimension}`;
+  const target = `parts_and_patterns_physics${dimension}`;
   const libName = process.platform === "win32"
     ? `${target}.dll`
     : `lib${target}.${process.platform === "darwin" ? "dylib" : "so"}`;

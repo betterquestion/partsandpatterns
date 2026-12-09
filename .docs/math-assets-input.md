@@ -2,7 +2,7 @@
 
 ---
 
-## 1. Math Library (`sdl-ts/math`)
+## 1. Math Library (`partsandpatterns/math`)
 
 A dedicated, zero-dependency math module supporting both ergonomic construction and zero-allocation `...Into(out)` hot-path operations:
 
@@ -14,7 +14,7 @@ A dedicated, zero-dependency math module supporting both ergonomic construction 
 
 ---
 
-## 2. Unified Transform & Scene Hierarchy (`sdl-ts/transform`)
+## 2. Unified Transform & Scene Hierarchy (`partsandpatterns/transform`)
 
 2D and 3D share one unified `Transform` component:
 - 3D uses a right-handed Y-up coordinate system.
@@ -32,7 +32,7 @@ A dedicated, zero-dependency math module supporting both ergonomic construction 
 
 ---
 
-## 3. Asset Pipeline & File I/O (`sdl-ts/assets`)
+## 3. Asset Pipeline & File I/O (`partsandpatterns/assets`)
 
 All heavy resources (textures, meshes, materials, shaders, fonts, audio) are owned by typed asset stores and referenced via handles rather than manual destroy calls.
 
@@ -66,7 +66,7 @@ All heavy resources (textures, meshes, materials, shaders, fonts, audio) are own
 
 ---
 
-## 4. Input System (`sdl-ts/input`)
+## 4. Input System (`partsandpatterns/input`)
 
 ### Low-Level Device Resources
 All devices use consistent `down(...)`, `justPressed(...)`, and `justReleased(...)` queries:

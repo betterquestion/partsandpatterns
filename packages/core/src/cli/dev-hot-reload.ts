@@ -55,7 +55,7 @@ function findMatchingParen(src: string, openParenIdx: number): number {
 /**
  * Dev-mode source transform: wraps top-level ECS identity declarations
  * (`Component.Struct`, `Component.Tag`, `defineResource`, `fiberSlot`, etc.)
- * with `__tsdlDevBind("file#varName", () => ...)` so reloaded modules preserve
+ * with `__partsandpatternsDevBind("file#varName", () => ...)` so reloaded modules preserve
  * exact component/resource/slot identity regardless of debug names or ordering.
  */
 export function devTransformUserSource(source: string, relFile: string): string {
@@ -78,7 +78,7 @@ export function devTransformUserSource(source: string, relFile: string): string 
     const key = `${normalizedFile}#${varName}`;
 
     out += source.slice(cursor, callExprStart);
-    out += `globalThis.__tsdlDevBind(${JSON.stringify(key)}, () => ${callExpr})`;
+    out += `globalThis.__partsandpatternsDevBind(${JSON.stringify(key)}, () => ${callExpr})`;
     cursor = closeParenIdx + 1;
     DEV_BIND_DECL_RE.lastIndex = cursor;
   }
@@ -93,12 +93,12 @@ export function devTransformUserSource(source: string, relFile: string): string 
  */
 export function createDevRuntimePreamble(): string {
   return `
-const __tsdlDevRegistry = {
+const __partsandpatternsDevRegistry = {
   entries: new Map(),
   needsFullReset: false
 };
 
-function __tsdlSchemaSignature(val) {
+function __partsandpatternsSchemaSignature(val) {
   if(!val || (typeof val !== "object" && typeof val !== "function")) return "primitive";
   const kind = val.__kind || "unknown";
   if(kind === "struct" && val.schema && Array.isArray(val.fieldNames)) {
@@ -119,60 +119,60 @@ function __tsdlSchemaSignature(val) {
   return String(kind);
 }
 
-globalThis.__tsdlDevRegistry = __tsdlDevRegistry;
-globalThis.__tsdlDevBind = function(key, factory) {
+globalThis.__partsandpatternsDevRegistry = __partsandpatternsDevRegistry;
+globalThis.__partsandpatternsDevBind = function(key, factory) {
   const fresh = factory();
-  const sig = __tsdlSchemaSignature(fresh);
-  const existing = __tsdlDevRegistry.entries.get(key);
+  const sig = __partsandpatternsSchemaSignature(fresh);
+  const existing = __partsandpatternsDevRegistry.entries.get(key);
   if(existing) {
     if(existing.sig === sig) {
       return existing.value;
     }
-    __tsdlDevRegistry.entries.set(key, { value: fresh, sig });
-    __tsdlDevRegistry.needsFullReset = true;
+    __partsandpatternsDevRegistry.entries.set(key, { value: fresh, sig });
+    __partsandpatternsDevRegistry.needsFullReset = true;
     return fresh;
   }
-  __tsdlDevRegistry.entries.set(key, { value: fresh, sig });
+  __partsandpatternsDevRegistry.entries.set(key, { value: fresh, sig });
   return fresh;
 };
 `;
 }
 
-export const TSDL_SUBPATH_MODULES = [
-  "sdl-ts",
-  "sdl-ts/app",
-  "sdl-ts/assets",
-  "sdl-ts/audio",
-  "sdl-ts/diagnostics",
-  "sdl-ts/ecs",
-  "sdl-ts/input",
-  "sdl-ts/math",
-  "sdl-ts/platform",
-  "sdl-ts/render",
-  "sdl-ts/time",
-  "sdl-ts/transform",
-  "sdl-ts/ui"
+export const PARTS_AND_PATTERNS_SUBPATH_MODULES = [
+  "partsandpatterns",
+  "partsandpatterns/app",
+  "partsandpatterns/assets",
+  "partsandpatterns/audio",
+  "partsandpatterns/diagnostics",
+  "partsandpatterns/ecs",
+  "partsandpatterns/input",
+  "partsandpatterns/math",
+  "partsandpatterns/platform",
+  "partsandpatterns/render",
+  "partsandpatterns/time",
+  "partsandpatterns/transform",
+  "partsandpatterns/ui"
 ] as const;
 
 /**
- * Generates imports that populate `globalThis.__tsdlModules` so reload bundles
+ * Generates imports that populate `globalThis.__partsandpatternsModules` so reload bundles
  * share the exact same engine runtime instance instead of bundling a second copy.
  */
 export function createSharedModulesRegistration(coreSrcDir: string): string {
   const mapEntries: Array<{ spec: string, varName: string, absPath: string }> = [
-    { spec: "sdl-ts", varName: "__m_root", absPath: resolve(coreSrcDir, "index.ts") },
-    { spec: "sdl-ts/app", varName: "__m_app", absPath: resolve(coreSrcDir, "app", "index.ts") },
-    { spec: "sdl-ts/assets", varName: "__m_assets", absPath: resolve(coreSrcDir, "assets", "index.ts") },
-    { spec: "sdl-ts/audio", varName: "__m_audio", absPath: resolve(coreSrcDir, "audio", "index.ts") },
-    { spec: "sdl-ts/diagnostics", varName: "__m_diag", absPath: resolve(coreSrcDir, "diagnostics", "index.ts") },
-    { spec: "sdl-ts/ecs", varName: "__m_ecs", absPath: resolve(coreSrcDir, "ecs", "index.ts") },
-    { spec: "sdl-ts/input", varName: "__m_input", absPath: resolve(coreSrcDir, "input", "index.ts") },
-    { spec: "sdl-ts/math", varName: "__m_math", absPath: resolve(coreSrcDir, "math", "index.ts") },
-    { spec: "sdl-ts/platform", varName: "__m_platform", absPath: resolve(coreSrcDir, "platform", "index.ts") },
-    { spec: "sdl-ts/render", varName: "__m_render", absPath: resolve(coreSrcDir, "render", "index.ts") },
-    { spec: "sdl-ts/time", varName: "__m_time", absPath: resolve(coreSrcDir, "time", "index.ts") },
-    { spec: "sdl-ts/transform", varName: "__m_transform", absPath: resolve(coreSrcDir, "transform", "index.ts") },
-    { spec: "sdl-ts/ui", varName: "__m_ui", absPath: resolve(coreSrcDir, "ui", "index.ts") }
+    { spec: "partsandpatterns", varName: "__m_root", absPath: resolve(coreSrcDir, "index.ts") },
+    { spec: "partsandpatterns/app", varName: "__m_app", absPath: resolve(coreSrcDir, "app", "index.ts") },
+    { spec: "partsandpatterns/assets", varName: "__m_assets", absPath: resolve(coreSrcDir, "assets", "index.ts") },
+    { spec: "partsandpatterns/audio", varName: "__m_audio", absPath: resolve(coreSrcDir, "audio", "index.ts") },
+    { spec: "partsandpatterns/diagnostics", varName: "__m_diag", absPath: resolve(coreSrcDir, "diagnostics", "index.ts") },
+    { spec: "partsandpatterns/ecs", varName: "__m_ecs", absPath: resolve(coreSrcDir, "ecs", "index.ts") },
+    { spec: "partsandpatterns/input", varName: "__m_input", absPath: resolve(coreSrcDir, "input", "index.ts") },
+    { spec: "partsandpatterns/math", varName: "__m_math", absPath: resolve(coreSrcDir, "math", "index.ts") },
+    { spec: "partsandpatterns/platform", varName: "__m_platform", absPath: resolve(coreSrcDir, "platform", "index.ts") },
+    { spec: "partsandpatterns/render", varName: "__m_render", absPath: resolve(coreSrcDir, "render", "index.ts") },
+    { spec: "partsandpatterns/time", varName: "__m_time", absPath: resolve(coreSrcDir, "time", "index.ts") },
+    { spec: "partsandpatterns/transform", varName: "__m_transform", absPath: resolve(coreSrcDir, "transform", "index.ts") },
+    { spec: "partsandpatterns/ui", varName: "__m_ui", absPath: resolve(coreSrcDir, "ui", "index.ts") }
   ];
 
   const imports = mapEntries
@@ -182,7 +182,7 @@ export function createSharedModulesRegistration(coreSrcDir: string): string {
     .map(e => `  ${JSON.stringify(e.spec)}: ${e.varName}`)
     .join(",\n");
 
-  return `${imports}\nglobalThis.__tsdlModules = {\n${props}\n};\n`;
+  return `${imports}\nglobalThis.__partsandpatternsModules = {\n${props}\n};\n`;
 }
 
 function loaderForPath(filePath: string): Loader {
@@ -194,10 +194,10 @@ function loaderForPath(filePath: string): Loader {
 }
 
 /**
- * Creates esbuild plugins for `tsdl dev`:
- * 1. Instruments user source files with `__tsdlDevBind` stable identity wrappers.
- * 2. When `isReload` is true, redirects all `sdl-ts` / `sdl-ts/*` imports to the
- *    live engine modules exposed on `globalThis.__tsdlModules`.
+ * Creates esbuild plugins for `partsandpatterns dev`:
+ * 1. Instruments user source files with `__partsandpatternsDevBind` stable identity wrappers.
+ * 2. When `isReload` is true, redirects all `partsandpatterns` / `partsandpatterns/*` imports to the
+ *    live engine modules exposed on `globalThis.__partsandpatternsModules`.
  */
 export function createDevEsbuildPlugins(rootDir: string, coreSrcDir: string, isReload: boolean): EsbuildPlugin[] {
   const normCore = coreSrcDir.replaceAll("\\", "/");
@@ -207,14 +207,14 @@ export function createDevEsbuildPlugins(rootDir: string, coreSrcDir: string, isR
 
   if(isReload) {
     plugins.push({
-      name: "tsdl-shared-runtime",
+      name: "partsandpatterns-shared-runtime",
       setup(build) {
-        build.onResolve({ filter: /^sdl-ts(\/.*)?$/ }, args => ({
+        build.onResolve({ filter: /^partsandpatterns(\/.*)?$/ }, args => ({
           path: args.path,
-          namespace: "tsdl-shared"
+          namespace: "partsandpatterns-shared"
         }));
-        build.onLoad({ filter: /.*/, namespace: "tsdl-shared" }, args => ({
-          contents: `module.exports = globalThis.__tsdlModules[${JSON.stringify(args.path)}];`,
+        build.onLoad({ filter: /.*/, namespace: "partsandpatterns-shared" }, args => ({
+          contents: `module.exports = globalThis.__partsandpatternsModules[${JSON.stringify(args.path)}];`,
           loader: "js"
         }));
       }
@@ -222,7 +222,7 @@ export function createDevEsbuildPlugins(rootDir: string, coreSrcDir: string, isR
   }
 
   plugins.push({
-    name: "tsdl-dev-identity",
+    name: "partsandpatterns-dev-identity",
     setup(build) {
       build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, args => {
         const normPath = args.path.replaceAll("\\", "/");

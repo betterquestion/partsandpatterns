@@ -1,12 +1,12 @@
-import { AnimationFeature, Ease, tween } from "sdl-ts/animation";
-import { createGame, Feature, fiber, Fibers, read, Startup, system, Update, type Game } from "sdl-ts/app";
-import { AssetFeature, Assets, AssetServer } from "sdl-ts/assets";
-import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, type AudioClipData } from "sdl-ts/audio";
-import { DiagnosticsFeature } from "sdl-ts/diagnostics";
-import { Commands, Component, defineResource, f32, managed, mut, query, type Entity, type Handle } from "sdl-ts/ecs";
-import { axis2D, createActionResource, defineActions, digital, InputFeature, Keyboard, ScanCode } from "sdl-ts/input";
-import { Color, Quat } from "sdl-ts/math";
-import { PlatformResource } from "sdl-ts/platform";
+import { AnimationFeature, Ease, tween } from "partsandpatterns/animation";
+import { createGame, Feature, fiber, Fibers, read, Startup, system, Update, type Game } from "partsandpatterns/app";
+import { AssetFeature, Assets, AssetServer } from "partsandpatterns/assets";
+import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, type AudioClipData } from "partsandpatterns/audio";
+import { DiagnosticsFeature } from "partsandpatterns/diagnostics";
+import { Commands, Component, defineResource, f32, managed, mut, query, type Entity, type Handle } from "partsandpatterns/ecs";
+import { axis2D, createActionResource, defineActions, digital, InputFeature, Keyboard, ScanCode } from "partsandpatterns/input";
+import { Color, Quat } from "partsandpatterns/math";
+import { PlatformResource } from "partsandpatterns/platform";
 import {
   AmbientLight,
   camera3D,
@@ -23,10 +23,10 @@ import {
   Texture,
   type MeshData,
   type StandardMaterialData
-} from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { ChildOf, Transform, TransformFeature } from "sdl-ts/transform";
-import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "sdl-ts/ui";
+} from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { ChildOf, Transform, TransformFeature } from "partsandpatterns/transform";
+import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "partsandpatterns/ui";
 import {
   AngularVelocity3D,
   Collider3D,
@@ -37,7 +37,7 @@ import {
   Sensor3D,
   SensorEntered3D,
   SpatialQuery3D
-} from "@sdl-ts/physics-3d";
+} from "@partsandpatterns/physics-3d";
 
 const Controls = createActionResource("IslandControls", defineActions({
   move: axis2D({

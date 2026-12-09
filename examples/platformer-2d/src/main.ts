@@ -5,7 +5,7 @@ import {
   SpriteAnimation,
   spriteGridFrames,
   tween
-} from "sdl-ts/animation";
+} from "partsandpatterns/animation";
 import {
   createGame,
   defineSystemSet,
@@ -19,16 +19,16 @@ import {
   system,
   Update,
   type Game
-} from "sdl-ts/app";
-import { AssetFeature, Assets } from "sdl-ts/assets";
-import { AudioBus, AudioClip, AudioFeature, AudioPlayer, createChordClip, createToneClip, type AudioClipData } from "sdl-ts/audio";
-import { DiagnosticsFeature, Gizmos } from "sdl-ts/diagnostics";
-import { Commands, Component, defineResource, mut, query, type Handle } from "sdl-ts/ecs";
-import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "sdl-ts/input";
-import { Color, Vec3 } from "sdl-ts/math";
-import { Camera2D, RenderFeature, Sprite, Texture } from "sdl-ts/render";
-import { Transform, TransformFeature } from "sdl-ts/transform";
-import { BackgroundColor, UiFeature, UiNode } from "sdl-ts/ui";
+} from "partsandpatterns/app";
+import { AssetFeature, Assets } from "partsandpatterns/assets";
+import { AudioBus, AudioClip, AudioFeature, AudioPlayer, createChordClip, createToneClip, type AudioClipData } from "partsandpatterns/audio";
+import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
+import { Commands, Component, defineResource, mut, query, type Handle } from "partsandpatterns/ecs";
+import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "partsandpatterns/input";
+import { Color, Vec3 } from "partsandpatterns/math";
+import { Camera2D, RenderFeature, Sprite, Texture } from "partsandpatterns/render";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { BackgroundColor, UiFeature, UiNode } from "partsandpatterns/ui";
 import {
   Collider2D,
   Friction2D,
@@ -38,7 +38,7 @@ import {
   Sensor2D,
   SensorEntered2D,
   SpatialQuery2D
-} from "@sdl-ts/physics-2d";
+} from "@partsandpatterns/physics-2d";
 
 const GameState = state<"playing" | "victory">("GameState", "playing");
 const InputSet = defineSystemSet("Input");

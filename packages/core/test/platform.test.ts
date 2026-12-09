@@ -18,7 +18,7 @@ import {
   PlatformEventKind
 } from "../src/platform/index.ts";
 
-describe("sdl-ts/platform", () => {
+describe("partsandpatterns/platform", () => {
   it("encodes and decodes schema-generated ABI structs cleanly", () => {
     expect(ABI_VERSION).toBe(1);
 

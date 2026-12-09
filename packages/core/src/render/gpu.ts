@@ -218,7 +218,7 @@ const scratchMaterial = new Float32Array(12);
 const SPRITE_QUAD_MESH_ID = 0xfffffffe;
 const scratchSpriteModel = new Float32Array(16);
 
-/** Native SDL_GPU render backend bridging RenderFramePacket to `__sdlTsHost.gpu`. */
+/** Native SDL_GPU render backend bridging RenderFramePacket to `__partsAndPatternsHost.gpu`. */
 export class NativeGpuRenderBackend implements RenderBackend {
   readonly name = "sdl-gpu";
   private readonly gpu: NativeHostGpuBinding;

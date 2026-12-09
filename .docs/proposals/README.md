@@ -1,11 +1,11 @@
 # API & Ergonomics Proposals
 
-API and type-safety improvements for `sdl-ts`. All 8 proposals below have been implemented.
+API and type-safety improvements for `partsandpatterns`. All 8 proposals below have been implemented.
 
 | Proposal | Status | Summary |
 | :--- | :--- | :--- |
 | [Class-Based Plugins](./class-based-plugins.md) | Implemented | Replace string-named plugin objects with an abstract `Plugin` class whose constructor serves as identity and powers `static requires`. |
-| [Branded Schedules & `sdl-ts/app/schedule`](./schedules-subpath-and-branding.md) | Implemented | Brand `ScheduleKey`, export schedules from `sdl-ts/app/schedule`, and align `FiberSpawnOptions.schedule`. |
+| [Branded Schedules & `partsandpatterns/app/schedule`](./schedules-subpath-and-branding.md) | Implemented | Brand `ScheduleKey`, export schedules from `partsandpatterns/app/schedule`, and align `FiberSpawnOptions.schedule`. |
 | [Bundle Support in `commands.spawn`](./spawn-bundles.md) | Implemented | Accept nested component arrays/bundles directly in `commands.spawn(...)` without spread syntax. |
 | [Value + Type Parity](./value-and-type-parity.md) | Implemented | Make built-in resource & component tokens usable as both runtime values and TypeScript types (plus `Mutable<T>`). |
 | [TypeScript-Enforced `mut(...)`](./typed-mut-enforcement.md) | Implemented | Enforce read-only access on non-`mut` resources and ECS component views via `defineResource<TWrite, TRead>` without breaking valid existing code. |

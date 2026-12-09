@@ -21,7 +21,7 @@ import { Sprite } from "../src/render/index.ts";
 import { Time } from "../src/time/index.ts";
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
-describe("sdl-ts/animation", () => {
+describe("partsandpatterns/animation", () => {
   it("provides easing curves including overshoot and cubicBezier", () => {
     expect(Ease.linear(0.5)).toBeCloseTo(0.5, 6);
     expect(Ease.inQuad(0)).toBe(0);

@@ -4,7 +4,7 @@ import {
   getNativeHostPath,
   isNativeHostBuilt,
   type NativeArtifactManifest
-} from "@sdl-ts/native";
+} from "@partsandpatterns/native";
 
 export interface NativeHostArtifact {
   readonly path: string,

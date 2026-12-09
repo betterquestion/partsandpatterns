@@ -21,7 +21,7 @@ import {
   UiText
 } from "../src/ui/index.ts";
 
-describe("sdl-ts/ui", () => {
+describe("partsandpatterns/ui", () => {
   it("computes Flexbox row/column/grow/padding/gap/percent/absolute layouts", () => {
     const backend = new HeadlessRenderBackend();
     const game = createGame()

@@ -1,8 +1,8 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { AudioBus, AudioClip, AudioPlayer, createToneClip, SpatialAudio } from "sdl-ts/audio";
-import { Commands, Component, mut, query } from "sdl-ts/ecs";
-import { Color, Quat } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { AudioBus, AudioClip, AudioPlayer, createToneClip, SpatialAudio } from "partsandpatterns/audio";
+import { Commands, Component, mut, query } from "partsandpatterns/ecs";
+import { Color, Quat } from "partsandpatterns/math";
 import {
   CastShadows,
   createCubeMesh,
@@ -14,9 +14,9 @@ import {
   MeshMaterial,
   ReceiveShadows,
   StandardMaterial
-} from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 
 const SpinCube = Component.Tag("SpinCube");
 const SoundBeacon = Component.Tag("SoundBeacon");

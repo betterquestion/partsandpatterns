@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { FixedClock, RealClock, Stopwatch, Timer, VirtualClock } from "../src/time/index.ts";
 
-describe("sdl-ts/time", () => {
+describe("partsandpatterns/time", () => {
   it("tracks RealClock, VirtualClock with composable scales, and FixedClock accumulator", () => {
     const real = new RealClock();
     const virtual = new VirtualClock();

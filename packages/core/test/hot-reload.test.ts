@@ -165,19 +165,19 @@ const Score = defineResource<number>("Score", () => 0);
 const slot = fiberSlot({ onConflict: "replace" });
 `;
     const transformed = devTransformUserSource(sample, "src/main.ts");
-    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#HeroCube\", () => Component.Tag(\"HeroCube\"))");
-    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#Spin\", () => Component.Struct(\"Spin\", {\n  speed: f32(1.0)\n}))");
-    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#Score\", () => defineResource<number>(\"Score\", () => 0))");
-    expect(transformed).toContain("globalThis.__tsdlDevBind(\"src/main.ts#slot\", () => fiberSlot({ onConflict: \"replace\" }))");
+    expect(transformed).toContain("globalThis.__partsandpatternsDevBind(\"src/main.ts#HeroCube\", () => Component.Tag(\"HeroCube\"))");
+    expect(transformed).toContain("globalThis.__partsandpatternsDevBind(\"src/main.ts#Spin\", () => Component.Struct(\"Spin\", {\n  speed: f32(1.0)\n}))");
+    expect(transformed).toContain("globalThis.__partsandpatternsDevBind(\"src/main.ts#Score\", () => defineResource<number>(\"Score\", () => 0))");
+    expect(transformed).toContain("globalThis.__partsandpatternsDevBind(\"src/main.ts#slot\", () => fiberSlot({ onConflict: \"replace\" }))");
 
     // Exercise the runtime dev registry directly
     const preambleFn = new Function(createDevRuntimePreamble());
     preambleFn();
     const bind = (globalThis as unknown as {
-      __tsdlDevBind: <T>(key: string, factory: () => T) => T,
-      __tsdlDevRegistry: { needsFullReset: boolean }
-    }).__tsdlDevBind;
-    const reg = (globalThis as unknown as { __tsdlDevRegistry: { needsFullReset: boolean } }).__tsdlDevRegistry;
+      __partsandpatternsDevBind: <T>(key: string, factory: () => T) => T,
+      __partsandpatternsDevRegistry: { needsFullReset: boolean }
+    }).__partsandpatternsDevBind;
+    const reg = (globalThis as unknown as { __partsandpatternsDevRegistry: { needsFullReset: boolean } }).__partsandpatternsDevRegistry;
 
     const spinV1 = bind("src/test.ts#Spin", () => Component.Struct("Spin", { speed: f32(1.0) }));
     // Re-evaluating with same schema (even with a different debug label!) returns the exact same Component

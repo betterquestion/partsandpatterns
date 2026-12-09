@@ -1,4 +1,4 @@
-import { Component, f32 } from "sdl-ts/ecs";
+import { Component, f32 } from "partsandpatterns/ecs";
 
 // ---------------------------------------------------------------------------
 // Components

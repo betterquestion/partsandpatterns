@@ -1,5 +1,5 @@
 {
-  "name": "@sdl-ts/physics-3d",
+  "name": "@partsandpatterns/physics-3d",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,15 +7,15 @@
     ".": "./src/index.ts",
     "./package.json": "./package.json"
   },
-  "sdlTs": {
+  "partsAndPatterns": {
     "nativePlugin": {
-      "linux": "dist/libsdl_ts_physics3d.so",
-      "darwin": "dist/libsdl_ts_physics3d.dylib",
-      "win32": "dist/sdl_ts_physics3d.dll"
+      "linux": "dist/libparts_and_patterns_physics3d.so",
+      "darwin": "dist/libparts_and_patterns_physics3d.dylib",
+      "win32": "dist/parts_and_patterns_physics3d.dll"
     }
   },
   "dependencies": {
-    "sdl-ts": "workspace:*"
+    "partsandpatterns": "workspace:*"
   },
   "scripts": {
     "build": "bun scripts/build.ts",

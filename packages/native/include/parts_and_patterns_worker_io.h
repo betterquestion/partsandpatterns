@@ -1,5 +1,5 @@
-#ifndef SDL_TS_WORKER_IO_H
-#define SDL_TS_WORKER_IO_H
+#ifndef PARTS_AND_PATTERNS_WORKER_IO_H
+#define PARTS_AND_PATTERNS_WORKER_IO_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,4 +31,4 @@ bool worker_io_has_pending(void);
 bool worker_io_pop_completion(WorkerCompletion *out);
 void worker_completion_free(WorkerCompletion *c);
 
-#endif /* SDL_TS_WORKER_IO_H */
+#endif /* PARTS_AND_PATTERNS_WORKER_IO_H */

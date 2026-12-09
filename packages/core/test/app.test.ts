@@ -31,7 +31,7 @@ import * as Schedule from "../src/app/schedule.ts";
 import { Commands, Component, defineResource, f32, mut, query, type Mutable } from "../src/ecs/index.ts";
 import { FixedTime, Time } from "../src/time/index.ts";
 
-describe("sdl-ts/app", () => {
+describe("partsandpatterns/app", () => {
   it("validates missing resources, ordering cycles, and dev-mode write ambiguities at game.start()", () => {
     const MissingRes = defineResource<{ value: number }>("MissingRes");
     const badGame = createGame({ mode: "test" }).addSystem(
@@ -271,7 +271,7 @@ describe("sdl-ts/app", () => {
     expect(built).toEqual(["base", "config:a"]);
   });
 
-  it("exports branded ScheduleKey values from sdl-ts/app/schedule and rejects raw strings at type level", () => {
+  it("exports branded ScheduleKey values from partsandpatterns/app/schedule and rejects raw strings at type level", () => {
     const runs: string[] = [];
     const Mode = state("Mode", "a" as "a" | "b");
     const game = createGame({ mode: "test" })

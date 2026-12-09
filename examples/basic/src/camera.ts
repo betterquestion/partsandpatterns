@@ -1,10 +1,10 @@
-import { system } from "sdl-ts/app";
-import { Commands, Component, f32, mut, query } from "sdl-ts/ecs";
-import { Keyboard, ScanCode } from "sdl-ts/input";
-import { Color } from "sdl-ts/math";
-import { camera3D } from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { Commands, Component, f32, mut, query } from "partsandpatterns/ecs";
+import { Keyboard, ScanCode } from "partsandpatterns/input";
+import { Color } from "partsandpatterns/math";
+import { camera3D } from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { rotateSpinners } from "./scene.ts";
 
 export const OrbitCamera = Component.Struct("OrbitCamera", {

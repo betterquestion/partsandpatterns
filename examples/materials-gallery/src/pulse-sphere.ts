@@ -1,7 +1,7 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { Commands, Component, mut, query, type Handle } from "sdl-ts/ecs";
-import { Color, Quat } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { Commands, Component, mut, query, type Handle } from "partsandpatterns/ecs";
+import { Color, Quat } from "partsandpatterns/math";
 import {
   CastShadows,
   createSphereMesh,
@@ -12,9 +12,9 @@ import {
   ReceiveShadows,
   StandardMaterial,
   type StandardMaterialData
-} from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { animateAccentLight } from "./lighting.ts";
 
 const PulseSphere = Component.Tag("PulseSphere");

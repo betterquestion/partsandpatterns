@@ -8,14 +8,14 @@ const distDir = join(packageDir, "dist");
 
 const isRelease = process.argv.includes("--release") || process.env.BUILD_TYPE === "Release";
 const buildType = isRelease ? "Release" : "Debug";
-const binaryName = process.platform === "win32" ? "sdl-ts-host.exe" : "sdl-ts-host";
+const binaryName = process.platform === "win32" ? "partsandpatterns-host.exe" : "partsandpatterns-host";
 
 export function configureHost() {
-  return configureCmake(`[@sdl-ts/native] Configuring (${buildType})`, packageDir, buildDir, buildType);
+  return configureCmake(`[@partsandpatterns/native] Configuring (${buildType})`, packageDir, buildDir, buildType);
 }
 
 export async function buildHost(jobs?: number) {
-  await buildCmake("[@sdl-ts/native] Building", packageDir, buildDir, buildType, "sdl-ts-host", jobs);
+  await buildCmake("[@partsandpatterns/native] Building", packageDir, buildDir, buildType, "partsandpatterns-host", jobs);
 
   const candidatePaths = [
     join(buildDir, binaryName),
@@ -34,7 +34,7 @@ export async function buildHost(jobs?: number) {
   }
 
   const manifest = {
-    name: "sdl-ts-host",
+    name: "partsandpatterns-host",
     binary: binaryName,
     platform: process.platform,
     arch: process.arch,
@@ -43,7 +43,7 @@ export async function buildHost(jobs?: number) {
   };
 
   writeFileSync(join(distDir, "artifact.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  console.log(`[@sdl-ts/native] Staged artifact -> ${stagedBinary}`);
+  console.log(`[@partsandpatterns/native] Staged artifact -> ${stagedBinary}`);
 }
 
 if(import.meta.main) {

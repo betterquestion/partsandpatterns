@@ -1,8 +1,8 @@
-import { system } from "sdl-ts/app";
-import { Commands } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
-import { DirectionalLight } from "sdl-ts/render";
-import { Transform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { Commands } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
+import { DirectionalLight } from "partsandpatterns/render";
+import { Transform } from "partsandpatterns/transform";
 
 export const setupLighting = system(
   { commands: Commands },

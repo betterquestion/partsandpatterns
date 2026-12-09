@@ -202,7 +202,7 @@ class NativeHostHttp implements PlatformHttp {
   }
 }
 
-/** Creates a Platform wired to `globalThis.__sdlTsHost` when running inside the quickjs-ng native host, or headless otherwise. */
+/** Creates a Platform wired to `globalThis.__partsAndPatternsHost` when running inside the quickjs-ng native host, or headless otherwise. */
 export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions): Platform {
   const native = getNativeHostGlobal();
   if(native) {

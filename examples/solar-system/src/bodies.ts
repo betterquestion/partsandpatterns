@@ -1,7 +1,7 @@
-import { system } from "sdl-ts/app";
-import { AssetServer } from "sdl-ts/assets";
-import { Commands, type Entity, type Handle } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { AssetServer } from "partsandpatterns/assets";
+import { Commands, type Entity, type Handle } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
 import {
   createCubeMesh,
   createSphereMesh,
@@ -12,8 +12,8 @@ import {
   StandardMaterial,
   type MeshData,
   type StandardMaterialData
-} from "sdl-ts/render";
-import { ChildOf, Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { ChildOf, Transform } from "partsandpatterns/transform";
 import { OrbitSpin, PlanetMarker } from "./components.ts";
 
 interface SolarAssets {

@@ -1,6 +1,6 @@
-import { system } from "sdl-ts/app";
-import { Gizmos } from "sdl-ts/diagnostics";
-import { Color } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { Gizmos } from "partsandpatterns/diagnostics";
+import { Color } from "partsandpatterns/math";
 
 export const drawBeaconGizmo = system(
   { gizmos: Gizmos },

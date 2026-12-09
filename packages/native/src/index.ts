@@ -28,7 +28,7 @@ export function getNativeArtifactManifest(): NativeArtifactManifest | null {
 
 export function getNativeHostPath(): string {
   const manifest = getNativeArtifactManifest();
-  const binaryName = manifest?.binary ?? (process.platform === "win32" ? "sdl-ts-host.exe" : "sdl-ts-host");
+  const binaryName = manifest?.binary ?? (process.platform === "win32" ? "partsandpatterns-host.exe" : "partsandpatterns-host");
   return join(DIST_DIR, binaryName);
 }
 
@@ -40,7 +40,7 @@ export function assertNativeHostBuilt(): string {
   const hostPath = getNativeHostPath();
   if(!existsSync(hostPath)) {
     throw new Error(
-      `Native host artifact not found at ${hostPath}. Run "bun run build:native" to build @sdl-ts/native.`
+      `Native host artifact not found at ${hostPath}. Run "bun run build:native" to build @partsandpatterns/native.`
     );
   }
   return hostPath;

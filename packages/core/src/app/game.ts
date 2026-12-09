@@ -125,7 +125,7 @@ function detectWriteAmbiguities(
 
       if(conflicts.length > 0) {
         onWarning(
-          `[sdl-ts] Write ambiguity in schedule "${schedule}" between "${a.def.name}" and "${b.def.name}" on [${conflicts.join(", ")}]. Add .before() / .after() to establish deterministic order.`
+          `[partsandpatterns] Write ambiguity in schedule "${schedule}" between "${a.def.name}" and "${b.def.name}" on [${conflicts.join(", ")}]. Add .before() / .after() to establish deterministic order.`
         );
       }
     }
@@ -849,7 +849,7 @@ export interface NativeAppHooks {
   getActiveGame(): Game
 }
 
-/** Mounts a `Game` onto `globalThis.__sdlTsApp` for the native SDL3 + quickjs-ng host frame loop. */
+/** Mounts a `Game` onto `globalThis.__partsAndPatternsApp` for the native SDL3 + quickjs-ng host frame loop. */
 export function mountNativeApp(game: Game): NativeAppHooks {
   let activeGame = game;
   if(!activeGame.isStarted) {
@@ -882,13 +882,13 @@ export function mountNativeApp(game: Game): NativeAppHooks {
       return activeGame.hotReloadSystems(nextGame);
     },
     onAssetChanged(assetPath: string) {
-      const handler = (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler;
+      const handler = (globalThis as { __partsAndPatternsAssetReloadHandler?: (path: string) => void }).__partsAndPatternsAssetReloadHandler;
       if(handler) handler(assetPath);
     },
     getActiveGame() {
       return activeGame;
     }
   };
-  (globalThis as { __sdlTsApp?: NativeAppHooks }).__sdlTsApp = hooks;
+  (globalThis as { __partsAndPatternsApp?: NativeAppHooks }).__partsAndPatternsApp = hooks;
   return hooks;
 }

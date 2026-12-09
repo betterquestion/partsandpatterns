@@ -19,7 +19,7 @@ export const ABI_SCHEMA = {
   enums: [
     {
       name: "CapabilityId",
-      cPrefix: "SDL_TS_CAP_",
+      cPrefix: "PARTS_AND_PATTERNS_CAP_",
       values: [
         { name: "Application", value: 1 },
         { name: "Windowing", value: 2 },
@@ -35,7 +35,7 @@ export const ABI_SCHEMA = {
     },
     {
       name: "AppLifecyclePhase",
-      cPrefix: "SDL_TS_PHASE_",
+      cPrefix: "PARTS_AND_PATTERNS_PHASE_",
       values: [
         { name: "Active", value: 0 },
         { name: "Backgrounding", value: 1 },
@@ -46,7 +46,7 @@ export const ABI_SCHEMA = {
     },
     {
       name: "CursorMode",
-      cPrefix: "SDL_TS_CURSOR_",
+      cPrefix: "PARTS_AND_PATTERNS_CURSOR_",
       values: [
         { name: "Visible", value: 0 },
         { name: "Hidden", value: 1 },
@@ -56,7 +56,7 @@ export const ABI_SCHEMA = {
     },
     {
       name: "PlatformEventKind",
-      cPrefix: "SDL_TS_EVT_",
+      cPrefix: "PARTS_AND_PATTERNS_EVT_",
       values: [
         { name: "Lifecycle", value: 1 },
         { name: "WindowResized", value: 2 },

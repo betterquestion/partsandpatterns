@@ -1,4 +1,4 @@
-import { Component, f32 } from "sdl-ts/ecs";
+import { Component, f32 } from "partsandpatterns/ecs";
 
 export const OrbitSpin = Component.Struct("OrbitSpin", {
   speed: f32(1.0),

@@ -1,10 +1,10 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { Commands, mut, query } from "sdl-ts/ecs";
-import { Color, Quat } from "sdl-ts/math";
-import { Sprite, Texture } from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { Commands, mut, query } from "partsandpatterns/ecs";
+import { Color, Quat } from "partsandpatterns/math";
+import { Sprite, Texture } from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { Orbiter2D } from "./components.ts";
 import { playerControl } from "./player.ts";
 import { makeDroneTexture } from "./textures.ts";

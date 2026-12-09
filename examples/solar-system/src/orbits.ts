@@ -1,8 +1,8 @@
-import { system } from "sdl-ts/app";
-import { mut, query } from "sdl-ts/ecs";
-import { Quat } from "sdl-ts/math";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { mut, query } from "partsandpatterns/ecs";
+import { Quat } from "partsandpatterns/math";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { OrbitSpin } from "./components.ts";
 import { handleTimeControls } from "./controls.ts";
 

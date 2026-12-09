@@ -149,7 +149,7 @@ export interface NativeHostGlobal {
 }
 
 export function getNativeHostGlobal(): NativeHostGlobal | undefined {
-  return (globalThis as { __sdlTsHost?: NativeHostGlobal }).__sdlTsHost;
+  return (globalThis as { __partsAndPatternsHost?: NativeHostGlobal }).__partsAndPatternsHost;
 }
 
 /** Filesystem adapter backed by the native quickjs-ng host's sandboxed C bindings (uses worker thread when available). */

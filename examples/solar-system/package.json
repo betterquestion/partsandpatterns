@@ -1,14 +1,14 @@
 {
-  "name": "@sdl-ts/example-solar-system",
+  "name": "@partsandpatterns/example-solar-system",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "sdl-ts": "workspace:*"
+    "partsandpatterns": "workspace:*"
   },
   "scripts": {
-    "start": "bun tsdl",
-    "build": "bun tsdl build",
+    "start": "bun partsandpatterns",
+    "build": "bun partsandpatterns build",
     "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\""
   }
 }

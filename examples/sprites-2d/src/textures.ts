@@ -1,4 +1,4 @@
-import type { TextureData } from "sdl-ts/render";
+import type { TextureData } from "partsandpatterns/render";
 
 // ---------------------------------------------------------------------------
 // Procedural RGBA8 Sprite Textures

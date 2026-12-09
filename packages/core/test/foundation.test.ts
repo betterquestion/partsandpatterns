@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { isNativeHostBuilt, resolveNativeHostArtifact } from "../src/native/index.ts";
 
 describe("monorepo foundation & quickjs-ng host", () => {
-  it("resolves and runs the built @sdl-ts/native quickjs-ng host artifact", () => {
+  it("resolves and runs the built @partsandpatterns/native quickjs-ng host artifact", () => {
     expect(isNativeHostBuilt()).toBe(true);
 
     const artifact = resolveNativeHostArtifact();
     expect(artifact.manifest).not.toBeNull();
-    expect(artifact.manifest?.name).toBe("sdl-ts-host");
+    expect(artifact.manifest?.name).toBe("partsandpatterns-host");
     expect(artifact.manifest?.platform).toBe(process.platform);
     expect(artifact.manifest?.arch).toBe(process.arch);
 
@@ -34,7 +34,7 @@ describe("monorepo foundation & quickjs-ng host", () => {
 
   it("runs a real SDL3 window + frame loop (--app) with mountNativeApp and worker-thread async fs under SDL_VIDEODRIVER=dummy", async () => {
     const artifact = resolveNativeHostArtifact();
-    const tmp = mkdtempSync(join(tmpdir(), "sdl-ts-sdl3-app-"));
+    const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-sdl3-app-"));
 
     try {
       const assetsDir = join(tmp, "assets");
@@ -122,9 +122,9 @@ hooks.onShutdown = () => {
     }
   });
 
-  it("executes a bundled sdl-ts ECS + Transform + Assets game inside quickjs-ng with zero-copy buffer handoff and sandboxed fs", async () => {
+  it("executes a bundled partsandpatterns ECS + Transform + Assets game inside quickjs-ng with zero-copy buffer handoff and sandboxed fs", async () => {
     const artifact = resolveNativeHostArtifact();
-    const tmp = mkdtempSync(join(tmpdir(), "sdl-ts-qjs-"));
+    const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-qjs-"));
 
     try {
       const assetsDir = join(tmp, "assets");
@@ -238,7 +238,7 @@ main();
 
   it("loads a real .glb binary via cgltf with sub-asset path (#Mesh0) inside quickjs-ng", async () => {
     const artifact = resolveNativeHostArtifact();
-    const tmp = mkdtempSync(join(tmpdir(), "sdl-ts-glb-"));
+    const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-glb-"));
 
     try {
       const assetsDir = join(tmp, "assets");

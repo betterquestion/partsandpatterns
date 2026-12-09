@@ -1,5 +1,5 @@
 {
-  "name": "tsdl",
+  "name": "partsandpatterns-workspace",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -8,19 +8,19 @@
   ],
   "scripts": {
     "build": "bun scripts/build.ts",
-    "build:native": "bun --filter @sdl-ts/native build",
-    "build:physics": "bun --filter @sdl-ts/physics-2d build && bun --filter @sdl-ts/physics-3d build",
-    "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",
-    "example:basic": "bun --cwd examples/basic tsdl",
-    "example:solar-system": "bun --cwd examples/solar-system tsdl",
-    "example:sprites-2d": "bun --cwd examples/sprites-2d tsdl",
-    "example:materials-gallery": "bun --cwd examples/materials-gallery tsdl",
-    "example:ui-audio": "bun --cwd examples/ui-audio tsdl",
-    "example:platformer-2d": "bun --cwd examples/platformer-2d tsdl",
-    "example:marble-3d": "bun --cwd examples/marble-3d tsdl",
-    "example:match-3": "bun --cwd examples/match-3 tsdl",
-    "example:rally-racer-3d": "bun --cwd examples/rally-racer-3d tsdl",
-    "example:island-hopper-3d": "bun --cwd examples/island-hopper-3d tsdl",
+    "build:native": "bun --filter @partsandpatterns/native build",
+    "build:physics": "bun --filter @partsandpatterns/physics-2d build && bun --filter @partsandpatterns/physics-3d build",
+    "codegen:abi": "bun --filter @partsandpatterns/native codegen:abi",
+    "example:basic": "bun --cwd examples/basic partsandpatterns",
+    "example:solar-system": "bun --cwd examples/solar-system partsandpatterns",
+    "example:sprites-2d": "bun --cwd examples/sprites-2d partsandpatterns",
+    "example:materials-gallery": "bun --cwd examples/materials-gallery partsandpatterns",
+    "example:ui-audio": "bun --cwd examples/ui-audio partsandpatterns",
+    "example:platformer-2d": "bun --cwd examples/platformer-2d partsandpatterns",
+    "example:marble-3d": "bun --cwd examples/marble-3d partsandpatterns",
+    "example:match-3": "bun --cwd examples/match-3 partsandpatterns",
+    "example:rally-racer-3d": "bun --cwd examples/rally-racer-3d partsandpatterns",
+    "example:island-hopper-3d": "bun --cwd examples/island-hopper-3d partsandpatterns",
     "test": "bun test packages/core/test packages/physics-2d/test packages/physics-3d/test",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
@@ -31,7 +31,7 @@
     "@stylistic/eslint-plugin": "^6.1.0",
     "@types/bun": "latest",
     "oxlint": "^1.97.0",
-    "sdl-ts": "workspace:*",
+    "partsandpatterns": "workspace:*",
     "typescript": "^5"
   }
 }

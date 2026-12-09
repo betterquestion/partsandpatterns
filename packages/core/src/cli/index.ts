@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { assertNativeHostBuilt } from "../native/index.ts";
-import type { TsdlConfig } from "./config.ts";
+import type { PartsAndPatternsConfig } from "./config.ts";
 import {
   createDevEsbuildPlugins,
   createDevRuntimePreamble,
@@ -34,13 +34,13 @@ interface CliArgs {
 }
 
 function printHelp(): void {
-  console.log("Usage: tsdl [run|dev|build] [options]");
+  console.log("Usage: partsandpatterns [run|dev|build] [options]");
   console.log("");
   console.log("Options:");
   console.log("  --root <dir>       Project root directory (default: cwd)");
   console.log("  --entry <file>     Entrypoint file default-exporting a Game (default: src/main.ts)");
   console.log("  --assets <dir>     Assets directory (default: assets)");
-  console.log("  --save-dir <dir>   Save-data directory (default: .tsdl-save)");
+  console.log("  --save-dir <dir>   Save-data directory (default: .partsandpatterns-save)");
   console.log("  --title <title>    Window title");
   console.log("  --width <px>       Window width (default: 1280)");
   console.log("  --height <px>      Window height (default: 720)");
@@ -48,7 +48,7 @@ function printHelp(): void {
   console.log("  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)");
   console.log("  --max-fps <n>      Explicit frame rate cap (deadline-based wait)");
   console.log("  --plugin <path>    Load a native plugin shared library (repeatable)");
-  console.log("  --watch            Watch src/ and assets/ for live hot-reload (enabled by `tsdl dev`)");
+  console.log("  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)");
   console.log("  --summary          Print JSON diagnostics summary on shutdown");
   console.log("  -h, --help         Show this help");
 }
@@ -114,7 +114,7 @@ function parseArgs(argv: readonly string[]): CliArgs {
     } else if(arg === "--summary") {
       printSummary = true;
     } else {
-      console.error(`[tsdl] Unknown argument: ${arg}`);
+      console.error(`[partsandpatterns] Unknown argument: ${arg}`);
       printHelp();
       process.exit(1);
     }
@@ -166,14 +166,14 @@ function resolveNativePluginPath(rootDir: string, spec: string): string {
     }
   }
   if(!pkgJsonPath) {
-    throw new Error(`[tsdl] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
+    throw new Error(`[partsandpatterns] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
   }
 
   const pkgDir = dirname(pkgJsonPath);
   const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
-    sdlTs?: { nativePlugin?: string | Record<string, string> }
+    partsAndPatterns?: { nativePlugin?: string | Record<string, string> }
   };
-  const entry = pkg.sdlTs?.nativePlugin;
+  const entry = pkg.partsAndPatterns?.nativePlugin;
   let relLib: string | undefined;
   if(typeof entry === "string") {
     relLib = entry;
@@ -182,26 +182,26 @@ function resolveNativePluginPath(rootDir: string, spec: string): string {
   }
   if(!relLib) {
     throw new Error(
-      `[tsdl] Package "${spec}" does not declare "sdlTs.nativePlugin" for platform "${process.platform}" in package.json`
+      `[partsandpatterns] Package "${spec}" does not declare "partsAndPatterns.nativePlugin" for platform "${process.platform}" in package.json`
     );
   }
   const resolved = resolve(pkgDir, relLib);
   if(!existsSync(resolved)) {
     throw new Error(
-      `[tsdl] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
+      `[partsandpatterns] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
     );
   }
   return resolved;
 }
 
-async function loadProjectConfig(rootDir: string): Promise<TsdlConfig> {
-  const candidates = ["tsdl.config.ts", "tsdl.config.js", "sdl-ts.config.ts"];
+async function loadProjectConfig(rootDir: string): Promise<PartsAndPatternsConfig> {
+  const candidates = ["partsandpatterns.config.ts", "partsandpatterns.config.js"];
   for(const filename of candidates) {
     const full = join(rootDir, filename);
     if(!existsSync(full)) continue;
 
     // Bundle config with esbuild so TypeScript configs load on all Node and Bun versions
-    const tempDir = join(tmpdir(), `tsdl-cfg-${process.pid}-${Date.now()}`);
+    const tempDir = join(tmpdir(), `partsandpatterns-cfg-${process.pid}-${Date.now()}`);
     mkdirSync(tempDir, { recursive: true });
     const outFile = join(tempDir, "config.mjs");
     try {
@@ -214,9 +214,9 @@ async function loadProjectConfig(rootDir: string): Promise<TsdlConfig> {
         outfile: outFile,
         logLevel: "silent"
       });
-      const mod = await import(pathToFileURL(outFile).href) as { default?: TsdlConfig };
+      const mod = await import(pathToFileURL(outFile).href) as { default?: PartsAndPatternsConfig };
       if(!mod.default || typeof mod.default !== "object") {
-        throw new Error(`Config file "${full}" must default-export a TsdlConfig object (use defineConfig({...})).`);
+        throw new Error(`Config file "${full}" must default-export a PartsAndPatternsConfig object (use defineConfig({...})).`);
       }
       return mod.default;
     } finally {
@@ -244,16 +244,16 @@ async function main(): Promise<void> {
   const entryRel = args.entry ?? config.entry ?? "src/main.ts";
   const entryAbs = resolve(args.rootDir, entryRel);
   if(!existsSync(entryAbs)) {
-    console.error(`[tsdl] Entrypoint not found: ${entryAbs}`);
-    console.error(`[tsdl] Create "${entryRel}" with \`export default createGame()...\` or set \`entry\` in tsdl.config.ts.`);
+    console.error(`[partsandpatterns] Entrypoint not found: ${entryAbs}`);
+    console.error(`[partsandpatterns] Create "${entryRel}" with \`export default createGame()...\` or set \`entry\` in partsandpatterns.config.ts.`);
     process.exit(1);
   }
 
-  const title = args.title ?? config.title ?? readPackageName(args.rootDir) ?? "tsdl";
+  const title = args.title ?? config.title ?? readPackageName(args.rootDir) ?? "partsandpatterns";
   const width = args.width ?? config.width ?? 1280;
   const height = args.height ?? config.height ?? 720;
   const assetsDir = resolve(args.rootDir, args.assetsDir ?? config.assetsDir ?? "assets");
-  const saveDir = resolve(args.rootDir, args.saveDir ?? config.saveDir ?? ".tsdl-save");
+  const saveDir = resolve(args.rootDir, args.saveDir ?? config.saveDir ?? ".partsandpatterns-save");
   const plugins = [...(config.plugins ?? []), ...args.plugins];
 
   const coreSrcDir = resolve(CLI_DIR, "..");
@@ -263,12 +263,12 @@ async function main(): Promise<void> {
 
   const outDir = args.command === "build"
     ? join(args.rootDir, "dist")
-    : join(tmpdir(), `tsdl-run-${process.pid}-${Date.now()}`);
+    : join(tmpdir(), `partsandpatterns-run-${process.pid}-${Date.now()}`);
   mkdirSync(outDir, { recursive: true });
 
-  const appImport = args.watch ? "sdl-ts/app" : appModulePath;
-  const diagImport = args.watch ? "sdl-ts/diagnostics" : diagModulePath;
-  const renderImport = args.watch ? "sdl-ts/render" : renderModulePath;
+  const appImport = args.watch ? "partsandpatterns/app" : appModulePath;
+  const diagImport = args.watch ? "partsandpatterns/diagnostics" : diagModulePath;
+  const renderImport = args.watch ? "partsandpatterns/render" : renderModulePath;
 
   const bootstrapSource = `import * as entryModule from ${JSON.stringify(entryAbs)};
 import { mountNativeApp } from ${JSON.stringify(appImport)};
@@ -278,7 +278,7 @@ import { RenderBackendResource } from ${JSON.stringify(renderImport)};
 const game = entryModule.default;
 if(!game || typeof game !== "object" || typeof game.start !== "function" || typeof game.frame !== "function") {
   throw new Error(
-    "Invalid tsdl entrypoint (${entryRel}): module must default-export a Game instance created with createGame()."
+    "Invalid partsandpatterns entrypoint (${entryRel}): module must default-export a Game instance created with createGame()."
   );
 }
 
@@ -308,7 +308,7 @@ hooks.onShutdown = () => {
 ` : ""}
 `;
 
-  const bootstrapFile = join(outDir, "__tsdl_bootstrap.ts");
+  const bootstrapFile = join(outDir, "__partsandpatterns_bootstrap.ts");
   const bundleName = args.command === "build" ? "game.js" : "game.bundle.js";
   const bundlePath = join(outDir, bundleName);
 
@@ -319,9 +319,9 @@ hooks.onShutdown = () => {
       if(args.watch) {
         // Build shared engine runtime once, then compile user code against it so
         // initial and reloaded bundles share identical module references & codegen.
-        const devRuntimeFile = join(outDir, "__tsdl_dev_runtime.ts");
-        const devRuntimeOut = join(outDir, "__tsdl_dev_runtime.js");
-        const userEntryOut = join(outDir, "__tsdl_user_entry.js");
+        const devRuntimeFile = join(outDir, "__partsandpatterns_dev_runtime.ts");
+        const devRuntimeOut = join(outDir, "__partsandpatterns_dev_runtime.js");
+        const userEntryOut = join(outDir, "__partsandpatterns_user_entry.js");
         writeFileSync(
           devRuntimeFile,
           `${createDevRuntimePreamble()}\n${createSharedModulesRegistration(coreSrcDir)}`,
@@ -363,13 +363,13 @@ hooks.onShutdown = () => {
         });
       }
     } catch (err) {
-      console.error("[tsdl] Failed to compile TypeScript entrypoint:", err);
+      console.error("[partsandpatterns] Failed to compile TypeScript entrypoint:", err);
       process.exit(1);
     }
 
     if(args.command === "build") {
       rmSync(bootstrapFile, { force: true });
-      console.log(`[tsdl] Built ${bundlePath}`);
+      console.log(`[partsandpatterns] Built ${bundlePath}`);
       return;
     }
 
@@ -405,27 +405,27 @@ hooks.onShutdown = () => {
     }
 
     // Dev watch mode: watch src/ and assets/ and push live hot-reloads to the running host
-    const reloadResetFlag = join(outDir, "__tsdl_reload_reset.ts");
-    const reloadBootstrap = join(outDir, "__tsdl_reload.ts");
+    const reloadResetFlag = join(outDir, "__partsandpatterns_reload_reset.ts");
+    const reloadBootstrap = join(outDir, "__partsandpatterns_reload.ts");
     const reloadBundle = join(outDir, "reload.bundle.js");
     const assetSignal = join(outDir, "asset.signal");
     writeFileSync(
       reloadResetFlag,
-      "if(globalThis.__tsdlDevRegistry) { globalThis.__tsdlDevRegistry.needsFullReset = false; }\n",
+      "if(globalThis.__partsandpatternsDevRegistry) { globalThis.__partsandpatternsDevRegistry.needsFullReset = false; }\n",
       "utf8"
     );
     writeFileSync(
       reloadBootstrap,
-      `import "./__tsdl_reload_reset.ts";
+      `import "./__partsandpatterns_reload_reset.ts";
 import * as nextEntry from ${JSON.stringify(entryAbs)};
 const nextGame = nextEntry.default;
-if(nextGame && globalThis.__sdlTsApp && typeof globalThis.__sdlTsApp.onHotReload === "function") {
-  const forceReset = Boolean(globalThis.__tsdlDevRegistry && globalThis.__tsdlDevRegistry.needsFullReset);
-  const res = globalThis.__sdlTsApp.onHotReload(nextGame, { forceReset });
+if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndPatternsApp.onHotReload === "function") {
+  const forceReset = Boolean(globalThis.__partsandpatternsDevRegistry && globalThis.__partsandpatternsDevRegistry.needsFullReset);
+  const res = globalThis.__partsAndPatternsApp.onHotReload(nextGame, { forceReset });
   if(res.mode === "full-reset") {
-    console.log("[tsdl:hot-reload] Structural change detected — reset World (cancelled " + res.cancelledFibers + " fiber(s))");
+    console.log("[partsandpatterns:hot-reload] Structural change detected — reset World (cancelled " + res.cancelledFibers + " fiber(s))");
   } else {
-    console.log("[tsdl:hot-reload] Swapped " + res.swappedSystems + " system(s), cancelled " + res.cancelledFibers + " fiber(s)");
+    console.log("[partsandpatterns:hot-reload] Swapped " + res.swappedSystems + " system(s), cancelled " + res.cancelledFibers + " fiber(s)");
   }
 }
 `,
@@ -452,7 +452,7 @@ if(nextGame && globalThis.__sdlTsApp && typeof globalThis.__sdlTsApp.onHotReload
               logLevel: "silent",
               plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, true)
             }).catch(err => {
-              console.error("[tsdl:hot-reload] Rebuild failed:", err);
+              console.error("[partsandpatterns:hot-reload] Rebuild failed:", err);
             });
           }, 80);
         })

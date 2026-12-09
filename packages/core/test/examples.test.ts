@@ -12,7 +12,7 @@ interface RunSummary {
 
 function runExample(exampleDir: string, frames = 10): RunSummary {
   const proc = Bun.spawnSync(
-    ["bun", "tsdl", "--frames", String(frames), "--summary"],
+    ["bun", "partsandpatterns", "--frames", String(frames), "--summary"],
     {
       cwd: exampleDir,
       stdout: "pipe",
@@ -21,7 +21,7 @@ function runExample(exampleDir: string, frames = 10): RunSummary {
     }
   );
   if(proc.exitCode !== 0) {
-    throw new Error(`bun tsdl failed in ${exampleDir}:\n${proc.stderr.toString("utf8")}`);
+    throw new Error(`bun partsandpatterns failed in ${exampleDir}:\n${proc.stderr.toString("utf8")}`);
   }
   return JSON.parse(proc.stdout.toString("utf8").trim()) as RunSummary;
 }

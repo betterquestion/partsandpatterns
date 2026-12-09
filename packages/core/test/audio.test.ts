@@ -18,7 +18,7 @@ import {
 import { AppLifecyclePhase, PlatformResource } from "../src/platform/index.ts";
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
-describe("sdl-ts/audio", () => {
+describe("partsandpatterns/audio", () => {
   it("generates procedural tone and chord clips with valid PCM bounds", () => {
     const tone = createToneClip(440, 0.1, { sampleRate: 48000, waveform: "sine", gain: 0.5 });
     expect(tone.sampleRate).toBe(48000);

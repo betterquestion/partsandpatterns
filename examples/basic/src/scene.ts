@@ -1,9 +1,9 @@
-import { fiber, Fibers, fiberSlot, system } from "sdl-ts/app";
-import * as Schedule from "sdl-ts/app/schedule";
-import { AssetServer } from "sdl-ts/assets";
-import { Commands, Component, f32, mut, query } from "sdl-ts/ecs";
-import { Keyboard, ScanCode } from "sdl-ts/input";
-import { Color, Quat } from "sdl-ts/math";
+import { fiber, Fibers, fiberSlot, system } from "partsandpatterns/app";
+import * as Schedule from "partsandpatterns/app/schedule";
+import { AssetServer } from "partsandpatterns/assets";
+import { Commands, Component, f32, mut, query } from "partsandpatterns/ecs";
+import { Keyboard, ScanCode } from "partsandpatterns/input";
+import { Color, Quat } from "partsandpatterns/math";
 import {
   CastShadows,
   createCheckerboardTexture,
@@ -17,9 +17,9 @@ import {
   ReceiveShadows,
   StandardMaterial,
   Texture
-} from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { ChildOf, Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { ChildOf, Transform } from "partsandpatterns/transform";
 
 export const HeroCube = Component.Tag("HeroCube");
 export const Spin = Component.Struct("Spin", { speed: f32(1.0) });

@@ -1,9 +1,9 @@
-#include "sdl_ts_host.h"
-#include "sdl_ts_audio.h"
-#include "sdl_ts_gltf.h"
-#include "sdl_ts_gpu.h"
-#include "sdl_ts_plugin_loader.h"
-#include "sdl_ts_worker_io.h"
+#include "parts_and_patterns_host.h"
+#include "parts_and_patterns_audio.h"
+#include "parts_and_patterns_gltf.h"
+#include "parts_and_patterns_gpu.h"
+#include "parts_and_patterns_plugin_loader.h"
+#include "parts_and_patterns_worker_io.h"
 
 #include "quickjs.h"
 #include <SDL3/SDL.h>
@@ -17,10 +17,10 @@
 
 #ifdef _WIN32
 #include <direct.h>
-#define sdlts_mkdir(path) _mkdir(path)
+#define parts_and_patterns_mkdir(path) _mkdir(path)
 #else
 #include <sys/stat.h>
-#define sdlts_mkdir(path) mkdir((path), 0755)
+#define parts_and_patterns_mkdir(path) mkdir((path), 0755)
 #endif
 
 #define MAX_PENDING_FS 128
@@ -45,7 +45,7 @@ typedef struct HostState {
 
 static HostState g_host = {
   .asset_root = ".",
-  .save_root = ".sdl-ts-save",
+  .save_root = ".partsandpatterns-save",
   .reload_bundle = "",
   .asset_signal = "",
   .window = NULL,
@@ -75,7 +75,7 @@ static void ensure_parent_dirs(const char *full_path) {
     if (*p == '/' || *p == '\\') {
       char saved = *p;
       *p = '\0';
-      sdlts_mkdir(tmp);
+      parts_and_patterns_mkdir(tmp);
       *p = saved;
     }
   }
@@ -548,9 +548,9 @@ static JSValue js_gltf_parse_mesh(JSContext *ctx, JSValueConst this_val, int arg
     return JS_ThrowTypeError(ctx, "Expected non-empty Uint8Array");
   }
 
-  SdlTsParsedMesh parsed;
+  PartsAndPatternsParsedMesh parsed;
   char err[256] = { 0 };
-  bool ok = sdlts_gltf_parse_mesh(bytes, len, mesh_index, &parsed, err, sizeof(err));
+  bool ok = parts_and_patterns_gltf_parse_mesh(bytes, len, mesh_index, &parsed, err, sizeof(err));
   JS_FreeValue(ctx, ab);
   if (!ok) {
     return JS_ThrowInternalError(ctx, "glTF parse error: %s", err);
@@ -560,7 +560,7 @@ static JSValue js_gltf_parse_mesh(JSContext *ctx, JSValueConst this_val, int arg
   JSValue norm = make_typed_array(ctx, "Float32Array", parsed.normals, parsed.vertex_count * 3 * sizeof(float));
   JSValue uv = make_typed_array(ctx, "Float32Array", parsed.uvs, parsed.vertex_count * 2 * sizeof(float));
   JSValue idx = make_typed_array(ctx, "Uint32Array", parsed.indices, parsed.index_count * sizeof(uint32_t));
-  sdlts_parsed_mesh_free(&parsed);
+  parts_and_patterns_parsed_mesh_free(&parsed);
 
   JSValue obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, obj, "positions", pos);
@@ -584,14 +584,14 @@ static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int 
     if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
     return JS_FALSE;
   }
-  bool ok = sdlts_gpu_upload_texture(tex_id, w, h, pixels);
+  bool ok = parts_and_patterns_gpu_upload_texture(tex_id, w, h, pixels);
   JS_FreeValue(ctx, ab);
   return JS_NewBool(ctx, ok);
 }
 
 static JSValue js_gpu_is_available(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val; (void)argc; (void)argv;
-  return JS_NewBool(ctx, sdlts_gpu_is_available());
+  return JS_NewBool(ctx, parts_and_patterns_gpu_is_available());
 }
 
 static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -608,7 +608,7 @@ static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int arg
     JS_FreeValue(ctx, v_ab);
     return JS_EXCEPTION;
   }
-  bool ok = sdlts_gpu_upload_mesh(mesh_id, verts, v_count, indices, i_count);
+  bool ok = parts_and_patterns_gpu_upload_mesh(mesh_id, verts, v_count, indices, i_count);
   JS_FreeValue(ctx, v_ab);
   JS_FreeValue(ctx, i_ab);
   return JS_NewBool(ctx, ok);
@@ -632,7 +632,7 @@ static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int arg
 
   bool ok = false;
   if (vp && lvp && cam && lights && vp_n >= 16 && lvp_n >= 16 && cam_n >= 4 && light_n >= 16) {
-    ok = sdlts_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights);
+    ok = parts_and_patterns_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights);
   }
   if (!JS_IsUndefined(vp_ab)) JS_FreeValue(ctx, vp_ab);
   if (!JS_IsUndefined(lvp_ab)) JS_FreeValue(ctx, lvp_ab);
@@ -659,7 +659,7 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
   const float *model = get_f32_view(ctx, argv[1], &m_ab, &m_n);
   const float *mat = model ? get_f32_view(ctx, argv[2], &mat_ab, &mat_n) : NULL;
   if (model && mat && m_n >= 16 && mat_n >= 12) {
-    sdlts_gpu_draw_mesh(mesh_id, model, mat, base_tex_id, cast_shadows);
+    parts_and_patterns_gpu_draw_mesh(mesh_id, model, mat, base_tex_id, cast_shadows);
   }
   if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
   if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
@@ -673,7 +673,7 @@ static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, in
   size_t v_n = 0;
   const float *verts = get_f32_view(ctx, argv[0], &v_ab, &v_n);
   if (verts && v_n >= 14) {
-    sdlts_gpu_draw_gizmo_lines(verts, v_n);
+    parts_and_patterns_gpu_draw_gizmo_lines(verts, v_n);
   }
   if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
   return JS_UNDEFINED;
@@ -690,7 +690,7 @@ static JSValue js_gpu_draw_ui_quads(JSContext *ctx, JSValueConst this_val, int a
   size_t v_n = 0;
   const float *verts = get_f32_view(ctx, argv[0], &v_ab, &v_n);
   if (verts && v_n >= 24) {
-    sdlts_gpu_draw_ui_quads(verts, v_n, tex_id);
+    parts_and_patterns_gpu_draw_ui_quads(verts, v_n, tex_id);
   }
   if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
   return JS_UNDEFINED;
@@ -698,7 +698,7 @@ static JSValue js_gpu_draw_ui_quads(JSContext *ctx, JSValueConst this_val, int a
 
 static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)ctx; (void)this_val; (void)argc; (void)argv;
-  sdlts_gpu_end_frame();
+  parts_and_patterns_gpu_end_frame();
   return JS_UNDEFINED;
 }
 
@@ -717,7 +717,7 @@ static JSValue make_float32_array(JSContext *ctx, const float *data, size_t coun
 
 static JSValue js_audio_is_available(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val; (void)argc; (void)argv;
-  return JS_NewBool(ctx, sdlts_audio_is_available());
+  return JS_NewBool(ctx, parts_and_patterns_audio_is_available());
 }
 
 static JSValue js_audio_upload_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -733,7 +733,7 @@ static JSValue js_audio_upload_clip(JSContext *ctx, JSValueConst this_val, int a
   JSValue ab = JS_UNDEFINED;
   size_t count = 0;
   const float *samples = get_f32_view(ctx, argv[1], &ab, &count);
-  bool ok = samples ? sdlts_audio_upload_clip(clip_id, samples, count, sample_rate, channels) : false;
+  bool ok = samples ? parts_and_patterns_audio_upload_clip(clip_id, samples, count, sample_rate, channels) : false;
   if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
   return JS_NewBool(ctx, ok);
 }
@@ -763,7 +763,7 @@ static JSValue js_audio_decode_wav(JSContext *ctx, JSValueConst this_val, int ar
   size_t sample_count = 0;
   int sample_rate = 0;
   int channels = 0;
-  bool ok = sdlts_audio_decode_wav(raw + byte_offset, byte_len, &samples, &sample_count, &sample_rate, &channels);
+  bool ok = parts_and_patterns_audio_decode_wav(raw + byte_offset, byte_len, &samples, &sample_count, &sample_rate, &channels);
   if (!JS_IsException(ab) && !JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
   if (!ok || !samples) {
     return JS_ThrowInternalError(ctx, "audio.decodeWav failed to decode WAV data");
@@ -788,7 +788,7 @@ static JSValue js_audio_play(JSContext *ctx, JSValueConst this_val, int argc, JS
   JS_ToFloat64(ctx, &pitch, argv[3]);
   JS_ToFloat64(ctx, &pan, argv[4]);
   bool loop = JS_ToBool(ctx, argv[5]) != 0;
-  return JS_NewBool(ctx, sdlts_audio_play_voice(voice_id, clip_id, (float)volume, (float)pitch, (float)pan, loop));
+  return JS_NewBool(ctx, parts_and_patterns_audio_play_voice(voice_id, clip_id, (float)volume, (float)pitch, (float)pan, loop));
 }
 
 static JSValue js_audio_update_voice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -800,7 +800,7 @@ static JSValue js_audio_update_voice(JSContext *ctx, JSValueConst this_val, int 
   JS_ToFloat64(ctx, &volume, argv[1]);
   JS_ToFloat64(ctx, &pitch, argv[2]);
   JS_ToFloat64(ctx, &pan, argv[3]);
-  sdlts_audio_update_voice(voice_id, (float)volume, (float)pitch, (float)pan);
+  parts_and_patterns_audio_update_voice(voice_id, (float)volume, (float)pitch, (float)pan);
   return JS_UNDEFINED;
 }
 
@@ -809,7 +809,7 @@ static JSValue js_audio_is_playing(JSContext *ctx, JSValueConst this_val, int ar
   if (argc < 1) return JS_NewBool(ctx, false);
   uint32_t voice_id = 0;
   JS_ToUint32(ctx, &voice_id, argv[0]);
-  return JS_NewBool(ctx, sdlts_audio_is_voice_playing(voice_id));
+  return JS_NewBool(ctx, parts_and_patterns_audio_is_voice_playing(voice_id));
 }
 
 static JSValue js_audio_stop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -817,14 +817,14 @@ static JSValue js_audio_stop(JSContext *ctx, JSValueConst this_val, int argc, JS
   if (argc < 1) return JS_UNDEFINED;
   uint32_t voice_id = 0;
   JS_ToUint32(ctx, &voice_id, argv[0]);
-  sdlts_audio_stop_voice(voice_id);
+  parts_and_patterns_audio_stop_voice(voice_id);
   return JS_UNDEFINED;
 }
 
 static JSValue js_audio_set_paused(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 1) return JS_UNDEFINED;
-  sdlts_audio_set_paused(JS_ToBool(ctx, argv[0]) != 0);
+  parts_and_patterns_audio_set_paused(JS_ToBool(ctx, argv[0]) != 0);
   return JS_UNDEFINED;
 }
 
@@ -864,7 +864,7 @@ static JSValue js_addons_has(JSContext *ctx, JSValueConst this_val, int argc, JS
   if (argc < 1) return JS_FALSE;
   const char *name = JS_ToCString(ctx, argv[0]);
   if (!name) return JS_EXCEPTION;
-  bool found = sdlts_plugins_has_addon(name);
+  bool found = parts_and_patterns_plugins_has_addon(name);
   JS_FreeCString(ctx, name);
   return JS_NewBool(ctx, found);
 }
@@ -872,9 +872,9 @@ static JSValue js_addons_has(JSContext *ctx, JSValueConst this_val, int argc, JS
 static JSValue js_addons_list(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val; (void)argc; (void)argv;
   JSValue arr = JS_NewArray(ctx);
-  int count = sdlts_plugins_addon_count();
+  int count = parts_and_patterns_plugins_addon_count();
   for (int i = 0; i < count; i++) {
-    const char *name = sdlts_plugins_addon_name(i);
+    const char *name = parts_and_patterns_plugins_addon_name(i);
     if (name) {
       JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewString(ctx, name));
     }
@@ -901,7 +901,7 @@ static JSValue js_addons_invoke(JSContext *ctx, JSValueConst this_val, int argc,
   uint8_t *out_ptr = argc >= 4 ? get_mut_byte_view(ctx, argv[3], &out_ab, &out_cap) : NULL;
 
   size_t written = 0;
-  int rc = sdlts_plugins_invoke_addon(name, op, in_ptr, in_len, out_ptr, out_cap, &written);
+  int rc = parts_and_patterns_plugins_invoke_addon(name, op, in_ptr, in_len, out_ptr, out_cap, &written);
 
   JS_FreeCString(ctx, name);
   if (!JS_IsUndefined(in_ab)) JS_FreeValue(ctx, in_ab);
@@ -931,7 +931,7 @@ static void install_host_bindings(JSContext *ctx) {
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
 
   JSValue host_obj = JS_NewObject(ctx);
-  JS_SetPropertyStr(ctx, host_obj, "abiVersion", JS_NewInt32(ctx, SDL_TS_ABI_VERSION));
+  JS_SetPropertyStr(ctx, host_obj, "abiVersion", JS_NewInt32(ctx, PARTS_AND_PATTERNS_ABI_VERSION));
   JS_SetPropertyStr(ctx, host_obj, "jsRuntime", JS_NewString(ctx, "quickjs-ng"));
   JS_SetPropertyStr(ctx, host_obj, "sdlVersion", JS_NewString(ctx, sdl_ver));
   JS_SetPropertyStr(ctx, host_obj, "sumFloat32Buffer", JS_NewCFunction(ctx, js_sum_f32_buffer, "sumFloat32Buffer", 1));
@@ -989,7 +989,7 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, addons_obj, "invoke", JS_NewCFunction(ctx, js_addons_invoke, "invoke", 4));
   JS_SetPropertyStr(ctx, host_obj, "addons", addons_obj);
 
-  JS_SetPropertyStr(ctx, global, "__sdlTsHost", host_obj);
+  JS_SetPropertyStr(ctx, global, "__partsAndPatternsHost", host_obj);
   JS_FreeValue(ctx, global);
 }
 
@@ -1178,11 +1178,11 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   }
 
   // Initialize SDL_GPU when a real GPU driver is available (gracefully skipped under SDL_VIDEODRIVER=dummy)
-  if (sdlts_gpu_init(g_host.window) && !vsync) {
-    sdlts_gpu_set_vsync(false);
+  if (parts_and_patterns_gpu_init(g_host.window) && !vsync) {
+    parts_and_patterns_gpu_set_vsync(false);
   }
   // Initialize SDL3 audio playback device (works under both real audio drivers and SDL_AUDIODRIVER=dummy)
-  sdlts_audio_init();
+  parts_and_patterns_audio_init();
 
   JSRuntime *rt = JS_NewRuntime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
@@ -1211,7 +1211,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   }
 
   JSValue global = JS_GetGlobalObject(ctx);
-  JSValue app_obj = JS_GetPropertyStr(ctx, global, "__sdlTsApp");
+  JSValue app_obj = JS_GetPropertyStr(ctx, global, "__partsAndPatternsApp");
   JSValue on_frame = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onFrame") : JS_UNDEFINED;
   JSValue on_shutdown = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onShutdown") : JS_UNDEFINED;
 
@@ -1253,7 +1253,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
       exit_code = 1;
     }
 
-    sdlts_audio_tick();
+    parts_and_patterns_audio_tick();
 
     frame_count++;
     SDL_WindowFlags win_flags = SDL_GetWindowFlags(g_host.window);
@@ -1268,7 +1268,7 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
       if (elapsed_ns < target_ns) {
         SDL_DelayNS((uint64_t)(target_ns - elapsed_ns));
       }
-    } else if (!sdlts_gpu_is_available() && (max_frames <= 0 || worker_io_has_pending())) {
+    } else if (!parts_and_patterns_gpu_is_available() && (max_frames <= 0 || worker_io_has_pending())) {
       // No GPU swapchain pacing (e.g., dummy driver): yield briefly to avoid 100% spin
       SDL_Delay(1);
     } else if (max_frames > 0 && worker_io_has_pending()) {
@@ -1296,8 +1296,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
 
-  sdlts_audio_shutdown();
-  sdlts_gpu_shutdown();
+  parts_and_patterns_audio_shutdown();
+  parts_and_patterns_gpu_shutdown();
   SDL_DestroyWindow(g_host.window);
   g_host.window = NULL;
   worker_io_shutdown();
@@ -1308,8 +1308,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
 static void print_usage(void) {
   char sdl_ver[32];
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
-  printf("sdl-ts-host %s (ABI v%d, quickjs-ng, SDL %s)\n", SDL_TS_HOST_VERSION, SDL_TS_ABI_VERSION, sdl_ver);
-  printf("Usage: sdl-ts-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
+  printf("partsandpatterns-host %s (ABI v%d, quickjs-ng, SDL %s)\n", PARTS_AND_PATTERNS_HOST_VERSION, PARTS_AND_PATTERNS_ABI_VERSION, sdl_ver);
+  printf("Usage: partsandpatterns-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
   printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>]\n");
 }
 
@@ -1317,7 +1317,7 @@ int main(int argc, char **argv) {
   const char *eval_code = NULL;
   const char *run_path = NULL;
   const char *app_path = NULL;
-  const char *title = "sdl-ts";
+  const char *title = "partsandpatterns";
   int width = 1280;
   int height = 720;
   int max_frames = 0;
@@ -1326,11 +1326,11 @@ int main(int argc, char **argv) {
 
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--version") == 0) {
-      printf("%s\n", SDL_TS_HOST_VERSION);
+      printf("%s\n", PARTS_AND_PATTERNS_HOST_VERSION);
       return 0;
     }
     if (strcmp(argv[i], "--abi-version") == 0) {
-      printf("%d\n", SDL_TS_ABI_VERSION);
+      printf("%d\n", PARTS_AND_PATTERNS_ABI_VERSION);
       return 0;
     }
     if (strcmp(argv[i], "--info") == 0) {
@@ -1338,10 +1338,10 @@ int main(int argc, char **argv) {
       format_sdl_version(sdl_ver, sizeof(sdl_ver));
       printf(
         "{\"version\":\"%s\",\"abiVersion\":%d,\"jsRuntime\":\"quickjs-ng\",\"sdlVersion\":\"%s\",\"hasCurl\":%s}\n",
-        SDL_TS_HOST_VERSION,
-        SDL_TS_ABI_VERSION,
+        PARTS_AND_PATTERNS_HOST_VERSION,
+        PARTS_AND_PATTERNS_ABI_VERSION,
         sdl_ver,
-        SDL_TS_HAS_CURL ? "true" : "false"
+        PARTS_AND_PATTERNS_HAS_CURL ? "true" : "false"
       );
       return 0;
     }
@@ -1362,7 +1362,7 @@ int main(int argc, char **argv) {
       continue;
     }
     if (strcmp(argv[i], "--plugin") == 0 && i + 1 < argc) {
-      if (!sdlts_plugins_load(argv[++i])) return 1;
+      if (!parts_and_patterns_plugins_load(argv[++i])) return 1;
       continue;
     }
     if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -1430,6 +1430,6 @@ int main(int argc, char **argv) {
     print_usage();
   }
 
-  sdlts_plugins_unload_all();
+  parts_and_patterns_plugins_unload_all();
   return rc;
 }

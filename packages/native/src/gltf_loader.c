@@ -1,17 +1,17 @@
 #define CGLTF_IMPLEMENTATION
 #include "cgltf.h"
-#include "sdl_ts_gltf.h"
+#include "parts_and_patterns_gltf.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-bool sdlts_gltf_parse_mesh(
+bool parts_and_patterns_gltf_parse_mesh(
   const uint8_t *bytes,
   size_t byte_len,
   uint32_t mesh_index,
-  SdlTsParsedMesh *out,
+  PartsAndPatternsParsedMesh *out,
   char *err_buf,
   size_t err_buf_size
 ) {
@@ -69,7 +69,7 @@ bool sdlts_gltf_parse_mesh(
   out->uvs = (float *)calloc(vcount * 2, sizeof(float));
   out->indices = (uint32_t *)calloc(icount, sizeof(uint32_t));
   if (!out->positions || !out->normals || !out->uvs || !out->indices) {
-    sdlts_parsed_mesh_free(out);
+    parts_and_patterns_parsed_mesh_free(out);
     cgltf_free(data);
     snprintf(err_buf, err_buf_size, "Out of memory allocating glTF mesh buffers");
     return false;
@@ -103,7 +103,7 @@ bool sdlts_gltf_parse_mesh(
   return true;
 }
 
-void sdlts_parsed_mesh_free(SdlTsParsedMesh *mesh) {
+void parts_and_patterns_parsed_mesh_free(PartsAndPatternsParsedMesh *mesh) {
   free(mesh->positions);
   free(mesh->normals);
   free(mesh->uvs);

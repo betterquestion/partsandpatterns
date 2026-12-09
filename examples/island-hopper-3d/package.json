@@ -1,13 +1,13 @@
 {
-  "name": "@sdl-ts/example-island-hopper-3d",
+  "name": "@partsandpatterns/example-island-hopper-3d",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsdl"
+    "start": "partsandpatterns"
   },
   "dependencies": {
-    "sdl-ts": "workspace:*",
-    "@sdl-ts/physics-3d": "workspace:*"
+    "partsandpatterns": "workspace:*",
+    "@partsandpatterns/physics-3d": "workspace:*"
   }
 }

@@ -1,10 +1,10 @@
 {
-  "name": "sdl-ts",
+  "name": "partsandpatterns",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "bin": {
-    "tsdl": "./src/cli/index.ts"
+    "partsandpatterns": "./src/cli/index.ts"
   },
   "exports": {
     ".": "./src/index.ts",
@@ -26,7 +26,7 @@
     "./diagnostics": "./src/diagnostics/index.ts"
   },
   "dependencies": {
-    "@sdl-ts/native": "workspace:*",
+    "@partsandpatterns/native": "workspace:*",
     "esbuild": "^0.28.2"
   },
   "scripts": {

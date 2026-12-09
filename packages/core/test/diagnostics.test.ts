@@ -14,7 +14,7 @@ import {
 } from "../src/render/index.ts";
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
-describe("sdl-ts/diagnostics", () => {
+describe("partsandpatterns/diagnostics", () => {
   it("records Diagnostics stats and feeds Gizmos vertices into RenderFeature", () => {
     const backend = new HeadlessRenderBackend();
     const game = createGame({ mode: "test", fixedDt: 1 / 60 })

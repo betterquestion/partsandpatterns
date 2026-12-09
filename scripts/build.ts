@@ -31,7 +31,7 @@ await runBuildStep("[build] Compiling shaders", ["bun", "run", "compile:shaders"
 
 const results = await Promise.allSettled([
   ...targets.map(buildWhenConfigured),
-  runBuildStep("[sdl-ts] Checking types", ["bun", "run", "build"], coreDir)
+  runBuildStep("[partsandpatterns] Checking types", ["bun", "run", "build"], coreDir)
 ]);
 
 const elapsed = ((performance.now() - start) / 1000).toFixed(1);

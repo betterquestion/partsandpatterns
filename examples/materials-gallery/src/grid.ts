@@ -1,7 +1,7 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { Commands } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { Commands } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
 import {
   CastShadows,
   createSphereMesh,
@@ -11,8 +11,8 @@ import {
   MeshMaterial,
   ReceiveShadows,
   StandardMaterial
-} from "sdl-ts/render";
-import { Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { Transform } from "partsandpatterns/transform";
 
 export const setupSphereGrid = system(
   {

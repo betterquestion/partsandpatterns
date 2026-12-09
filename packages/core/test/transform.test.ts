@@ -4,7 +4,7 @@ import { Component, mut, query } from "../src/ecs/index.ts";
 import { Quat, Vec3 } from "../src/math/index.ts";
 import { ChildOf, GlobalTransform, Transform, TransformFeature, TransformStats } from "../src/transform/index.ts";
 
-describe("sdl-ts/transform", () => {
+describe("partsandpatterns/transform", () => {
   it("propagates parent-child hierarchies into GlobalTransform and skips static subtrees", () => {
     const Mover = Component.Tag("Mover");
 

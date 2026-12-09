@@ -1,17 +1,17 @@
-#ifndef SDL_TS_GPU_H
-#define SDL_TS_GPU_H
+#ifndef PARTS_AND_PATTERNS_GPU_H
+#define PARTS_AND_PATTERNS_GPU_H
 
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-bool sdlts_gpu_init(SDL_Window *window);
-void sdlts_gpu_set_vsync(bool enabled);
-void sdlts_gpu_shutdown(void);
-bool sdlts_gpu_is_available(void);
+bool parts_and_patterns_gpu_init(SDL_Window *window);
+void parts_and_patterns_gpu_set_vsync(bool enabled);
+void parts_and_patterns_gpu_shutdown(void);
+bool parts_and_patterns_gpu_is_available(void);
 
-bool sdlts_gpu_upload_mesh(
+bool parts_and_patterns_gpu_upload_mesh(
   uint32_t mesh_id,
   const float *vertices,
   size_t vertex_float_count,
@@ -19,14 +19,14 @@ bool sdlts_gpu_upload_mesh(
   size_t index_count
 );
 
-bool sdlts_gpu_upload_texture(
+bool parts_and_patterns_gpu_upload_texture(
   uint32_t tex_id,
   uint32_t width,
   uint32_t height,
   const uint8_t *rgba_pixels
 );
 
-bool sdlts_gpu_begin_frame(
+bool parts_and_patterns_gpu_begin_frame(
   float clear_r,
   float clear_g,
   float clear_b,
@@ -37,7 +37,7 @@ bool sdlts_gpu_begin_frame(
   const float *lights_16
 );
 
-void sdlts_gpu_draw_mesh(
+void parts_and_patterns_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
   const float *material_12,
@@ -45,17 +45,17 @@ void sdlts_gpu_draw_mesh(
   bool cast_shadows
 );
 
-void sdlts_gpu_draw_gizmo_lines(
+void parts_and_patterns_gpu_draw_gizmo_lines(
   const float *vertices,
   size_t float_count
 );
 
-void sdlts_gpu_draw_ui_quads(
+void parts_and_patterns_gpu_draw_ui_quads(
   const float *vertices,
   size_t float_count,
   uint32_t tex_id
 );
 
-void sdlts_gpu_end_frame(void);
+void parts_and_patterns_gpu_end_frame(void);
 
-#endif /* SDL_TS_GPU_H */
+#endif /* PARTS_AND_PATTERNS_GPU_H */

@@ -1,9 +1,9 @@
-import { system } from "sdl-ts/app";
-import { Gizmos } from "sdl-ts/diagnostics";
-import { Commands, mut, query } from "sdl-ts/ecs";
-import { DirectionalLight, PointLight } from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { Transform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { Gizmos } from "partsandpatterns/diagnostics";
+import { Commands, mut, query } from "partsandpatterns/ecs";
+import { DirectionalLight, PointLight } from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { Transform } from "partsandpatterns/transform";
 import { AccentLight, MOOD_PRESETS, SunLight } from "./mood.ts";
 
 export const setupLighting = system(

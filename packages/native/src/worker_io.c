@@ -1,11 +1,11 @@
-#include "sdl_ts_worker_io.h"
+#include "parts_and_patterns_worker_io.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if SDL_TS_HAS_CURL
+#if PARTS_AND_PATTERNS_HAS_CURL
 #include <curl/curl.h>
 #endif
 
@@ -44,7 +44,7 @@ static bool is_cancelled_locked(uint32_t id) {
   return false;
 }
 
-#if SDL_TS_HAS_CURL
+#if PARTS_AND_PATTERNS_HAS_CURL
 typedef struct CurlBuf {
   uint8_t *data;
   size_t len;
@@ -106,7 +106,7 @@ static void execute_job(const WorkerJob *job, WorkerCompletion *out) {
   }
 
   if (job->kind == WORKER_TASK_HTTP_REQ) {
-#if SDL_TS_HAS_CURL
+#if PARTS_AND_PATTERNS_HAS_CURL
     CURL *curl = curl_easy_init();
     if (!curl) {
       out->ok = false;
@@ -184,7 +184,7 @@ static int SDLCALL worker_main(void *userdata) {
 
 bool worker_io_init(void) {
   if (g_running) return true;
-#if SDL_TS_HAS_CURL
+#if PARTS_AND_PATTERNS_HAS_CURL
   curl_global_init(CURL_GLOBAL_DEFAULT);
 #endif
   g_mutex = SDL_CreateMutex();
@@ -192,7 +192,7 @@ bool worker_io_init(void) {
   if (!g_mutex || !g_cond) return false;
   g_running = true;
   g_in_flight = 0;
-  g_thread = SDL_CreateThread(worker_main, "sdl-ts-io", NULL);
+  g_thread = SDL_CreateThread(worker_main, "partsandpatterns-io", NULL);
   return g_thread != NULL;
 }
 
@@ -222,7 +222,7 @@ void worker_io_shutdown(void) {
   SDL_DestroyMutex(g_mutex);
   g_cond = NULL;
   g_mutex = NULL;
-#if SDL_TS_HAS_CURL
+#if PARTS_AND_PATTERNS_HAS_CURL
   curl_global_cleanup();
 #endif
 }

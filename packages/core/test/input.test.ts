@@ -20,7 +20,7 @@ import {
 } from "../src/input/index.ts";
 import { createHeadlessPlatform, CursorMode, PlatformResource } from "../src/platform/index.ts";
 
-describe("sdl-ts/input", () => {
+describe("partsandpatterns/input", () => {
   it("tracks Keyboard, Mouse, Gamepads, TextInput, Touches with frame-safe & fixed-tick edge clearing", () => {
     const platform = createHeadlessPlatform();
     let fixedJumpPresses = 0;

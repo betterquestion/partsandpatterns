@@ -480,7 +480,7 @@ export class AssetFeature extends Feature {
       system({ assets: AssetServer }, ({ assets }) => {
         if(!reloadHandlerRegistered) {
           reloadHandlerRegistered = true;
-          (globalThis as { __sdlTsAssetReloadHandler?: (path: string) => void }).__sdlTsAssetReloadHandler = path => {
+          (globalThis as { __partsAndPatternsAssetReloadHandler?: (path: string) => void }).__partsAndPatternsAssetReloadHandler = path => {
             void assets.reload(path);
           };
         }

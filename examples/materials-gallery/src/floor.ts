@@ -1,7 +1,7 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { Commands } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { Commands } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
 import {
   createPlaneMesh,
   Material,
@@ -12,8 +12,8 @@ import {
   StandardMaterial,
   Texture,
   type TextureData
-} from "sdl-ts/render";
-import { Transform } from "sdl-ts/transform";
+} from "partsandpatterns/render";
+import { Transform } from "partsandpatterns/transform";
 
 function makeFloorChecker(size = 256, cells = 12): TextureData {
   const pixels = new Uint8Array(size * size * 4);

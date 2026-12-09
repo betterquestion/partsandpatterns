@@ -1,8 +1,8 @@
-import { system } from "sdl-ts/app";
-import { mut } from "sdl-ts/ecs";
-import { Keyboard, ScanCode } from "sdl-ts/input";
-import { PlatformResource } from "sdl-ts/platform";
-import { Time } from "sdl-ts/time";
+import { system } from "partsandpatterns/app";
+import { mut } from "partsandpatterns/ecs";
+import { Keyboard, ScanCode } from "partsandpatterns/input";
+import { PlatformResource } from "partsandpatterns/platform";
+import { Time } from "partsandpatterns/time";
 
 export const handleQuit = system(
   { kb: Keyboard, platform: PlatformResource },

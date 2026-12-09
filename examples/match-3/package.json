@@ -1,12 +1,12 @@
 {
-  "name": "@sdl-ts/example-match-3",
+  "name": "@partsandpatterns/example-match-3",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsdl"
+    "start": "partsandpatterns"
   },
   "dependencies": {
-    "sdl-ts": "workspace:*"
+    "partsandpatterns": "workspace:*"
   }
 }

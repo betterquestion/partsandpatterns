@@ -29,7 +29,7 @@ export type AssetServer = AssetServerImpl;
 ### Example Usage
 
 ```ts
-import { AssetServer } from "sdl-ts/assets";
+import { AssetServer } from "partsandpatterns/assets";
 
 function createSolarAssets(assets: AssetServer): SolarAssets {
   // Works as a type...

@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-describe("tsdl CLI & examples/basic", () => {
+describe("partsandpatterns CLI & examples/basic", () => {
   const repoRoot = resolve(import.meta.dir, "..", "..", "..");
   const basicDir = resolve(repoRoot, "examples", "basic");
 
-  it("runs examples/basic via `bun tsdl` using tsdl.config.ts and default-exported Game", () => {
+  it("runs examples/basic via `bun partsandpatterns` using partsandpatterns.config.ts and default-exported Game", () => {
     const proc = Bun.spawnSync(
-      ["bun", "tsdl", "--frames", "10", "--summary"],
+      ["bun", "partsandpatterns", "--frames", "10", "--summary"],
       {
         cwd: basicDir,
         stdout: "pipe",
@@ -19,7 +19,7 @@ describe("tsdl CLI & examples/basic", () => {
     );
 
     if(proc.exitCode !== 0) {
-      throw new Error(`bun tsdl failed:\n${proc.stderr.toString("utf8")}`);
+      throw new Error(`bun partsandpatterns failed:\n${proc.stderr.toString("utf8")}`);
     }
 
     const summary = JSON.parse(proc.stdout.toString("utf8").trim()) as {
@@ -56,7 +56,7 @@ describe("tsdl CLI & examples/basic", () => {
     );
 
     if(proc.exitCode !== 0) {
-      throw new Error(`node tsdl failed:\n${proc.stderr.toString("utf8")}`);
+      throw new Error(`node partsandpatterns failed:\n${proc.stderr.toString("utf8")}`);
     }
 
     const summary = JSON.parse(proc.stdout.toString("utf8").trim()) as {
@@ -70,14 +70,14 @@ describe("tsdl CLI & examples/basic", () => {
   });
 
   it("fails with a clear error when the entrypoint does not default-export a Game", () => {
-    const tmp = mkdtempSync(join(tmpdir(), "tsdl-bad-entry-"));
+    const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-bad-entry-"));
     try {
       const srcDir = join(tmp, "src");
       Bun.spawnSync(["mkdir", "-p", srcDir]);
       writeFileSync(join(srcDir, "main.ts"), "export const notDefault = 42;\n", "utf8");
 
       const proc = Bun.spawnSync(
-        ["bun", "tsdl", "--root", tmp, "--frames", "1"],
+        ["bun", "partsandpatterns", "--root", tmp, "--frames", "1"],
         {
           cwd: basicDir,
           stdout: "pipe",

@@ -29,7 +29,7 @@ All native capabilities, events, and binary buffer layouts are declared in a **s
 1. C header structs, enum constants, and capability registration helpers (`generated/abi.h`).
 2. Typed TypeScript capability tokens, event descriptors, and `DataView`/`TypedArray` encoders (`generated/abi.ts`).
 
-Generated ABI files are never edited by hand, preventing drift between the TypeScript core, the native host, and optional `@sdl-ts/*` native plugins.
+Generated ABI files are never edited by hand, preventing drift between the TypeScript core, the native host, and optional `@partsandpatterns/*` native plugins.
 
 ---
 
@@ -57,9 +57,9 @@ Stay inside the **SDL3 ecosystem** wherever an official satellite exists (simpli
 
 ---
 
-## 4. Platform Capability Contracts (`sdl-ts/platform`)
+## 4. Platform Capability Contracts (`partsandpatterns/platform`)
 
-`sdl-ts/platform` defines host-agnostic capability tokens and events. Core TypeScript code never references SDL directly:
+`partsandpatterns/platform` defines host-agnostic capability tokens and events. Core TypeScript code never references SDL directly:
 
 | Capability | Purpose |
 | :--- | :--- |
@@ -91,8 +91,8 @@ const loadNews = fiber(function* (ctx) {
 
 ## 5. Native Plugin Loader
 
-Optional native addons (`@sdl-ts/physics-2d`, `@sdl-ts/physics-3d`, `@sdl-ts/net`, etc.) register capabilities at host startup through a versioned C ABI:
-- **Desktop targets:** Load configured shared libraries at launch and invoke `sdlts_plugin_init_v1(const SdlTsHostApi *api)`. The loaded set stays fixed for the lifetime of the process.
+Optional native addons (`@partsandpatterns/physics-2d`, `@partsandpatterns/physics-3d`, `@partsandpatterns/net`, etc.) register capabilities at host startup through a versioned C ABI:
+- **Desktop targets:** Load configured shared libraries at launch and invoke `parts_and_patterns_plugin_init_v1(const PartsAndPatternsHostApi *api)`. The loaded set stays fixed for the lifetime of the process.
 - **Console / static targets:** Link the same plugin C/C++ modules at build time via a generated static registry.
 - TypeScript `Feature` wrappers look up native capabilities identically in both modes, failing cleanly at `game.start()` if a required native capability is missing or version-mismatched.
 
@@ -117,14 +117,14 @@ Designed into the dev workflow from day one:
 ### Expected Project Layout
 ```text
 my-game/
-├── sdl-ts.config.ts   # Window defaults, native plugins, target profiles
+├── partsandpatterns.config.ts   # Window defaults, native plugins, target profiles
 ├── assets/            # Source assets (PNG, GLB, TTF, OGG, WGSL shaders)
 ├── src/
 │   └── main.ts        # Default-exports a configured `Game`
 └── dist/              # Build output (host binary + game.js + compiled assets)
 ```
 
-### CLI Commands (`sdl-ts`)
-- **`sdl-ts init <name>`** — Scaffolds a minimal project with `sdl-ts.config.ts`, `src/main.ts`, and `assets/`.
-- **`sdl-ts dev`** — Launches the native host against `src/main.ts`, watches `src/` and `assets/`, compiles `.wgsl` shaders on the fly, and pushes live asset/system hot-reloads to the running host.
-- **`sdl-ts build [--target <id>] [--profile <name>]`** — Bundles `src/main.ts` into `dist/game.js`, compiles `.wgsl` shaders to target bytecode, copies/packs `assets/` into `dist/assets/`, and stages the native host binary (`dist/sdl-ts` or platform executable) plus any configured native plugins.
+### CLI Commands (`partsandpatterns`)
+- **`partsandpatterns init <name>`** — Scaffolds a minimal project with `partsandpatterns.config.ts`, `src/main.ts`, and `assets/`.
+- **`partsandpatterns dev`** — Launches the native host against `src/main.ts`, watches `src/` and `assets/`, compiles `.wgsl` shaders on the fly, and pushes live asset/system hot-reloads to the running host.
+- **`partsandpatterns build [--target <id>] [--profile <name>]`** — Bundles `src/main.ts` into `dist/game.js`, compiles `.wgsl` shaders to target bytecode, copies/packs `assets/` into `dist/assets/`, and stages the native host binary (`dist/partsandpatterns` or platform executable) plus any configured native plugins.

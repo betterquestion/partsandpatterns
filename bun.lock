@@ -3,115 +3,115 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "tsdl",
+      "name": "partsandpatterns-workspace",
       "devDependencies": {
         "@stylistic/eslint-plugin": "^6.1.0",
         "@types/bun": "latest",
         "oxlint": "^1.97.0",
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
         "typescript": "^5",
       },
     },
     "examples/basic": {
-      "name": "@sdl-ts/example-basic",
+      "name": "@partsandpatterns/example-basic",
       "version": "0.0.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/island-hopper-3d": {
-      "name": "@sdl-ts/example-island-hopper-3d",
+      "name": "@partsandpatterns/example-island-hopper-3d",
       "version": "0.1.0",
       "dependencies": {
-        "@sdl-ts/physics-3d": "workspace:*",
-        "sdl-ts": "workspace:*",
+        "@partsandpatterns/physics-3d": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/marble-3d": {
-      "name": "@sdl-ts/example-marble-3d",
+      "name": "@partsandpatterns/example-marble-3d",
       "version": "0.1.0",
       "dependencies": {
-        "@sdl-ts/physics-3d": "workspace:*",
-        "sdl-ts": "workspace:*",
+        "@partsandpatterns/physics-3d": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/match-3": {
-      "name": "@sdl-ts/example-match-3",
+      "name": "@partsandpatterns/example-match-3",
       "version": "0.1.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/materials-gallery": {
-      "name": "@sdl-ts/example-materials-gallery",
+      "name": "@partsandpatterns/example-materials-gallery",
       "version": "0.1.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/platformer-2d": {
-      "name": "@sdl-ts/example-platformer-2d",
+      "name": "@partsandpatterns/example-platformer-2d",
       "version": "0.1.0",
       "dependencies": {
-        "@sdl-ts/physics-2d": "workspace:*",
-        "sdl-ts": "workspace:*",
+        "@partsandpatterns/physics-2d": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/rally-racer-3d": {
-      "name": "@sdl-ts/example-rally-racer-3d",
+      "name": "@partsandpatterns/example-rally-racer-3d",
       "version": "0.1.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/solar-system": {
-      "name": "@sdl-ts/example-solar-system",
+      "name": "@partsandpatterns/example-solar-system",
       "version": "0.0.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/sprites-2d": {
-      "name": "@sdl-ts/example-sprites-2d",
+      "name": "@partsandpatterns/example-sprites-2d",
       "version": "0.1.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "examples/ui-audio": {
-      "name": "@sdl-ts/example-ui-audio",
+      "name": "@partsandpatterns/example-ui-audio",
       "version": "0.1.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "packages/core": {
-      "name": "sdl-ts",
+      "name": "partsandpatterns",
       "version": "0.0.0",
       "bin": {
-        "tsdl": "./src/cli/index.ts",
+        "partsandpatterns": "./src/cli/index.ts",
       },
       "dependencies": {
-        "@sdl-ts/native": "workspace:*",
+        "@partsandpatterns/native": "workspace:*",
         "esbuild": "^0.28.2",
       },
     },
     "packages/native": {
-      "name": "@sdl-ts/native",
+      "name": "@partsandpatterns/native",
       "version": "0.0.0",
     },
     "packages/physics-2d": {
-      "name": "@sdl-ts/physics-2d",
+      "name": "@partsandpatterns/physics-2d",
       "version": "0.0.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
     "packages/physics-3d": {
-      "name": "@sdl-ts/physics-3d",
+      "name": "@partsandpatterns/physics-3d",
       "version": "0.0.0",
       "dependencies": {
-        "sdl-ts": "workspace:*",
+        "partsandpatterns": "workspace:*",
       },
     },
   },
@@ -240,31 +240,31 @@
 
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.97.0", "", { "os": "win32", "cpu": "x64" }, "sha512-zLJxu29XS+qosbfcKiwCap8tuHmSpGAWY3HYKSg60rd4xaEOucVqqlJaU6Ee60zPivahQGOHrfKxro5n5p59ww=="],
 
-    "@sdl-ts/example-basic": ["@sdl-ts/example-basic@workspace:examples/basic"],
+    "@partsandpatterns/example-basic": ["@partsandpatterns/example-basic@workspace:examples/basic"],
 
-    "@sdl-ts/example-island-hopper-3d": ["@sdl-ts/example-island-hopper-3d@workspace:examples/island-hopper-3d"],
+    "@partsandpatterns/example-island-hopper-3d": ["@partsandpatterns/example-island-hopper-3d@workspace:examples/island-hopper-3d"],
 
-    "@sdl-ts/example-marble-3d": ["@sdl-ts/example-marble-3d@workspace:examples/marble-3d"],
+    "@partsandpatterns/example-marble-3d": ["@partsandpatterns/example-marble-3d@workspace:examples/marble-3d"],
 
-    "@sdl-ts/example-match-3": ["@sdl-ts/example-match-3@workspace:examples/match-3"],
+    "@partsandpatterns/example-match-3": ["@partsandpatterns/example-match-3@workspace:examples/match-3"],
 
-    "@sdl-ts/example-materials-gallery": ["@sdl-ts/example-materials-gallery@workspace:examples/materials-gallery"],
+    "@partsandpatterns/example-materials-gallery": ["@partsandpatterns/example-materials-gallery@workspace:examples/materials-gallery"],
 
-    "@sdl-ts/example-platformer-2d": ["@sdl-ts/example-platformer-2d@workspace:examples/platformer-2d"],
+    "@partsandpatterns/example-platformer-2d": ["@partsandpatterns/example-platformer-2d@workspace:examples/platformer-2d"],
 
-    "@sdl-ts/example-rally-racer-3d": ["@sdl-ts/example-rally-racer-3d@workspace:examples/rally-racer-3d"],
+    "@partsandpatterns/example-rally-racer-3d": ["@partsandpatterns/example-rally-racer-3d@workspace:examples/rally-racer-3d"],
 
-    "@sdl-ts/example-solar-system": ["@sdl-ts/example-solar-system@workspace:examples/solar-system"],
+    "@partsandpatterns/example-solar-system": ["@partsandpatterns/example-solar-system@workspace:examples/solar-system"],
 
-    "@sdl-ts/example-sprites-2d": ["@sdl-ts/example-sprites-2d@workspace:examples/sprites-2d"],
+    "@partsandpatterns/example-sprites-2d": ["@partsandpatterns/example-sprites-2d@workspace:examples/sprites-2d"],
 
-    "@sdl-ts/example-ui-audio": ["@sdl-ts/example-ui-audio@workspace:examples/ui-audio"],
+    "@partsandpatterns/example-ui-audio": ["@partsandpatterns/example-ui-audio@workspace:examples/ui-audio"],
 
-    "@sdl-ts/native": ["@sdl-ts/native@workspace:packages/native"],
+    "@partsandpatterns/native": ["@partsandpatterns/native@workspace:packages/native"],
 
-    "@sdl-ts/physics-2d": ["@sdl-ts/physics-2d@workspace:packages/physics-2d"],
+    "@partsandpatterns/physics-2d": ["@partsandpatterns/physics-2d@workspace:packages/physics-2d"],
 
-    "@sdl-ts/physics-3d": ["@sdl-ts/physics-3d@workspace:packages/physics-3d"],
+    "@partsandpatterns/physics-3d": ["@partsandpatterns/physics-3d@workspace:packages/physics-3d"],
 
     "@stylistic/eslint-plugin": ["@stylistic/eslint-plugin@6.1.0", "", { "dependencies": { "@eslint-community/eslint-utils": "^4.10.1", "@typescript-eslint/types": "^8.74.0", "@typescript-eslint/visitor-keys": "^8.74.0", "espree": "^11.2.0", "picomatch": "^4.0.7" }, "peerDependencies": { "eslint": "^9.0.0 || ^10.0.0", "oxlint": "^1.55.0" }, "optionalPeers": ["eslint", "oxlint"] }, "sha512-U6X+5shXSFpniAR4Pi4O+ccDxscyky6obXKd+O5P8pGPkGwo4vTdsXynA0ldCi4lwpEPdDLtZbAsci+AnpMvXw=="],
 
@@ -388,7 +388,7 @@
 
     "qified": ["qified@0.10.1", "", { "dependencies": { "hookified": "^2.1.1" } }, "sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA=="],
 
-    "sdl-ts": ["sdl-ts@workspace:packages/core"],
+    "partsandpatterns": ["partsandpatterns@workspace:packages/core"],
 
     "shebang-command": ["shebang-command@2.0.0", "", { "dependencies": { "shebang-regex": "^3.0.0" } }, "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA=="],
 

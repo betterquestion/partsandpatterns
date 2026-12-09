@@ -18,12 +18,12 @@ function rethrowHandler(err: unknown): void {
 }
 
 function logHandler(err: unknown, source: ErrorSource): void {
-  console.error(`[sdl-ts] Error in ${source.kind}:`, source, err);
+  console.error(`[partsandpatterns] Error in ${source.kind}:`, source, err);
 }
 
 const devOverlayHandler = Object.assign(
   function handleDevOverlayError(err: unknown, source: ErrorSource): void {
-    console.error(`[sdl-ts:devOverlay] Simulation paused due to error in ${source.kind}:`, source, err);
+    console.error(`[partsandpatterns:devOverlay] Simulation paused due to error in ${source.kind}:`, source, err);
   },
   { __devOverlay: true as const }
 );

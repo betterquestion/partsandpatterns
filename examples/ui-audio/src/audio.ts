@@ -1,7 +1,7 @@
-import { system } from "sdl-ts/app";
-import { Assets } from "sdl-ts/assets";
-import { AudioClip, createChordClip, createToneClip } from "sdl-ts/audio";
-import { mut } from "sdl-ts/ecs";
+import { system } from "partsandpatterns/app";
+import { Assets } from "partsandpatterns/assets";
+import { AudioClip, createChordClip, createToneClip } from "partsandpatterns/audio";
+import { mut } from "partsandpatterns/ecs";
 import { DemoState } from "./state.ts";
 
 export const setupAudioClips = system(

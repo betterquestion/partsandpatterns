@@ -1,4 +1,4 @@
-#include "sdl_ts_gpu.h"
+#include "parts_and_patterns_gpu.h"
 #include "shaders_embed.h"
 
 #include <stdio.h>
@@ -185,7 +185,7 @@ static bool ensure_depth_texture(uint32_t w, uint32_t h) {
   return true;
 }
 
-bool sdlts_gpu_init(SDL_Window *window) {
+bool parts_and_patterns_gpu_init(SDL_Window *window) {
   memset(&g_gpu, 0, sizeof(g_gpu));
   if (!window) return false;
 
@@ -215,13 +215,13 @@ bool sdlts_gpu_init(SDL_Window *window) {
   SDL_GPUTextureFormat swap_fmt = SDL_GetGPUSwapchainTextureFormat(device, window);
 
   // --- PBR Pipeline ---
-  SDL_GPUShader *pbr_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_PBR_VS_SPV, SDL_TS_SHADER_PBR_VS_SPV_len, "vs_main", 2, 0);
-  SDL_GPUShader *pbr_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_PBR_FS_SPV, SDL_TS_SHADER_PBR_FS_SPV_len, "fs_main", 2, 2);
+  SDL_GPUShader *pbr_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, PARTS_AND_PATTERNS_SHADER_PBR_VS_SPV, PARTS_AND_PATTERNS_SHADER_PBR_VS_SPV_len, "vs_main", 2, 0);
+  SDL_GPUShader *pbr_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, PARTS_AND_PATTERNS_SHADER_PBR_FS_SPV, PARTS_AND_PATTERNS_SHADER_PBR_FS_SPV_len, "fs_main", 2, 2);
   if (!pbr_vs || !pbr_fs) {
     fprintf(stderr, "Failed to create PBR shaders: %s\n", SDL_GetError());
     if (pbr_vs) SDL_ReleaseGPUShader(device, pbr_vs);
     if (pbr_fs) SDL_ReleaseGPUShader(device, pbr_fs);
-    sdlts_gpu_shutdown();
+    parts_and_patterns_gpu_shutdown();
     return false;
   }
 
@@ -273,18 +273,18 @@ bool sdlts_gpu_init(SDL_Window *window) {
   SDL_ReleaseGPUShader(device, pbr_fs);
   if (!g_gpu.pbr_pipeline) {
     fprintf(stderr, "Failed to create PBR graphics pipeline: %s\n", SDL_GetError());
-    sdlts_gpu_shutdown();
+    parts_and_patterns_gpu_shutdown();
     return false;
   }
 
   // --- Gizmo Line Pipeline ---
-  SDL_GPUShader *giz_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_GIZMO_VS_SPV, SDL_TS_SHADER_GIZMO_VS_SPV_len, "vs_main", 1, 0);
-  SDL_GPUShader *giz_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_GIZMO_FS_SPV, SDL_TS_SHADER_GIZMO_FS_SPV_len, "fs_main", 0, 0);
+  SDL_GPUShader *giz_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, PARTS_AND_PATTERNS_SHADER_GIZMO_VS_SPV, PARTS_AND_PATTERNS_SHADER_GIZMO_VS_SPV_len, "vs_main", 1, 0);
+  SDL_GPUShader *giz_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, PARTS_AND_PATTERNS_SHADER_GIZMO_FS_SPV, PARTS_AND_PATTERNS_SHADER_GIZMO_FS_SPV_len, "fs_main", 0, 0);
   if (!giz_vs || !giz_fs) {
     fprintf(stderr, "Failed to create Gizmo shaders: %s\n", SDL_GetError());
     if (giz_vs) SDL_ReleaseGPUShader(device, giz_vs);
     if (giz_fs) SDL_ReleaseGPUShader(device, giz_fs);
-    sdlts_gpu_shutdown();
+    parts_and_patterns_gpu_shutdown();
     return false;
   }
 
@@ -323,13 +323,13 @@ bool sdlts_gpu_init(SDL_Window *window) {
   SDL_ReleaseGPUShader(device, giz_fs);
   if (!g_gpu.gizmo_pipeline) {
     fprintf(stderr, "Failed to create Gizmo pipeline: %s\n", SDL_GetError());
-    sdlts_gpu_shutdown();
+    parts_and_patterns_gpu_shutdown();
     return false;
   }
 
   // Create default 1x1 white fallback texture for untextured materials
   const uint8_t white_px[4] = { 255, 255, 255, 255 };
-  sdlts_gpu_upload_texture(0, 1, 1, white_px);
+  parts_and_patterns_gpu_upload_texture(0, 1, 1, white_px);
   GpuTexSlot *white_slot = find_tex_slot(0, false);
   if (white_slot) g_gpu.white_texture = white_slot->texture;
 
@@ -356,8 +356,8 @@ bool sdlts_gpu_init(SDL_Window *window) {
   sd_info.num_levels = 1;
   g_gpu.shadow_depth_tex = SDL_CreateGPUTexture(device, &sd_info);
 
-  SDL_GPUShader *sh_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_SHADOW_VS_SPV, SDL_TS_SHADER_SHADOW_VS_SPV_len, "vs_main", 2, 0);
-  SDL_GPUShader *sh_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_SHADOW_FS_SPV, SDL_TS_SHADER_SHADOW_FS_SPV_len, "fs_main", 0, 0);
+  SDL_GPUShader *sh_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, PARTS_AND_PATTERNS_SHADER_SHADOW_VS_SPV, PARTS_AND_PATTERNS_SHADER_SHADOW_VS_SPV_len, "vs_main", 2, 0);
+  SDL_GPUShader *sh_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, PARTS_AND_PATTERNS_SHADER_SHADOW_FS_SPV, PARTS_AND_PATTERNS_SHADER_SHADOW_FS_SPV_len, "fs_main", 0, 0);
   if (sh_vs && sh_fs && g_gpu.shadow_color_tex && g_gpu.shadow_depth_tex) {
     SDL_GPUColorTargetDescription sh_target;
     memset(&sh_target, 0, sizeof(sh_target));
@@ -389,8 +389,8 @@ bool sdlts_gpu_init(SDL_Window *window) {
   if (sh_fs) SDL_ReleaseGPUShader(device, sh_fs);
 
   // --- UI Overlay Pipeline (alpha-blended screen-space quads, no depth test) ---
-  SDL_GPUShader *ui_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, SDL_TS_SHADER_UI_VS_SPV, SDL_TS_SHADER_UI_VS_SPV_len, "vs_main", 1, 0);
-  SDL_GPUShader *ui_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_TS_SHADER_UI_FS_SPV, SDL_TS_SHADER_UI_FS_SPV_len, "fs_main", 0, 1);
+  SDL_GPUShader *ui_vs = create_spirv_shader(SDL_GPU_SHADERSTAGE_VERTEX, PARTS_AND_PATTERNS_SHADER_UI_VS_SPV, PARTS_AND_PATTERNS_SHADER_UI_VS_SPV_len, "vs_main", 1, 0);
+  SDL_GPUShader *ui_fs = create_spirv_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, PARTS_AND_PATTERNS_SHADER_UI_FS_SPV, PARTS_AND_PATTERNS_SHADER_UI_FS_SPV_len, "fs_main", 0, 1);
   if (ui_vs && ui_fs) {
     SDL_GPUColorTargetDescription ui_target;
     memset(&ui_target, 0, sizeof(ui_target));
@@ -441,7 +441,7 @@ bool sdlts_gpu_init(SDL_Window *window) {
   return true;
 }
 
-void sdlts_gpu_set_vsync(bool enabled) {
+void parts_and_patterns_gpu_set_vsync(bool enabled) {
   if (!g_gpu.device || !g_gpu.window) return;
   SDL_GPUPresentMode mode = SDL_GPU_PRESENTMODE_VSYNC;
   if (!enabled) {
@@ -454,7 +454,7 @@ void sdlts_gpu_set_vsync(bool enabled) {
   SDL_SetGPUSwapchainParameters(g_gpu.device, g_gpu.window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
 }
 
-void sdlts_gpu_shutdown(void) {
+void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.pending_gizmo_verts) {
     free(g_gpu.pending_gizmo_verts);
     g_gpu.pending_gizmo_verts = NULL;
@@ -494,18 +494,18 @@ void sdlts_gpu_shutdown(void) {
   memset(&g_gpu, 0, sizeof(g_gpu));
 }
 
-bool sdlts_gpu_is_available(void) {
+bool parts_and_patterns_gpu_is_available(void) {
   return g_gpu.device != NULL && g_gpu.pbr_pipeline != NULL;
 }
 
-bool sdlts_gpu_upload_mesh(
+bool parts_and_patterns_gpu_upload_mesh(
   uint32_t mesh_id,
   const float *vertices,
   size_t vertex_float_count,
   const uint32_t *indices,
   size_t index_count
 ) {
-  if (!sdlts_gpu_is_available() || !vertices || !indices || vertex_float_count == 0 || index_count == 0) {
+  if (!parts_and_patterns_gpu_is_available() || !vertices || !indices || vertex_float_count == 0 || index_count == 0) {
     return false;
   }
   GpuMeshSlot *slot = find_mesh_slot(mesh_id, true);
@@ -550,13 +550,13 @@ bool sdlts_gpu_upload_mesh(
   return true;
 }
 
-bool sdlts_gpu_upload_texture(
+bool parts_and_patterns_gpu_upload_texture(
   uint32_t tex_id,
   uint32_t width,
   uint32_t height,
   const uint8_t *rgba_pixels
 ) {
-  if (!sdlts_gpu_is_available() || !rgba_pixels || width == 0 || height == 0) {
+  if (!parts_and_patterns_gpu_is_available() || !rgba_pixels || width == 0 || height == 0) {
     return false;
   }
   GpuTexSlot *slot = find_tex_slot(tex_id, true);
@@ -615,7 +615,7 @@ bool sdlts_gpu_upload_texture(
   return true;
 }
 
-bool sdlts_gpu_begin_frame(
+bool parts_and_patterns_gpu_begin_frame(
   float clear_r,
   float clear_g,
   float clear_b,
@@ -625,7 +625,7 @@ bool sdlts_gpu_begin_frame(
   const float *camera_pos_4,
   const float *lights_16
 ) {
-  if (!sdlts_gpu_is_available()) return false;
+  if (!parts_and_patterns_gpu_is_available()) return false;
   g_gpu.frame_active = true;
   g_gpu.draw_count = 0;
   g_gpu.pending_gizmo_floats = 0;
@@ -645,7 +645,7 @@ bool sdlts_gpu_begin_frame(
   return true;
 }
 
-void sdlts_gpu_draw_mesh(
+void parts_and_patterns_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
   const float *material_12,
@@ -663,7 +663,7 @@ void sdlts_gpu_draw_mesh(
   memcpy(d->material, material_12, 12 * sizeof(float));
 }
 
-void sdlts_gpu_draw_gizmo_lines(const float *vertices, size_t float_count) {
+void parts_and_patterns_gpu_draw_gizmo_lines(const float *vertices, size_t float_count) {
   if (!g_gpu.frame_active || !vertices || float_count < 14) return;
   if (float_count > g_gpu.pending_gizmo_cap) {
     size_t next_cap = g_gpu.pending_gizmo_cap == 0 ? 1024 : g_gpu.pending_gizmo_cap * 2;
@@ -677,7 +677,7 @@ void sdlts_gpu_draw_gizmo_lines(const float *vertices, size_t float_count) {
   g_gpu.pending_gizmo_floats = float_count;
 }
 
-void sdlts_gpu_draw_ui_quads(const float *vertices, size_t float_count, uint32_t tex_id) {
+void parts_and_patterns_gpu_draw_ui_quads(const float *vertices, size_t float_count, uint32_t tex_id) {
   if (!g_gpu.frame_active || !vertices || float_count < 24 || g_gpu.ui_batch_count >= MAX_UI_BATCHES) return;
   size_t needed = g_gpu.pending_ui_floats + float_count;
   if (needed > g_gpu.pending_ui_cap) {
@@ -699,7 +699,7 @@ void sdlts_gpu_draw_ui_quads(const float *vertices, size_t float_count, uint32_t
   b->vertex_count = vert_count;
 }
 
-void sdlts_gpu_end_frame(void) {
+void parts_and_patterns_gpu_end_frame(void) {
   if (!g_gpu.frame_active) return;
   g_gpu.frame_active = false;
 

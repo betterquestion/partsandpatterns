@@ -7,4 +7,4 @@ for(const dir of ["build", "dist"]) {
   rmSync(join(packageDir, dir), { recursive: true, force: true });
 }
 
-console.log("[@sdl-ts/native] Cleaned build/ and dist/");
+console.log("[@partsandpatterns/native] Cleaned build/ and dist/");

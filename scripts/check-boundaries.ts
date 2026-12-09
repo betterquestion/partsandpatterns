@@ -76,8 +76,8 @@ for(const file of files) {
   for(const match of content.matchAll(IMPORT_RE)) {
     const spec = match[1]!;
 
-    // Headless & QuickJS bundle invariant: no node:* or @sdl-ts/native outside native host adapters
-    if(!isNativeHostAdapter && (spec.startsWith("node:") || spec === "@sdl-ts/native")) {
+    // Headless & QuickJS bundle invariant: no node:* or @partsandpatterns/native outside native host adapters
+    if(!isNativeHostAdapter && (spec.startsWith("node:") || spec === "@partsandpatterns/native")) {
       violations.push(`${relFile}: forbidden host-only import "${spec}" in runtime module "${fromModule}"`);
       continue;
     }

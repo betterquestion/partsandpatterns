@@ -2,7 +2,7 @@ import {
   AnimationFeature,
   AnimationPlayer3D,
   type AnimationClip3D
-} from "sdl-ts/animation";
+} from "partsandpatterns/animation";
 import {
   createGame,
   defineSystemSet,
@@ -14,13 +14,13 @@ import {
   system,
   Update,
   type Game
-} from "sdl-ts/app";
-import { AssetFeature, Assets } from "sdl-ts/assets";
-import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, createChordClip, SpatialAudio } from "sdl-ts/audio";
-import { DiagnosticsFeature, Gizmos } from "sdl-ts/diagnostics";
-import { Commands, Component, defineResource, mut, query } from "sdl-ts/ecs";
-import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "sdl-ts/input";
-import { Color, Vec3 } from "sdl-ts/math";
+} from "partsandpatterns/app";
+import { AssetFeature, Assets } from "partsandpatterns/assets";
+import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, createChordClip, SpatialAudio } from "partsandpatterns/audio";
+import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
+import { Commands, Component, defineResource, mut, query } from "partsandpatterns/ecs";
+import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "partsandpatterns/input";
+import { Color, Vec3 } from "partsandpatterns/math";
 import {
   camera3D,
   Camera3D,
@@ -35,9 +35,9 @@ import {
   ReceiveShadows,
   RenderFeature,
   StandardMaterial
-} from "sdl-ts/render";
-import { Transform, TransformFeature } from "sdl-ts/transform";
-import { BackgroundColor, UiFeature, UiNode } from "sdl-ts/ui";
+} from "partsandpatterns/render";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { BackgroundColor, UiFeature, UiNode } from "partsandpatterns/ui";
 import {
   Collider3D,
   CollisionStarted3D,
@@ -47,7 +47,7 @@ import {
   Sensor3D,
   SensorEntered3D,
   SpatialQuery3D
-} from "@sdl-ts/physics-3d";
+} from "@partsandpatterns/physics-3d";
 
 const GameState = state<"playing" | "paused">("GameState", "playing");
 const InputSet = defineSystemSet("Input3D");

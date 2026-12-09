@@ -1,12 +1,12 @@
 {
-  "name": "@sdl-ts/example-rally-racer-3d",
+  "name": "@partsandpatterns/example-rally-racer-3d",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsdl"
+    "start": "partsandpatterns"
   },
   "dependencies": {
-    "sdl-ts": "workspace:*"
+    "partsandpatterns": "workspace:*"
   }
 }

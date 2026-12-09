@@ -1,9 +1,9 @@
-import { currentState, nextState, state, system } from "sdl-ts/app";
-import { Component, mut, query } from "sdl-ts/ecs";
-import { Keyboard, ScanCode } from "sdl-ts/input";
-import { Color } from "sdl-ts/math";
-import { AmbientLight, Camera3D, DirectionalLight, PointLight } from "sdl-ts/render";
-import { Transform } from "sdl-ts/transform";
+import { currentState, nextState, state, system } from "partsandpatterns/app";
+import { Component, mut, query } from "partsandpatterns/ecs";
+import { Keyboard, ScanCode } from "partsandpatterns/input";
+import { Color } from "partsandpatterns/math";
+import { AmbientLight, Camera3D, DirectionalLight, PointLight } from "partsandpatterns/render";
+import { Transform } from "partsandpatterns/transform";
 
 // ---------------------------------------------------------------------------
 // Lighting Mood State Machine ("day" | "sunset" | "neon")

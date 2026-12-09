@@ -1,8 +1,8 @@
-import { system } from "sdl-ts/app";
-import { Gizmos } from "sdl-ts/diagnostics";
-import { query } from "sdl-ts/ecs";
-import { Color } from "sdl-ts/math";
-import { GlobalTransform } from "sdl-ts/transform";
+import { system } from "partsandpatterns/app";
+import { Gizmos } from "partsandpatterns/diagnostics";
+import { query } from "partsandpatterns/ecs";
+import { Color } from "partsandpatterns/math";
+import { GlobalTransform } from "partsandpatterns/transform";
 import { PlanetMarker } from "./components.ts";
 
 export const drawOrbitalGizmos = system(

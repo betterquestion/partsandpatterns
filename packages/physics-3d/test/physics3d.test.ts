@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createGame, read, Startup, system, Update } from "sdl-ts/app";
-import { Commands, type Entity } from "sdl-ts/ecs";
-import { assertNativeHostBuilt } from "sdl-ts/native";
-import { Transform, TransformFeature } from "sdl-ts/transform";
+import { createGame, read, Startup, system, Update } from "partsandpatterns/app";
+import { Commands, type Entity } from "partsandpatterns/ecs";
+import { assertNativeHostBuilt } from "partsandpatterns/native";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
 import {
   Collider3D,
   CollisionStarted3D,
@@ -19,7 +19,7 @@ import {
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
-describe("@sdl-ts/physics-3d", () => {
+describe("@partsandpatterns/physics-3d", () => {
   it("simulates 3D gravity, floor collision, sensors, raycast, and overlapPoint headlessly", () => {
     let sphere!: Entity;
     let floor!: Entity;
@@ -91,10 +91,10 @@ describe("@sdl-ts/physics-3d", () => {
     const hostBin = assertNativeHostBuilt();
     const libName =
       process.platform === "darwin"
-        ? "libsdl_ts_physics3d.dylib"
+        ? "libparts_and_patterns_physics3d.dylib"
         : process.platform === "win32"
-          ? "sdl_ts_physics3d.dll"
-          : "libsdl_ts_physics3d.so";
+          ? "parts_and_patterns_physics3d.dll"
+          : "libparts_and_patterns_physics3d.so";
     const pluginPath = resolve(pkgDir, "dist", libName);
 
     const workDir = mkdtempSync(join(pkgDir, ".tmp-test-"));
@@ -104,9 +104,9 @@ describe("@sdl-ts/physics-3d", () => {
       writeFileSync(
         entryTs,
         `
-import { createGame, read, Startup, system, Update } from "sdl-ts/app";
-import { Commands } from "sdl-ts/ecs";
-import { Transform, TransformFeature } from "sdl-ts/transform";
+import { createGame, read, Startup, system, Update } from "partsandpatterns/app";
+import { Commands } from "partsandpatterns/ecs";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
 import {
   Collider3D,
   CollisionStarted3D,

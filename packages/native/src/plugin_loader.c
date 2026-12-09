@@ -1,4 +1,4 @@
-#include "sdl_ts_plugin_loader.h"
+#include "parts_and_patterns_plugin_loader.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -11,8 +11,8 @@
 
 typedef struct RegisteredAddon {
   char name[MAX_ADDON_NAME];
-  SdlTsPluginInvokeFn invoke;
-  SdlTsPluginShutdownFn shutdown;
+  PartsAndPatternsPluginInvokeFn invoke;
+  PartsAndPatternsPluginShutdownFn shutdown;
   void *user_data;
 } RegisteredAddon;
 
@@ -32,7 +32,7 @@ static void host_log_error(const char *message) {
   fprintf(stderr, "[plugin:error] %s\n", message ? message : "");
 }
 
-static int host_register_capability(SdlTsCapabilityId cap_id, void *vtable) {
+static int host_register_capability(PartsAndPatternsCapabilityId cap_id, void *vtable) {
   if ((int)cap_id <= 0 || (int)cap_id >= MAX_CAPABILITIES) {
     return -1;
   }
@@ -42,8 +42,8 @@ static int host_register_capability(SdlTsCapabilityId cap_id, void *vtable) {
 
 static int host_register_js_addon(
   const char *name,
-  SdlTsPluginInvokeFn invoke,
-  SdlTsPluginShutdownFn shutdown,
+  PartsAndPatternsPluginInvokeFn invoke,
+  PartsAndPatternsPluginShutdownFn shutdown,
   void *user_data
 ) {
   if (!name || name[0] == '\0' || !invoke) {
@@ -68,15 +68,15 @@ static int host_register_js_addon(
   return 0;
 }
 
-static const SdlTsHostApi g_host_api = {
-  .abi_version = SDL_TS_SCHEMA_ABI_VERSION,
+static const PartsAndPatternsHostApi g_host_api = {
+  .abi_version = PARTS_AND_PATTERNS_SCHEMA_ABI_VERSION,
   .log_info = host_log_info,
   .log_error = host_log_error,
   .register_capability = host_register_capability,
   .register_js_addon = host_register_js_addon
 };
 
-bool sdlts_plugins_load(const char *shared_lib_path) {
+bool parts_and_patterns_plugins_load(const char *shared_lib_path) {
   if (!shared_lib_path || g_plugin_count >= MAX_PLUGINS) {
     return false;
   }
@@ -85,13 +85,13 @@ bool sdlts_plugins_load(const char *shared_lib_path) {
     fprintf(stderr, "Failed to load native plugin '%s': %s\n", shared_lib_path, SDL_GetError());
     return false;
   }
-  SDL_FunctionPointer sym = SDL_LoadFunction(obj, SDL_TS_PLUGIN_INIT_SYMBOL);
+  SDL_FunctionPointer sym = SDL_LoadFunction(obj, PARTS_AND_PATTERNS_PLUGIN_INIT_SYMBOL);
   if (!sym) {
-    fprintf(stderr, "Plugin '%s' missing symbol '%s'\n", shared_lib_path, SDL_TS_PLUGIN_INIT_SYMBOL);
+    fprintf(stderr, "Plugin '%s' missing symbol '%s'\n", shared_lib_path, PARTS_AND_PATTERNS_PLUGIN_INIT_SYMBOL);
     SDL_UnloadObject(obj);
     return false;
   }
-  SdlTsPluginInitFn init_fn = NULL;
+  PartsAndPatternsPluginInitFn init_fn = NULL;
   memcpy(&init_fn, &sym, sizeof(init_fn));
   if (init_fn(&g_host_api) != 0) {
     fprintf(stderr, "Plugin '%s' failed initialization\n", shared_lib_path);
@@ -102,18 +102,18 @@ bool sdlts_plugins_load(const char *shared_lib_path) {
   return true;
 }
 
-void *sdlts_plugins_get_capability(SdlTsCapabilityId cap_id) {
+void *parts_and_patterns_plugins_get_capability(PartsAndPatternsCapabilityId cap_id) {
   if ((int)cap_id <= 0 || (int)cap_id >= MAX_CAPABILITIES) {
     return NULL;
   }
   return g_capabilities[(int)cap_id];
 }
 
-int sdlts_plugins_loaded_count(void) {
+int parts_and_patterns_plugins_loaded_count(void) {
   return g_plugin_count;
 }
 
-bool sdlts_plugins_has_addon(const char *name) {
+bool parts_and_patterns_plugins_has_addon(const char *name) {
   if (!name) return false;
   for (int i = 0; i < g_addon_count; i++) {
     if (strcmp(g_addons[i].name, name) == 0) return true;
@@ -121,16 +121,16 @@ bool sdlts_plugins_has_addon(const char *name) {
   return false;
 }
 
-int sdlts_plugins_addon_count(void) {
+int parts_and_patterns_plugins_addon_count(void) {
   return g_addon_count;
 }
 
-const char *sdlts_plugins_addon_name(int index) {
+const char *parts_and_patterns_plugins_addon_name(int index) {
   if (index < 0 || index >= g_addon_count) return NULL;
   return g_addons[index].name;
 }
 
-int sdlts_plugins_invoke_addon(
+int parts_and_patterns_plugins_invoke_addon(
   const char *name,
   uint32_t op,
   const uint8_t *in_bytes,
@@ -151,7 +151,7 @@ int sdlts_plugins_invoke_addon(
   return -404;
 }
 
-void sdlts_plugins_unload_all(void) {
+void parts_and_patterns_plugins_unload_all(void) {
   for (int i = g_addon_count - 1; i >= 0; i--) {
     if (g_addons[i].shutdown) {
       g_addons[i].shutdown(g_addons[i].user_data);

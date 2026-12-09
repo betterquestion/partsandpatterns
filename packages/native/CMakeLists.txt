@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(sdl_ts_host VERSION 0.2.0 LANGUAGES C)
+project(parts_and_patterns_host VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -8,8 +8,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # SDL_image initializes this cache option. Set its default before creating any targets
 # so that a second configure does not change compile flags for SDL and QuickJS.
-get_property(TSDL_SUPPORTS_SHARED_LIBS GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS)
-option(CMAKE_POSITION_INDEPENDENT_CODE "Build static libraries with -fPIC" ${TSDL_SUPPORTS_SHARED_LIBS})
+get_property(PARTS_AND_PATTERNS_SUPPORTS_SHARED_LIBS GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS)
+option(CMAKE_POSITION_INDEPENDENT_CODE "Build static libraries with -fPIC" ${PARTS_AND_PATTERNS_SUPPORTS_SHARED_LIBS})
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -87,7 +87,7 @@ FetchContent_MakeAvailable(cgltf)
 # --- Optional libcurl for native HTTP ---
 find_package(CURL QUIET)
 
-add_executable(sdl-ts-host
+add_executable(partsandpatterns-host
   src/main.c
   src/audio_mixer.c
   src/gpu_renderer.c
@@ -96,14 +96,14 @@ add_executable(sdl-ts-host
   src/worker_io.c
 )
 
-target_include_directories(sdl-ts-host
+target_include_directories(partsandpatterns-host
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/generated
     ${cgltf_SOURCE_DIR}
 )
 
-target_link_libraries(sdl-ts-host
+target_link_libraries(partsandpatterns-host
   PRIVATE
     qjs
     SDL3::SDL3-static
@@ -111,14 +111,14 @@ target_link_libraries(sdl-ts-host
 )
 
 if(CURL_FOUND)
-  target_compile_definitions(sdl-ts-host PRIVATE SDL_TS_HAS_CURL=1)
-  target_link_libraries(sdl-ts-host PRIVATE CURL::libcurl)
+  target_compile_definitions(partsandpatterns-host PRIVATE PARTS_AND_PATTERNS_HAS_CURL=1)
+  target_link_libraries(partsandpatterns-host PRIVATE CURL::libcurl)
 else()
-  target_compile_definitions(sdl-ts-host PRIVATE SDL_TS_HAS_CURL=0)
+  target_compile_definitions(partsandpatterns-host PRIVATE PARTS_AND_PATTERNS_HAS_CURL=0)
 endif()
 
 if(MSVC)
-  target_compile_options(sdl-ts-host PRIVATE /W4)
+  target_compile_options(partsandpatterns-host PRIVATE /W4)
 else()
-  target_compile_options(sdl-ts-host PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_options(partsandpatterns-host PRIVATE -Wall -Wextra -Wpedantic)
 endif()

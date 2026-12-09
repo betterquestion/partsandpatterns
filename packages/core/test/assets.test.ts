@@ -14,7 +14,7 @@ import {
 } from "../src/assets/index.ts";
 import { createHeadlessPlatform, MemoryFilesystem, PlatformResource } from "../src/platform/index.ts";
 
-describe("sdl-ts/assets", () => {
+describe("partsandpatterns/assets", () => {
   it("supports generational Handles, ref-counted release, and dirty tracking", () => {
     const Material = defineAssetType<{ roughness: number }>("Material");
     const game = createGame({ mode: "test" }).use(AssetFeature).start();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(sdl_ts_physics3d C)
+project(parts_and_patterns_physics3d C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -26,17 +26,17 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(box3d)
 
-add_library(sdl_ts_physics3d SHARED
+add_library(parts_and_patterns_physics3d SHARED
   native/physics3d_plugin.c
 )
 
-target_include_directories(sdl_ts_physics3d PRIVATE
+target_include_directories(parts_and_patterns_physics3d PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/include
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/generated
 )
 
-target_link_libraries(sdl_ts_physics3d PRIVATE box3d)
+target_link_libraries(parts_and_patterns_physics3d PRIVATE box3d)
 
 if(UNIX AND NOT APPLE)
-  target_link_libraries(sdl_ts_physics3d PRIVATE m)
+  target_link_libraries(parts_and_patterns_physics3d PRIVATE m)
 endif()

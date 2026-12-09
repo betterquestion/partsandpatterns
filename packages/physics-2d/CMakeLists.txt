@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(sdl_ts_physics2d C)
+project(parts_and_patterns_physics2d C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -26,17 +26,17 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(box2d)
 
-add_library(sdl_ts_physics2d SHARED
+add_library(parts_and_patterns_physics2d SHARED
   native/physics2d_plugin.c
 )
 
-target_include_directories(sdl_ts_physics2d PRIVATE
+target_include_directories(parts_and_patterns_physics2d PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/include
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/generated
 )
 
-target_link_libraries(sdl_ts_physics2d PRIVATE box2d)
+target_link_libraries(parts_and_patterns_physics2d PRIVATE box2d)
 
 if(UNIX AND NOT APPLE)
-  target_link_libraries(sdl_ts_physics2d PRIVATE m)
+  target_link_libraries(parts_and_patterns_physics2d PRIVATE m)
 endif()

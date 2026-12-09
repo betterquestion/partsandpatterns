@@ -1,11 +1,11 @@
-import { createGame, Feature, Startup, system, Update, type Game } from "sdl-ts/app";
-import { AssetFeature, Assets, AssetServer } from "sdl-ts/assets";
-import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, SpatialAudio, type AudioClipData } from "sdl-ts/audio";
-import { DiagnosticsFeature, Gizmos } from "sdl-ts/diagnostics";
-import { bool, Commands, Component, defineResource, f32, i32, mut, query, type Handle } from "sdl-ts/ecs";
-import { axis2D, createActionResource, defineActions, digital, InputFeature, Keyboard, ScanCode } from "sdl-ts/input";
-import { Color, Quat, Vec3 } from "sdl-ts/math";
-import { PlatformResource } from "sdl-ts/platform";
+import { createGame, Feature, Startup, system, Update, type Game } from "partsandpatterns/app";
+import { AssetFeature, Assets, AssetServer } from "partsandpatterns/assets";
+import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, SpatialAudio, type AudioClipData } from "partsandpatterns/audio";
+import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
+import { bool, Commands, Component, defineResource, f32, i32, mut, query, type Handle } from "partsandpatterns/ecs";
+import { axis2D, createActionResource, defineActions, digital, InputFeature, Keyboard, ScanCode } from "partsandpatterns/input";
+import { Color, Quat, Vec3 } from "partsandpatterns/math";
+import { PlatformResource } from "partsandpatterns/platform";
 import {
   AmbientLight,
   camera3D,
@@ -21,10 +21,10 @@ import {
   StandardMaterial,
   Texture,
   type StandardMaterialData
-} from "sdl-ts/render";
-import { Time } from "sdl-ts/time";
-import { ChildOf, Transform, TransformFeature } from "sdl-ts/transform";
-import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "sdl-ts/ui";
+} from "partsandpatterns/render";
+import { Time } from "partsandpatterns/time";
+import { ChildOf, Transform, TransformFeature } from "partsandpatterns/transform";
+import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "partsandpatterns/ui";
 
 const TILE_SIZE = 10;
 const OUTER_HALF_X = 19.2;
