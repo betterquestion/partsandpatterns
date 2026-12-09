@@ -99,10 +99,10 @@ class LevelFeature extends Feature {
         sfx.jump = audioClips.add(createToneClip(440, 0.12, { waveform: "triangle", gain: 0.25 }));
         sfx.coin = audioClips.add(createChordClip([587.3, 880], 0.18, { gain: 0.25 }));
 
-        // 2D Camera
+        // 2D Camera (64 pixels per physics meter -> 20m x 11.25m view at 1280x720)
         commands.spawn(
-          Transform.fromXYZ(0, 2, 10),
-          Camera2D({ zoom: 0.08, clearColor: Color.srgb(0.08, 0.11, 0.18) })
+          Transform.fromXYZ(0, 1, 10),
+          Camera2D({ zoom: 64, clearColor: Color.srgb(0.08, 0.11, 0.18) })
         );
 
         // Static platforms
