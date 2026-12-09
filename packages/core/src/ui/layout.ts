@@ -1,6 +1,20 @@
-import type { Entity, World } from "../ecs/index.ts";
+import type { ColumnStorage, Entity, World } from "../ecs/index.ts";
 import { ChildOf } from "../transform/index.ts";
-import { ComputedLayout, UiNode, UiText, type UiVal } from "./components.ts";
+
+type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
+import {
+  ComputedLayout,
+  UiNode,
+  UiText,
+  type UiAlign,
+  type UiDisplay,
+  type UiEdges,
+  type UiFlexDirection,
+  type UiJustify,
+  type UiOverflow,
+  type UiPositionType,
+  type UiVal
+} from "./components.ts";
 import { measureUiText } from "./font.ts";
 
 function resolveVal(val: UiVal, parentSize: number): number | null {
@@ -15,58 +29,98 @@ function resolveVal(val: UiVal, parentSize: number): number | null {
 
 interface TreeNode {
   entity: Entity,
+  arch: EcsArchetype,
+  row: number,
+  nodeCols: Record<string, ColumnStorage>,
+  layoutCols: Record<string, ColumnStorage> | undefined,
+  textCols: Record<string, ColumnStorage> | undefined,
   children: TreeNode[],
   zIndex: number,
-  order: number
+  order: number,
+  // Cached intrinsic measurement for the last (availW, availH)
+  intrAvailW: number,
+  intrAvailH: number,
+  intrW: number,
+  intrH: number
 }
 
-function measureIntrinsic(world: World, node: TreeNode, availW: number, availH: number): { w: number, h: number } {
-  const style = world.get(node.entity, UiNode);
-  if(!style || style.display === "none") return { w: 0, h: 0 };
+const scratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
 
-  const padH = style.padding.left + style.padding.right;
-  const padV = style.padding.top + style.padding.bottom;
+function measureIntrinsic(node: TreeNode, availW: number, availH: number): { w: number, h: number } {
+  if(node.intrAvailW === availW && node.intrAvailH === availH) {
+    return { w: node.intrW, h: node.intrH };
+  }
 
-  const explicitW = resolveVal(style.width, availW);
-  const explicitH = resolveVal(style.height, availH);
+  const nc = node.nodeCols;
+  const r = node.row;
+  const display = (nc.display as UiDisplay[])[r]!;
+  if(display === "none") {
+    node.intrAvailW = availW;
+    node.intrAvailH = availH;
+    node.intrW = 0;
+    node.intrH = 0;
+    return { w: 0, h: 0 };
+  }
+
+  const padding = (nc.padding as UiEdges[])[r]!;
+  const padH = padding.left + padding.right;
+  const padV = padding.top + padding.bottom;
+
+  const explicitW = resolveVal((nc.width as UiVal[])[r]!, availW);
+  const explicitH = resolveVal((nc.height as UiVal[])[r]!, availH);
 
   let contentW = 0;
   let contentH = 0;
 
-  const text = world.get(node.entity, UiText);
-  if(text && text.text.length > 0) {
-    const m = measureUiText(text.text, text.fontSize);
-    contentW = Math.max(contentW, m.width);
-    contentH = Math.max(contentH, m.height);
+  if(node.textCols) {
+    const text = (node.textCols.text as string[])[r]!;
+    if(text.length > 0) {
+      const fontSize = (node.textCols.fontSize as Float32Array)[r]!;
+      const m = measureUiText(text, fontSize);
+      if(m.width > contentW) contentW = m.width;
+      if(m.height > contentH) contentH = m.height;
+    }
   }
 
-  const isRow = style.direction === "row";
+  const isRow = (nc.direction as UiFlexDirection[])[r]! === "row";
+  const childAvailW = explicitW ?? availW;
+  const childAvailH = explicitH ?? availH;
   let flowCount = 0;
   for(let i = 0; i < node.children.length; i++) {
     const child = node.children[i]!;
-    const cs = world.get(child.entity, UiNode);
-    if(!cs || cs.display === "none" || cs.positionType === "absolute") continue;
-    const cm = measureIntrinsic(world, child, explicitW ?? availW, explicitH ?? availH);
-    const cw = cm.w + cs.margin.left + cs.margin.right;
-    const ch = cm.h + cs.margin.top + cs.margin.bottom;
+    const cnc = child.nodeCols;
+    const cr = child.row;
+    if((cnc.display as UiDisplay[])[cr]! === "none" || (cnc.positionType as UiPositionType[])[cr]! === "absolute") {
+      continue;
+    }
+    const cm = measureIntrinsic(child, childAvailW, childAvailH);
+    const cmargin = (cnc.margin as UiEdges[])[cr]!;
+    const cw = cm.w + cmargin.left + cmargin.right;
+    const ch = cm.h + cmargin.top + cmargin.bottom;
     if(isRow) {
       contentW += cw;
-      contentH = Math.max(contentH, ch);
+      if(ch > contentH) contentH = ch;
     } else {
-      contentW = Math.max(contentW, cw);
+      if(cw > contentW) contentW = cw;
       contentH += ch;
     }
     flowCount++;
   }
 
   if(flowCount > 1) {
-    const totalGap = style.gap * (flowCount - 1);
+    const totalGap = (nc.gap as Float32Array)[r]! * (flowCount - 1);
     if(isRow) contentW += totalGap;
     else contentH += totalGap;
   }
 
-  const w = Math.max(style.minWidth, explicitW ?? (contentW + padH));
-  const h = Math.max(style.minHeight, explicitH ?? (contentH + padV));
+  const minWidth = (nc.minWidth as Float32Array)[r]!;
+  const minHeight = (nc.minHeight as Float32Array)[r]!;
+  const w = Math.max(minWidth, explicitW ?? (contentW + padH));
+  const h = Math.max(minHeight, explicitH ?? (contentH + padV));
+  node.intrAvailW = availW;
+  node.intrAvailH = availH;
+  node.intrW = w;
+  node.intrH = h;
   return { w, h };
 }
 
@@ -85,8 +139,21 @@ function intersectClip(a: ClipRect, b: ClipRect): ClipRect {
   return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
 }
 
+interface FlowItem {
+  node: TreeNode,
+  mainSize: number,
+  crossSize: number,
+  explicitCross: boolean,
+  marginMainStart: number,
+  marginMainEnd: number,
+  marginCrossStart: number,
+  marginCrossEnd: number,
+  grow: number,
+  shrink: number
+}
+
 function layoutNode(
-  world: World,
+  changeTick: number,
   node: TreeNode,
   x: number,
   y: number,
@@ -95,90 +162,90 @@ function layoutNode(
   clip: ClipRect,
   parentVisible: boolean
 ): void {
-  const style = world.get(node.entity, UiNode);
-  const out = world.get(node.entity, ComputedLayout);
-  if(!style || !out) return;
+  const lc = node.layoutCols;
+  if(!lc) return;
 
-  const visible = parentVisible && style.display !== "none";
-  out.x = x;
-  out.y = y;
-  out.width = visible ? width : 0;
-  out.height = visible ? height : 0;
-  out.clipX = clip.x;
-  out.clipY = clip.y;
-  out.clipWidth = clip.w;
-  out.clipHeight = clip.h;
-  out.visible = visible;
+  const nc = node.nodeCols;
+  const r = node.row;
+  const display = (nc.display as UiDisplay[])[r]!;
+  const visible = parentVisible && display !== "none";
+
+  (lc.x as Float32Array)[r] = x;
+  (lc.y as Float32Array)[r] = y;
+  (lc.width as Float32Array)[r] = visible ? width : 0;
+  (lc.height as Float32Array)[r] = visible ? height : 0;
+  (lc.clipX as Float32Array)[r] = clip.x;
+  (lc.clipY as Float32Array)[r] = clip.y;
+  (lc.clipWidth as Float32Array)[r] = clip.w;
+  (lc.clipHeight as Float32Array)[r] = clip.h;
+  (lc.visible as Uint8Array)[r] = visible ? 1 : 0;
+  node.arch.markChanged(ComputedLayout.id, r, changeTick);
 
   if(!visible) {
     for(let i = 0; i < node.children.length; i++) {
-      layoutNode(world, node.children[i]!, x, y, 0, 0, clip, false);
+      layoutNode(changeTick, node.children[i]!, x, y, 0, 0, clip, false);
     }
     return;
   }
 
-  const nextClip = style.overflow === "clip" ? intersectClip(clip, { x, y, w: width, h: height }) : clip;
-  const innerX = x + style.padding.left;
-  const innerY = y + style.padding.top;
-  const innerW = Math.max(0, width - style.padding.left - style.padding.right);
-  const innerH = Math.max(0, height - style.padding.top - style.padding.bottom);
+  if(node.children.length === 0) return;
 
-  const isRow = style.direction === "row";
+  const overflow = (nc.overflow as UiOverflow[])[r]!;
+  const nextClip = overflow === "clip" ? intersectClip(clip, { x, y, w: width, h: height }) : clip;
+  const padding = (nc.padding as UiEdges[])[r]!;
+  const innerX = x + padding.left;
+  const innerY = y + padding.top;
+  const innerW = Math.max(0, width - padding.left - padding.right);
+  const innerH = Math.max(0, height - padding.top - padding.bottom);
+
+  const isRow = (nc.direction as UiFlexDirection[])[r]! === "row";
   const mainAvail = isRow ? innerW : innerH;
   const crossAvail = isRow ? innerH : innerW;
+  const gap = (nc.gap as Float32Array)[r]!;
+  const justify = (nc.justify as UiJustify[])[r]!;
+  const align = (nc.align as UiAlign[])[r]!;
 
   // Partition children into relative flow vs absolute positioned
-  interface FlowItem {
-    node: TreeNode,
-    mainSize: number,
-    crossSize: number,
-    explicitCross: boolean,
-    marginMainStart: number,
-    marginMainEnd: number,
-    marginCrossStart: number,
-    marginCrossEnd: number,
-    grow: number,
-    shrink: number
-  }
-
   const flow: FlowItem[] = [];
   const abs: TreeNode[] = [];
 
   for(let i = 0; i < node.children.length; i++) {
     const child = node.children[i]!;
-    const cs = world.get(child.entity, UiNode);
-    if(!cs) continue;
-    if(cs.display === "none") {
-      layoutNode(world, child, innerX, innerY, 0, 0, nextClip, false);
+    const cnc = child.nodeCols;
+    const cr = child.row;
+    const cDisplay = (cnc.display as UiDisplay[])[cr]!;
+    if(cDisplay === "none") {
+      layoutNode(changeTick, child, innerX, innerY, 0, 0, nextClip, false);
       continue;
     }
-    if(cs.positionType === "absolute") {
+    if((cnc.positionType as UiPositionType[])[cr]! === "absolute") {
       abs.push(child);
       continue;
     }
 
-    const intrinsic = measureIntrinsic(world, child, innerW, innerH);
-    const expW = resolveVal(cs.width, innerW);
-    const expH = resolveVal(cs.height, innerH);
-    const w = Math.max(cs.minWidth, expW ?? intrinsic.w);
-    const h = Math.max(cs.minHeight, expH ?? intrinsic.h);
+    const intrinsic = measureIntrinsic(child, innerW, innerH);
+    const expW = resolveVal((cnc.width as UiVal[])[cr]!, innerW);
+    const expH = resolveVal((cnc.height as UiVal[])[cr]!, innerH);
+    const w = Math.max((cnc.minWidth as Float32Array)[cr]!, expW ?? intrinsic.w);
+    const h = Math.max((cnc.minHeight as Float32Array)[cr]!, expH ?? intrinsic.h);
+    const cmargin = (cnc.margin as UiEdges[])[cr]!;
 
     flow.push({
       node: child,
       mainSize: isRow ? w : h,
       crossSize: isRow ? h : w,
       explicitCross: isRow ? expH !== null : expW !== null,
-      marginMainStart: isRow ? cs.margin.left : cs.margin.top,
-      marginMainEnd: isRow ? cs.margin.right : cs.margin.bottom,
-      marginCrossStart: isRow ? cs.margin.top : cs.margin.left,
-      marginCrossEnd: isRow ? cs.margin.bottom : cs.margin.right,
-      grow: Math.max(0, cs.flexGrow),
-      shrink: Math.max(0, cs.flexShrink)
+      marginMainStart: isRow ? cmargin.left : cmargin.top,
+      marginMainEnd: isRow ? cmargin.right : cmargin.bottom,
+      marginCrossStart: isRow ? cmargin.top : cmargin.left,
+      marginCrossEnd: isRow ? cmargin.bottom : cmargin.right,
+      grow: Math.max(0, (cnc.flexGrow as Float32Array)[cr]!),
+      shrink: Math.max(0, (cnc.flexShrink as Float32Array)[cr]!)
     });
   }
 
   // Distribute flex-grow / flex-shrink along main axis
-  const totalGap = flow.length > 1 ? style.gap * (flow.length - 1) : 0;
+  const totalGap = flow.length > 1 ? gap * (flow.length - 1) : 0;
   let usedMain = totalGap;
   let totalGrow = 0;
   let totalShrink = 0;
@@ -213,17 +280,17 @@ function layoutNode(
   const rem = Math.max(0, mainAvail - finalUsedMain);
 
   let mainCursor = 0;
-  let extraGap = style.gap;
-  if(style.justify === "center") {
+  let extraGap = gap;
+  if(justify === "center") {
     mainCursor = rem * 0.5;
-  } else if(style.justify === "end") {
+  } else if(justify === "end") {
     mainCursor = rem;
-  } else if(style.justify === "space-between" && flow.length > 1) {
-    extraGap = style.gap + rem / (flow.length - 1);
-  } else if(style.justify === "space-around" && flow.length > 0) {
+  } else if(justify === "space-between" && flow.length > 1) {
+    extraGap = gap + rem / (flow.length - 1);
+  } else if(justify === "space-around" && flow.length > 0) {
     const slot = rem / flow.length;
     mainCursor = slot * 0.5;
-    extraGap = style.gap + slot;
+    extraGap = gap + slot;
   }
 
   // Position flow children
@@ -235,11 +302,11 @@ function layoutNode(
     let crossOffset = f.marginCrossStart;
     const availCrossForChild = Math.max(0, crossAvail - f.marginCrossStart - f.marginCrossEnd);
 
-    if(style.align === "stretch" && !f.explicitCross) {
+    if(align === "stretch" && !f.explicitCross) {
       childCross = availCrossForChild;
-    } else if(style.align === "center") {
+    } else if(align === "center") {
       crossOffset = f.marginCrossStart + (availCrossForChild - childCross) * 0.5;
-    } else if(style.align === "end") {
+    } else if(align === "end") {
       crossOffset = f.marginCrossStart + (availCrossForChild - childCross);
     }
 
@@ -248,40 +315,44 @@ function layoutNode(
     const cw = isRow ? f.mainSize : childCross;
     const ch = isRow ? childCross : f.mainSize;
 
-    layoutNode(world, f.node, cx, cy, cw, ch, nextClip, true);
+    layoutNode(changeTick, f.node, cx, cy, cw, ch, nextClip, true);
     mainCursor += f.mainSize + f.marginMainEnd + extraGap;
   }
 
   // Position absolute children relative to parent's border box
   for(let i = 0; i < abs.length; i++) {
     const child = abs[i]!;
-    const cs = world.get(child.entity, UiNode)!;
-    const intrinsic = measureIntrinsic(world, child, width, height);
-    const expW = resolveVal(cs.width, width);
-    const expH = resolveVal(cs.height, height);
-    const leftVal = resolveVal(cs.left, width);
-    const rightVal = resolveVal(cs.right, width);
-    const topVal = resolveVal(cs.top, height);
-    const bottomVal = resolveVal(cs.bottom, height);
+    const cnc = child.nodeCols;
+    const cr = child.row;
+    const intrinsic = measureIntrinsic(child, width, height);
+    const expW = resolveVal((cnc.width as UiVal[])[cr]!, width);
+    const expH = resolveVal((cnc.height as UiVal[])[cr]!, height);
+    const leftVal = resolveVal((cnc.left as UiVal[])[cr]!, width);
+    const rightVal = resolveVal((cnc.right as UiVal[])[cr]!, width);
+    const topVal = resolveVal((cnc.top as UiVal[])[cr]!, height);
+    const bottomVal = resolveVal((cnc.bottom as UiVal[])[cr]!, height);
+    const minW = (cnc.minWidth as Float32Array)[cr]!;
+    const minH = (cnc.minHeight as Float32Array)[cr]!;
+    const cmargin = (cnc.margin as UiEdges[])[cr]!;
 
-    let cw = Math.max(cs.minWidth, expW ?? intrinsic.w);
-    let ch = Math.max(cs.minHeight, expH ?? intrinsic.h);
+    let cw = Math.max(minW, expW ?? intrinsic.w);
+    let ch = Math.max(minH, expH ?? intrinsic.h);
     if(expW === null && leftVal !== null && rightVal !== null) {
-      cw = Math.max(cs.minWidth, width - leftVal - rightVal);
+      cw = Math.max(minW, width - leftVal - rightVal);
     }
     if(expH === null && topVal !== null && bottomVal !== null) {
-      ch = Math.max(cs.minHeight, height - topVal - bottomVal);
+      ch = Math.max(minH, height - topVal - bottomVal);
     }
 
-    let cx = x + cs.margin.left;
-    if(leftVal !== null) cx = x + leftVal + cs.margin.left;
-    else if(rightVal !== null) cx = x + width - rightVal - cw - cs.margin.right;
+    let cx = x + cmargin.left;
+    if(leftVal !== null) cx = x + leftVal + cmargin.left;
+    else if(rightVal !== null) cx = x + width - rightVal - cw - cmargin.right;
 
-    let cy = y + cs.margin.top;
-    if(topVal !== null) cy = y + topVal + cs.margin.top;
-    else if(bottomVal !== null) cy = y + height - bottomVal - ch - cs.margin.bottom;
+    let cy = y + cmargin.top;
+    if(topVal !== null) cy = y + topVal + cmargin.top;
+    else if(bottomVal !== null) cy = y + height - bottomVal - ch - cmargin.bottom;
 
-    layoutNode(world, child, cx, cy, cw, ch, nextClip, true);
+    layoutNode(changeTick, child, cx, cy, cw, ch, nextClip, true);
   }
 }
 
@@ -300,13 +371,32 @@ export function computeUiTreeLayout(
 
   for(let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
-    const style = world.get(e, UiNode);
-    nodeMap.set(e, { entity: e, children: [], zIndex: style?.zIndex ?? 0, order: i });
+    if(!world._locateEntity(e, scratchLoc) || !scratchLoc.arch) continue;
+    const arch = scratchLoc.arch;
+    const row = scratchLoc.row;
+    const nodeCols = arch.columns.get(UiNode.id);
+    if(!nodeCols) continue;
+    nodeMap.set(e, {
+      entity: e,
+      arch,
+      row,
+      nodeCols,
+      layoutCols: arch.columns.get(ComputedLayout.id),
+      textCols: arch.columns.get(UiText.id),
+      children: [],
+      zIndex: (nodeCols.zIndex as Int32Array)[row]!,
+      order: i,
+      intrAvailW: -1,
+      intrAvailH: -1,
+      intrW: 0,
+      intrH: 0
+    });
   }
 
   for(let i = 0; i < entities.length; i++) {
     const e = entities[i]!;
-    const node = nodeMap.get(e)!;
+    const node = nodeMap.get(e);
+    if(!node) continue;
     const parents = world.targets(e, ChildOf);
     const parent = parents.length > 0 ? nodeMap.get(parents[0]!) : undefined;
     if(parent) {
@@ -317,36 +407,41 @@ export function computeUiTreeLayout(
   }
 
   function sortSiblings(list: TreeNode[]): void {
-    list.sort((a, b) => (a.zIndex !== b.zIndex ? a.zIndex - b.zIndex : a.order - b.order));
+    if(list.length > 1) {
+      list.sort((a, b) => (a.zIndex !== b.zIndex ? a.zIndex - b.zIndex : a.order - b.order));
+    }
     for(let i = 0; i < list.length; i++) {
       sortSiblings(list[i]!.children);
     }
   }
   sortSiblings(roots);
 
+  const changeTick = world.changeTick;
   const rootClip: ClipRect = { x: 0, y: 0, w: viewportWidth, h: viewportHeight };
   for(let i = 0; i < roots.length; i++) {
     const root = roots[i]!;
-    const style = world.get(root.entity, UiNode)!;
-    const intrinsic = measureIntrinsic(world, root, viewportWidth, viewportHeight);
-    const expW = resolveVal(style.width, viewportWidth);
-    const expH = resolveVal(style.height, viewportHeight);
-    const w = Math.max(style.minWidth, expW ?? intrinsic.w);
-    const h = Math.max(style.minHeight, expH ?? intrinsic.h);
-    const leftVal = resolveVal(style.left, viewportWidth);
-    const rightVal = resolveVal(style.right, viewportWidth);
-    const topVal = resolveVal(style.top, viewportHeight);
-    const bottomVal = resolveVal(style.bottom, viewportHeight);
+    const nc = root.nodeCols;
+    const r = root.row;
+    const intrinsic = measureIntrinsic(root, viewportWidth, viewportHeight);
+    const expW = resolveVal((nc.width as UiVal[])[r]!, viewportWidth);
+    const expH = resolveVal((nc.height as UiVal[])[r]!, viewportHeight);
+    const w = Math.max((nc.minWidth as Float32Array)[r]!, expW ?? intrinsic.w);
+    const h = Math.max((nc.minHeight as Float32Array)[r]!, expH ?? intrinsic.h);
+    const leftVal = resolveVal((nc.left as UiVal[])[r]!, viewportWidth);
+    const rightVal = resolveVal((nc.right as UiVal[])[r]!, viewportWidth);
+    const topVal = resolveVal((nc.top as UiVal[])[r]!, viewportHeight);
+    const bottomVal = resolveVal((nc.bottom as UiVal[])[r]!, viewportHeight);
+    const margin = (nc.margin as UiEdges[])[r]!;
 
-    let x = style.margin.left;
-    if(leftVal !== null) x = leftVal + style.margin.left;
-    else if(rightVal !== null) x = viewportWidth - rightVal - w - style.margin.right;
+    let x = margin.left;
+    if(leftVal !== null) x = leftVal + margin.left;
+    else if(rightVal !== null) x = viewportWidth - rightVal - w - margin.right;
 
-    let y = style.margin.top;
-    if(topVal !== null) y = topVal + style.margin.top;
-    else if(bottomVal !== null) y = viewportHeight - bottomVal - h - style.margin.bottom;
+    let y = margin.top;
+    if(topVal !== null) y = topVal + margin.top;
+    else if(bottomVal !== null) y = viewportHeight - bottomVal - h - margin.bottom;
 
-    layoutNode(world, root, x, y, w, h, rootClip, true);
+    layoutNode(changeTick, root, x, y, w, h, rootClip, true);
   }
 
   // Flatten into paint order (parent before children, sorted by zIndex)

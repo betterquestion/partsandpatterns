@@ -172,4 +172,59 @@ describe("sdl-ts/ui", () => {
 
     expect(clicks).toEqual([btn1, btn2]);
   });
+
+  it("caches unchanged UI batches and invalidates on text, color, style, or viewport changes", () => {
+    const backend = new HeadlessRenderBackend();
+    const game = createGame()
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
+      .insertResource(RenderBackendResource, backend)
+      .use(RenderFeature)
+      .use(UiFeature);
+
+    game.start();
+
+    const panel = game.world.spawn(
+      UiNode({ width: 200, height: 60, padding: uiEdges(8) }),
+      BackgroundColor({ color: Color.srgb(0.1, 0.1, 0.1, 0.9) })
+    );
+    const label = game.world.spawn(
+      ChildOf(panel),
+      UiNode({ height: 24 }),
+      UiText({ text: "SPEED: 10", fontSize: 16, color: Color.white() })
+    );
+
+    // Frame 1: initial layout + batch build
+    game.frame(1 / 60);
+    const batches1 = backend.lastPacket!.uiBatches;
+    expect(batches1.length).toBeGreaterThanOrEqual(2);
+
+    // Frame 2: nothing changed -> reuses identical cached batch array
+    game.frame(1 / 60);
+    expect(backend.lastPacket!.uiBatches).toBe(batches1);
+
+    // Frame 3: writing identical text string still reuses cached batches
+    game.world.get(label, UiText)!.text = "SPEED: 10";
+    game.frame(1 / 60);
+    expect(backend.lastPacket!.uiBatches).toBe(batches1);
+
+    // Frame 4: changing text string invalidates and rebuilds batches
+    game.world.get(label, UiText)!.text = "SPEED: 99";
+    game.frame(1 / 60);
+    const batches4 = backend.lastPacket!.uiBatches;
+    expect(batches4).not.toBe(batches1);
+
+    // Frame 5: changing BackgroundColor invalidates and rebuilds batches
+    game.world.get(panel, BackgroundColor)!.color.set(0.5, 0.2, 0.1, 1);
+    game.frame(1 / 60);
+    const batches5 = backend.lastPacket!.uiBatches;
+    expect(batches5).not.toBe(batches4);
+
+    // Frame 6: changing UiNode width invalidates layout and updates ComputedLayout
+    game.world.get(panel, UiNode)!.width = 320;
+    game.frame(1 / 60);
+    expect(game.world.get(panel, ComputedLayout)!.width).toBe(320);
+    expect(backend.lastPacket!.uiBatches).not.toBe(batches5);
+  });
 });

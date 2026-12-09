@@ -1159,7 +1159,7 @@ static void check_dev_hot_reload(JSContext *ctx, JSValue app_obj, int64_t *last_
   }
 }
 
-static int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames) {
+static int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames, bool vsync, int max_fps) {
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
     fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
     return 1;
@@ -1178,7 +1178,9 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   }
 
   // Initialize SDL_GPU when a real GPU driver is available (gracefully skipped under SDL_VIDEODRIVER=dummy)
-  sdlts_gpu_init(g_host.window);
+  if (sdlts_gpu_init(g_host.window) && !vsync) {
+    sdlts_gpu_set_vsync(false);
+  }
   // Initialize SDL3 audio playback device (works under both real audio drivers and SDL_AUDIODRIVER=dummy)
   sdlts_audio_init();
 
@@ -1254,7 +1256,22 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
     sdlts_audio_tick();
 
     frame_count++;
-    if (max_frames <= 0 || worker_io_has_pending()) {
+    SDL_WindowFlags win_flags = SDL_GetWindowFlags(g_host.window);
+    if ((win_flags & SDL_WINDOW_MINIMIZED) != 0) {
+      // Avoid busy-spinning when minimized and swapchain acquisition returns no drawable
+      SDL_Delay(16);
+    } else if (max_fps > 0 && freq > 0) {
+      // Explicit FPS cap: wait only for the remaining frame deadline
+      double target_ns = 1e9 / (double)max_fps;
+      uint64_t end_counter = SDL_GetPerformanceCounter();
+      double elapsed_ns = ((double)(end_counter - now) * 1e9) / (double)freq;
+      if (elapsed_ns < target_ns) {
+        SDL_DelayNS((uint64_t)(target_ns - elapsed_ns));
+      }
+    } else if (!sdlts_gpu_is_available() && (max_frames <= 0 || worker_io_has_pending())) {
+      // No GPU swapchain pacing (e.g., dummy driver): yield briefly to avoid 100% spin
+      SDL_Delay(1);
+    } else if (max_frames > 0 && worker_io_has_pending()) {
       SDL_Delay(1);
     }
   }
@@ -1293,7 +1310,7 @@ static void print_usage(void) {
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
   printf("sdl-ts-host %s (ABI v%d, quickjs-ng, SDL %s)\n", SDL_TS_HOST_VERSION, SDL_TS_ABI_VERSION, sdl_ver);
   printf("Usage: sdl-ts-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
-  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--width <w>] [--height <h>] [--title <t>]\n");
+  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>]\n");
 }
 
 int main(int argc, char **argv) {
@@ -1304,6 +1321,8 @@ int main(int argc, char **argv) {
   int width = 1280;
   int height = 720;
   int max_frames = 0;
+  bool vsync = true;
+  int max_fps = 0;
 
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--version") == 0) {
@@ -1348,6 +1367,14 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
       max_frames = atoi(argv[++i]);
+      continue;
+    }
+    if (strcmp(argv[i], "--no-vsync") == 0) {
+      vsync = false;
+      continue;
+    }
+    if (strcmp(argv[i], "--max-fps") == 0 && i + 1 < argc) {
+      max_fps = atoi(argv[++i]);
       continue;
     }
     if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
@@ -1396,7 +1423,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "Failed to read app script: %s\n", app_path);
       rc = 1;
     } else {
-      rc = run_sdl_app_mode((const char *)code, len, app_path, width, height, title, max_frames);
+      rc = run_sdl_app_mode((const char *)code, len, app_path, width, height, title, max_frames, vsync, max_fps);
       free(code);
     }
   } else {

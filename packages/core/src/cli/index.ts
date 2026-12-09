@@ -26,6 +26,8 @@ interface CliArgs {
   readonly width?: number,
   readonly height?: number,
   readonly frames?: number,
+  readonly vsync: boolean,
+  readonly maxFps?: number,
   readonly plugins: string[],
   readonly printSummary: boolean,
   readonly watch: boolean
@@ -43,6 +45,8 @@ function printHelp(): void {
   console.log("  --width <px>       Window width (default: 1280)");
   console.log("  --height <px>      Window height (default: 720)");
   console.log("  --frames <n>       Exit after N frames (useful for headless/CI runs)");
+  console.log("  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)");
+  console.log("  --max-fps <n>      Explicit frame rate cap (deadline-based wait)");
   console.log("  --plugin <path>    Load a native plugin shared library (repeatable)");
   console.log("  --watch            Watch src/ and assets/ for live hot-reload (enabled by `tsdl dev`)");
   console.log("  --summary          Print JSON diagnostics summary on shutdown");
@@ -59,6 +63,8 @@ function parseArgs(argv: readonly string[]): CliArgs {
   let width: number | undefined;
   let height: number | undefined;
   let frames: number | undefined;
+  let vsync = true;
+  let maxFps: number | undefined;
   let printSummary = false;
   let watchMode = false;
   const plugins: string[] = [];
@@ -97,6 +103,10 @@ function parseArgs(argv: readonly string[]): CliArgs {
       height = Number(argv[++i]!);
     } else if(arg === "--frames" && i + 1 < argv.length) {
       frames = Number(argv[++i]!);
+    } else if(arg === "--no-vsync") {
+      vsync = false;
+    } else if(arg === "--max-fps" && i + 1 < argv.length) {
+      maxFps = Number(argv[++i]!);
     } else if(arg === "--plugin" && i + 1 < argv.length) {
       plugins.push(argv[++i]!);
     } else if(arg === "--watch") {
@@ -120,6 +130,8 @@ function parseArgs(argv: readonly string[]): CliArgs {
     width,
     height,
     frames,
+    vsync,
+    maxFps,
     plugins,
     printSummary,
     watch: watchMode
@@ -373,6 +385,12 @@ hooks.onShutdown = () => {
 
     if(args.frames !== undefined && Number.isFinite(args.frames) && args.frames > 0) {
       hostArgs.push("--frames", String(args.frames));
+    }
+    if(!args.vsync) {
+      hostArgs.push("--no-vsync");
+    }
+    if(args.maxFps !== undefined && Number.isFinite(args.maxFps) && args.maxFps > 0) {
+      hostArgs.push("--max-fps", String(args.maxFps));
     }
     for(const plugin of plugins) {
       hostArgs.push("--plugin", resolveNativePluginPath(args.rootDir, plugin));

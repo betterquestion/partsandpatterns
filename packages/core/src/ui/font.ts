@@ -145,15 +145,56 @@ export function measureUiText(text: string, fontSize: number): { width: number, 
   const scale = Math.max(1, fontSize / 8);
   const charW = FONT_CELL_W * scale;
   const lineH = FONT_CELL_H * scale * 1.25;
-  const lines = text.split("\n");
-  let maxCols = 0;
-  for(let i = 0; i < lines.length; i++) {
-    if(lines[i]!.length > maxCols) maxCols = lines[i]!.length;
+  const len = text.length;
+  if(len === 0) {
+    return { width: 0, height: lineH };
   }
+  let maxCols = 0;
+  let curCols = 0;
+  let lineCount = 1;
+  for(let i = 0; i < len; i++) {
+    if(text.charCodeAt(i) === 10) {
+      if(curCols > maxCols) maxCols = curCols;
+      curCols = 0;
+      lineCount++;
+    } else {
+      curCols++;
+    }
+  }
+  if(curCols > maxCols) maxCols = curCols;
   return {
     width: maxCols * charW,
-    height: Math.max(1, lines.length) * lineH
+    height: lineCount * lineH
   };
+}
+
+export function pushUiQuadRGBA(
+  out: number[],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+  r: number,
+  g: number,
+  b: number,
+  a: number
+): void {
+  if(w <= 0 || h <= 0) return;
+  const x1 = x + w;
+  const y1 = y + h;
+  // Triangle 1 + Triangle 2
+  out.push(
+    x, y, u0, v0, r, g, b, a,
+    x1, y, u1, v0, r, g, b, a,
+    x1, y1, u1, v1, r, g, b, a,
+    x, y, u0, v0, r, g, b, a,
+    x1, y1, u1, v1, r, g, b, a,
+    x, y1, u0, v1, r, g, b, a
+  );
 }
 
 export function pushUiQuad(
@@ -168,25 +209,10 @@ export function pushUiQuad(
   v1: number,
   c: Color
 ): void {
-  if(w <= 0 || h <= 0) return;
-  const x1 = x + w;
-  const y1 = y + h;
-  const r = c.r, g = c.g, b = c.b, a = c.a;
-  // Triangle 1
-  out.push(
-    x, y, u0, v0, r, g, b, a,
-    x1, y, u1, v0, r, g, b, a,
-    x1, y1, u1, v1, r, g, b, a
-  );
-  // Triangle 2
-  out.push(
-    x, y, u0, v0, r, g, b, a,
-    x1, y1, u1, v1, r, g, b, a,
-    x, y1, u0, v1, r, g, b, a
-  );
+  pushUiQuadRGBA(out, x, y, w, h, u0, v0, u1, v1, c.r, c.g, c.b, c.a);
 }
 
-export function emitUiTextQuads(
+export function emitUiTextQuadsRGBA(
   out: number[],
   text: string,
   boxX: number,
@@ -195,13 +221,45 @@ export function emitUiTextQuads(
   boxH: number,
   fontSize: number,
   align: "left" | "center" | "right",
-  color: Color
+  r: number,
+  g: number,
+  b: number,
+  a: number
 ): void {
-  if(!text) return;
+  const len = text.length;
+  if(len === 0) return;
   const scale = Math.max(1, fontSize / 8);
   const charW = FONT_CELL_W * scale;
   const charH = FONT_CELL_H * scale;
   const lineH = charH * 1.25;
+
+  // Fast path for single-line text (avoids split() allocation)
+  const firstNl = text.indexOf("\n");
+  if(firstNl === -1) {
+    const startY = boxY + Math.max(0, (boxH - lineH) * 0.5);
+    const lineW = len * charW;
+    let cursorX = boxX;
+    if(align === "center") cursorX = boxX + (boxW - lineW) * 0.5;
+    else if(align === "right") cursorX = boxX + (boxW - lineW);
+
+    for(let ci = 0; ci < len; ci++) {
+      let code = text.charCodeAt(ci);
+      if(code < 32 || code > 126) code = 63;
+      if(code !== 32) {
+        const idx = code - 32;
+        const col = idx & 15;
+        const row = idx >> 4;
+        const u0 = (col * FONT_CELL_W) / FONT_ATLAS_W;
+        const v0 = (row * FONT_CELL_H) / FONT_ATLAS_H;
+        const u1 = ((col + 1) * FONT_CELL_W) / FONT_ATLAS_W;
+        const v1 = ((row + 1) * FONT_CELL_H) / FONT_ATLAS_H;
+        pushUiQuadRGBA(out, cursorX, startY, charW, charH, u0, v0, u1, v1, r, g, b, a);
+      }
+      cursorX += charW;
+    }
+    return;
+  }
+
   const lines = text.split("\n");
   const totalH = lines.length * lineH;
   const startY = boxY + Math.max(0, (boxH - totalH) * 0.5);
@@ -219,15 +277,29 @@ export function emitUiTextQuads(
       if(code < 32 || code > 126) code = 63;
       if(code !== 32) {
         const idx = code - 32;
-        const col = idx % FONT_ATLAS_COLS;
-        const row = Math.floor(idx / FONT_ATLAS_COLS);
+        const col = idx & 15;
+        const row = idx >> 4;
         const u0 = (col * FONT_CELL_W) / FONT_ATLAS_W;
         const v0 = (row * FONT_CELL_H) / FONT_ATLAS_H;
         const u1 = ((col + 1) * FONT_CELL_W) / FONT_ATLAS_W;
         const v1 = ((row + 1) * FONT_CELL_H) / FONT_ATLAS_H;
-        pushUiQuad(out, cursorX, cursorY, charW, charH, u0, v0, u1, v1, color);
+        pushUiQuadRGBA(out, cursorX, cursorY, charW, charH, u0, v0, u1, v1, r, g, b, a);
       }
       cursorX += charW;
     }
   }
+}
+
+export function emitUiTextQuads(
+  out: number[],
+  text: string,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  fontSize: number,
+  align: "left" | "center" | "right",
+  color: Color
+): void {
+  emitUiTextQuadsRGBA(out, text, boxX, boxY, boxW, boxH, fontSize, align, color.r, color.g, color.b, color.a);
 }

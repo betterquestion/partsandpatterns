@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 bool sdlts_gpu_init(SDL_Window *window);
+void sdlts_gpu_set_vsync(bool enabled);
 void sdlts_gpu_shutdown(void);
 bool sdlts_gpu_is_available(void);
 

@@ -212,8 +212,15 @@ export class Frustum {
   }
 
   intersectsSphere(sphere: BoundingSphere): boolean {
-    for(const plane of this.planes) {
-      if(plane.signedDistance(sphere.center) < -sphere.radius) return false;
+    return this.intersectsSphereXYZ(sphere.center.x, sphere.center.y, sphere.center.z, sphere.radius);
+  }
+
+  intersectsSphereXYZ(x: number, y: number, z: number, radius: number): boolean {
+    const planes = this.planes;
+    for(let i = 0; i < 6; i++) {
+      const p = planes[i]!;
+      const n = p.normal;
+      if(n.x * x + n.y * y + n.z * z + p.distance < -radius) return false;
     }
     return true;
   }

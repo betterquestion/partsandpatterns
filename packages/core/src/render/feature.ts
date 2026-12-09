@@ -1,7 +1,7 @@
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
-import { mut, query } from "../ecs/index.ts";
-import { Color, Frustum, Mat4, Vec3, BoundingSphere } from "../math/index.ts";
+import { mut, query, type World } from "../ecs/index.ts";
+import { Color, Frustum, Mat4, Vec3 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
 import { ChildOf, GlobalTransform, TransformFeature } from "../transform/index.ts";
 import {
@@ -16,7 +16,8 @@ import {
   PointLight,
   ReceiveShadows,
   Sprite,
-  Visibility
+  Visibility,
+  type VisibilityMode
 } from "./components.ts";
 import {
   createDefaultRenderBackend,
@@ -110,6 +111,9 @@ export class RenderFeature extends Feature {
       });
     game.insertResource(RenderGraphResource, graph);
 
+    type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
+    const visScratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
+
     // Visibility propagation in PostUpdate
     game.addSystem(
       PostUpdate,
@@ -117,33 +121,65 @@ export class RenderFeature extends Feature {
         { vis: query({ v: Visibility, iv: mut(InheritedVisibility) }) },
         ({ vis }) => {
           for(const [entity, { v, iv }] of vis) {
-            if(v.mode === "hidden") {
-              iv.visible = false;
+            const mode = v.mode;
+            if(mode === "hidden") {
+              if(iv.visible) iv.visible = false;
               continue;
             }
-            if(v.mode === "visible") {
-              iv.visible = true;
+            if(mode === "visible") {
+              if(!iv.visible) iv.visible = true;
               continue;
             }
-            // Inherited: walk up ChildOf chain
+            // Inherited: walk up ChildOf chain using zero-alloc archetype lookup
             let visible = true;
             let curr = entity;
             while(true) {
               const parents = game.world.targets(curr, ChildOf);
               if(parents.length === 0) break;
               const parent = parents[0]!;
-              const pVis = game.world.get(parent, Visibility);
-              if(pVis && pVis.mode === "hidden") {
-                visible = false;
-                break;
+              if(game.world._locateEntity(parent, visScratchLoc) && visScratchLoc.arch) {
+                const pVisCols = visScratchLoc.arch.columns.get(Visibility.id);
+                if(pVisCols && (pVisCols.mode as VisibilityMode[])[visScratchLoc.row]! === "hidden") {
+                  visible = false;
+                  break;
+                }
               }
               curr = parent;
             }
-            iv.visible = visible;
+            if(iv.visible !== visible) iv.visible = visible;
           }
         }
       ).named("RenderFeature::visibility")
     );
+
+    const scratchFrustum = new Frustum();
+    interface MutableMeshDraw {
+      meshHandle: ExtractedMeshDraw["meshHandle"],
+      material: ExtractedMeshDraw["material"],
+      modelMatrix: Mat4,
+      worldPosition: Vec3,
+      castShadows: boolean,
+      receiveShadows: boolean
+    }
+    const drawPool: MutableMeshDraw[] = [];
+    let drawPoolUsed = 0;
+
+    function allocMeshDraw(): MutableMeshDraw {
+      if(drawPoolUsed < drawPool.length) {
+        return drawPool[drawPoolUsed++]!;
+      }
+      const entry: MutableMeshDraw = {
+        meshHandle: 0 as ExtractedMeshDraw["meshHandle"],
+        material: FALLBACK_MATERIAL,
+        modelMatrix: new Mat4(),
+        worldPosition: new Vec3(),
+        castShadows: false,
+        receiveShadows: false
+      };
+      drawPool.push(entry);
+      drawPoolUsed++;
+      return entry;
+    }
 
     // Extract -> Prepare -> RenderGraph -> Present in Render schedule
     game.addSystem(
@@ -260,46 +296,72 @@ export class RenderFeature extends Feature {
 
           cameras.sort((a, b) => a.order - b.order);
 
-          const primaryFrustum = cameras[0] ? Frustum.fromViewProjection(cameras[0].viewProjectionMatrix) : null;
+          const primaryFrustum = cameras[0]
+            ? Frustum.fromViewProjectionInto(cameras[0].viewProjectionMatrix, scratchFrustum)
+            : null;
 
-          // 3. Extract visible meshes (with bounding-sphere frustum culling)
+          // 3. Extract visible meshes (with zero-alloc bounding-sphere frustum culling)
+          drawPoolUsed = 0;
           const opaqueMeshes: ExtractedMeshDraw[] = [];
           const transparentMeshes: ExtractedMeshDraw[] = [];
 
           for(const [entity, { m, mat, gt, vis }] of meshEntities) {
             if(!vis.visible) continue;
-            const meshData = meshes.get(m.mesh);
+            const meshHandle = m.mesh;
+            const meshData = meshes.get(meshHandle);
             if(!meshData) continue;
 
-            const modelMatrix = gt.matrix.toMat4();
-            const worldPos = new Vec3(modelMatrix.data[12]!, modelMatrix.data[13]!, modelMatrix.data[14]!);
+            const rawBuf = gt.matrix.rawBuffer;
+            const off = gt.matrix.rawOffset;
+            const wx = rawBuf[off + 12]!;
+            const wy = rawBuf[off + 13]!;
+            const wz = rawBuf[off + 14]!;
 
             if(primaryFrustum) {
-              const halfExtent = meshData.bounds.max.sub(meshData.bounds.min).scale(0.5);
-              const sx = Math.hypot(modelMatrix.data[0]!, modelMatrix.data[1]!, modelMatrix.data[2]!);
-              const sy = Math.hypot(modelMatrix.data[4]!, modelMatrix.data[5]!, modelMatrix.data[6]!);
-              const sz = Math.hypot(modelMatrix.data[8]!, modelMatrix.data[9]!, modelMatrix.data[10]!);
-              const radius = halfExtent.length() * Math.max(sx, sy, sz);
-              if(!primaryFrustum.intersectsSphere(new BoundingSphere(worldPos, radius))) {
+              let localRadius = meshData.boundsRadius;
+              if(localRadius === undefined) {
+                const hx = (meshData.bounds.max.x - meshData.bounds.min.x) * 0.5;
+                const hy = (meshData.bounds.max.y - meshData.bounds.min.y) * 0.5;
+                const hz = (meshData.bounds.max.z - meshData.bounds.min.z) * 0.5;
+                localRadius = Math.sqrt(hx * hx + hy * hy + hz * hz);
+              }
+              const m0 = rawBuf[off]!, m1 = rawBuf[off + 1]!, m2 = rawBuf[off + 2]!;
+              const m4 = rawBuf[off + 4]!, m5 = rawBuf[off + 5]!, m6 = rawBuf[off + 6]!;
+              const m8 = rawBuf[off + 8]!, m9 = rawBuf[off + 9]!, m10 = rawBuf[off + 10]!;
+              const sx2 = m0 * m0 + m1 * m1 + m2 * m2;
+              const sy2 = m4 * m4 + m5 * m5 + m6 * m6;
+              const sz2 = m8 * m8 + m9 * m9 + m10 * m10;
+              const maxScaleSq = sx2 > sy2 ? (sx2 > sz2 ? sx2 : sz2) : (sy2 > sz2 ? sy2 : sz2);
+              const radius = localRadius * Math.sqrt(maxScaleSq);
+              if(!primaryFrustum.intersectsSphereXYZ(wx, wy, wz, radius)) {
                 continue;
               }
             }
 
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
-            const draw: ExtractedMeshDraw = {
-              meshHandle: m.mesh,
-              material,
-              modelMatrix,
-              worldPosition: worldPos,
-              castShadows: game.world.has(entity, CastShadows),
-              receiveShadows: game.world.has(entity, ReceiveShadows)
-            };
+            const draw = allocMeshDraw();
+            draw.meshHandle = meshHandle;
+            draw.material = material;
+            const dst = draw.modelMatrix.data;
+            for(let k = 0; k < 16; k++) dst[k] = rawBuf[off + k]!;
+            draw.worldPosition.set(wx, wy, wz);
+            draw.castShadows = game.world.has(entity, CastShadows);
+            draw.receiveShadows = game.world.has(entity, ReceiveShadows);
 
             if(material.alphaMode === "blend") {
               transparentMeshes.push(draw);
             } else {
               opaqueMeshes.push(draw);
             }
+          }
+
+          // Group opaque draws by mesh & texture to minimize GPU buffer/texture rebinds
+          if(opaqueMeshes.length > 1) {
+            opaqueMeshes.sort((a, b) => {
+              const md = a.meshHandle - b.meshHandle;
+              if(md !== 0) return md;
+              return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
+            });
           }
 
           // Back-to-front sort for transparent meshes relative to primary camera

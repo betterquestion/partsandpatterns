@@ -8,7 +8,8 @@ export interface MeshData {
   readonly indices: Uint32Array,
   readonly vertexCount: number,
   readonly indexCount: number,
-  readonly bounds: Aabb3D
+  readonly bounds: Aabb3D,
+  readonly boundsRadius?: number
 }
 
 export interface TextureData {
@@ -69,6 +70,10 @@ export function createMeshData(
   uvs: Float32Array,
   indices: Uint32Array
 ): MeshData {
+  const bounds = computeMeshBounds(positions);
+  const hx = (bounds.max.x - bounds.min.x) * 0.5;
+  const hy = (bounds.max.y - bounds.min.y) * 0.5;
+  const hz = (bounds.max.z - bounds.min.z) * 0.5;
   return {
     positions,
     normals,
@@ -76,7 +81,8 @@ export function createMeshData(
     indices,
     vertexCount: Math.floor(positions.length / 3),
     indexCount: indices.length,
-    bounds: computeMeshBounds(positions)
+    bounds,
+    boundsRadius: Math.sqrt(hx * hx + hy * hy + hz * hz)
   };
 }
 
