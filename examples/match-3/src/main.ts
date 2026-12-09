@@ -517,18 +517,13 @@ class Match3Feature extends Feature {
         board: mut(BoardRes),
         assets: AssetsRes,
         commands: Commands,
-        tiles: query({ tile: mut(Tile), tf: mut(Transform), sprite: mut(Sprite) }),
+        tiles: query({ tile: mut(Tile), tf: mut(Transform) }),
         scoreTexts: query({ text: mut(UiText) }).where(ScoreHud),
         comboTexts: query({ text: mut(UiText) }).where(ComboHud),
         movesTexts: query({ text: mut(UiText) }).where(MovesHud)
       },
       ({ time, board, assets, commands, tiles, scoreTexts, comboTexts, movesTexts }) => {
         const dt = Math.min(time.delta, 0.05);
-        const tileByEntity = new Map<Entity, { tile: ReturnType<typeof Tile> extends never ? never : any, tf: any, sprite: any }>();
-        for(const [ent, row] of tiles) {
-          tileByEntity.set(ent, row);
-        }
-
         if(board.phase === "swapping" || board.phase === "reverting") {
           const sw = board.swap;
           if(!sw) {
@@ -537,31 +532,12 @@ class Match3Feature extends Feature {
             sw.elapsed += dt;
             const rawT = Math.min(1, sw.elapsed / sw.duration);
             const t = Ease.outCubic(rawT);
-            const ax0 = cellWorldX(sw.colA);
-            const ay0 = cellWorldY(sw.rowA);
-            const bx0 = cellWorldX(sw.colB);
-            const by0 = cellWorldY(sw.rowB);
-
-            const recA = tileByEntity.get(sw.entityA);
-            const recB = tileByEntity.get(sw.entityB);
-            if(recA && recB) {
-              if(board.phase === "swapping") {
-                recA.tf.position.x = ax0 + (bx0 - ax0) * t;
-                recA.tf.position.y = ay0 + (by0 - ay0) * t;
-                recB.tf.position.x = bx0 + (ax0 - bx0) * t;
-                recB.tf.position.y = by0 + (ay0 - by0) * t;
-              } else {
-                recA.tf.position.x = bx0 + (ax0 - bx0) * t;
-                recA.tf.position.y = by0 + (ay0 - by0) * t;
-                recB.tf.position.x = ax0 + (bx0 - ax0) * t;
-                recB.tf.position.y = ay0 + (by0 - ay0) * t;
-              }
-            }
-
+            const swapping = board.phase === "swapping";
+            let accepted = false;
             if(rawT >= 1) {
               const idxA = cellIndex(sw.colA, sw.rowA);
               const idxB = cellIndex(sw.colB, sw.rowB);
-              if(board.phase === "swapping") {
+              if(swapping) {
                 // Tentatively commit swap in grid
                 const tmpEnt = board.grid[idxA]!;
                 board.grid[idxA] = board.grid[idxB]!;
@@ -572,19 +548,8 @@ class Match3Feature extends Feature {
 
                 const matches = findMatches(board.kinds);
                 if(matches.length > 0) {
+                  accepted = true;
                   board.moves++;
-                  if(recA) {
-                    recA.tile.col = sw.colB;
-                    recA.tile.row = sw.rowB;
-                    recA.tile.targetX = bx0;
-                    recA.tile.targetY = by0;
-                  }
-                  if(recB) {
-                    recB.tile.col = sw.colA;
-                    recB.tile.row = sw.rowA;
-                    recB.tile.targetX = ax0;
-                    recB.tile.targetY = ay0;
-                  }
                   board.swap = null;
                   board.clearingCells = matches;
                   board.phase = "clearing";
@@ -610,6 +575,23 @@ class Match3Feature extends Feature {
                 board.phase = "idle";
               }
             }
+
+            for(const [ent, { tile, tf }] of tiles) {
+              if(ent !== sw.entityA && ent !== sw.entityB) continue;
+              const towardB = swapping ? ent === sw.entityA : ent === sw.entityB;
+              const fromCol = towardB ? sw.colA : sw.colB;
+              const fromRow = towardB ? sw.rowA : sw.rowB;
+              const toCol = towardB ? sw.colB : sw.colA;
+              const toRow = towardB ? sw.rowB : sw.rowA;
+              tf.position.x = cellWorldX(fromCol + (toCol - fromCol) * t);
+              tf.position.y = cellWorldY(fromRow + (toRow - fromRow) * t);
+              if(accepted) {
+                tile.col = toCol;
+                tile.row = toRow;
+                tile.targetX = cellWorldX(toCol);
+                tile.targetY = cellWorldY(toRow);
+              }
+            }
           }
         } else if(board.phase === "clearing") {
           board.phaseTimer += dt;
@@ -617,12 +599,9 @@ class Match3Feature extends Feature {
           const t = Math.min(1, board.phaseTimer / duration);
           const s = Math.max(0.01, 1 - Ease.inBack(t));
 
-          for(const idx of board.clearingCells) {
-            const ent = board.grid[idx];
-            if(!ent) continue;
-            const rec = tileByEntity.get(ent);
-            if(rec) {
-              rec.tf.scale.set(s, s, 1);
+          for(const [, { tile, tf }] of tiles) {
+            if(board.clearingCells.includes(cellIndex(tile.col, tile.row))) {
+              tf.scale.set(s, s, 1);
             }
           }
 
@@ -643,6 +622,8 @@ class Match3Feature extends Feature {
             board.clearingCells = [];
 
             // Collapse columns down and spawn replacement tiles above
+            // Store row numbers because the tile query reuses its component views.
+            const movedRows = new Map<Entity, number>();
             for(let c = 0; c < GRID_COLS; c++) {
               let writeRow = 0;
               for(let r = 0; r < GRID_ROWS; r++) {
@@ -655,11 +636,7 @@ class Match3Feature extends Feature {
                     board.kinds[dstIdx] = board.kinds[idx]!;
                     board.grid[idx] = null;
                     board.kinds[idx] = -1;
-                    const rec = tileByEntity.get(ent);
-                    if(rec) {
-                      rec.tile.row = writeRow;
-                      rec.tile.targetY = cellWorldY(writeRow);
-                    }
+                    movedRows.set(ent, writeRow);
                   }
                   writeRow++;
                 }
@@ -680,6 +657,13 @@ class Match3Feature extends Feature {
                 board.grid[cellIndex(c, r)] = ent;
                 board.kinds[cellIndex(c, r)] = kind;
               }
+            }
+
+            for(const [ent, { tile }] of tiles) {
+              const row = movedRows.get(ent);
+              if(row === undefined) continue;
+              tile.row = row;
+              tile.targetY = cellWorldY(row);
             }
 
             board.phase = "falling";
