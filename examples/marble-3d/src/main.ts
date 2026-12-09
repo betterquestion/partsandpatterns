@@ -85,9 +85,10 @@ class MarbleArenaFeature extends Feature {
 
         const floorMat = materials.add(StandardMaterial({ baseColor: Color.srgb(0.16, 0.2, 0.28), roughness: 0.7 }));
         const wallMat = materials.add(StandardMaterial({ baseColor: Color.srgb(0.32, 0.36, 0.48), roughness: 0.5 }));
-        const marbleMat = materials.add(StandardMaterial({ baseColor: Color.srgb(0.95, 0.35, 0.22), metallic: 0.6, roughness: 0.2 }));
+        const marbleMat = materials.add(StandardMaterial({ baseColor: Color.srgb(1.0, 0.38, 0.22), metallic: 0.25, roughness: 0.25 }));
         const bumperMat = materials.add(StandardMaterial({ baseColor: Color.srgb(0.2, 0.85, 0.6), roughness: 0.3 }));
-        const beaconMat = materials.add(StandardMaterial({ baseColor: Color.srgb(1.0, 0.85, 0.15), roughness: 0.25 }));
+        const crateMat = materials.add(StandardMaterial({ baseColor: Color.srgb(0.95, 0.62, 0.18), roughness: 0.45 }));
+        const beaconMat = materials.add(StandardMaterial({ baseColor: Color.srgb(1.0, 0.88, 0.2), roughness: 0.2 }));
 
         const ambientChime = clips.add(createChordClip([261.6, 329.6, 392.0], 0.4, { gain: 0.15 }));
 
@@ -163,6 +164,26 @@ class MarbleArenaFeature extends Feature {
           );
         }
 
+        // Dynamic physics crates to knock over
+        const crates: Array<[number, number, number]> = [
+          [-0.55, 0.45, 0.8],
+          [0.55, 0.45, 0.8],
+          [0.0, 1.35, 0.8],
+          [0.0, 0.45, -0.3]
+        ];
+        for(const [cx, cy, cz] of crates) {
+          commands.spawn(
+            Transform({ position: [cx, cy, cz], scale: [0.85, 0.85, 0.85] }),
+            Mesh3D({ mesh: boxMesh }),
+            MeshMaterial({ material: crateMat }),
+            CastShadows,
+            ReceiveShadows,
+            RigidBody3D({ type: "dynamic", linearDamping: 0.15 }),
+            Collider3D({ shape: "box", p0: 0.425, p1: 0.425, p2: 0.425, density: 0.4 }),
+            Restitution3D({ value: 0.35 })
+          );
+        }
+
         // Animated 3D keyframe checkpoint beacon with spatial audio + sensor
         const hoverClip: AnimationClip3D = {
           name: "beacon-hover",
@@ -209,12 +230,12 @@ class MarbleArenaFeature extends Feature {
         const hop = controls.pressed("hop");
         for(const [entity, { tf }] of marbles) {
           if(Math.abs(steer.x) > 0.01 || Math.abs(steer.y) > 0.01) {
-            physics.applyImpulse(entity, steer.x * 0.4, 0, -steer.y * 0.4);
+            physics.applyImpulse(entity, steer.x * 0.65, 0, -steer.y * 0.65);
           }
           if(hop) {
             const ground = physics.raycast([tf.position.x, tf.position.y - 0.52, tf.position.z], [0, -1, 0], 0.25);
             if(ground) {
-              physics.applyImpulse(entity, 0, 4.5, 0);
+              physics.applyImpulse(entity, 0, 6.0, 0);
             }
           }
         }

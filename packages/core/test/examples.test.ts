@@ -84,8 +84,8 @@ describe("examples suite", () => {
     const summary = runExample(resolve(repoRoot, "examples", "marble-3d"), 10);
     expect(summary.entry).toBe("src/main.ts");
     expect(summary.frames).toBe(10);
-    // 1 camera + 1 sun + 1 floor + 4 walls + 1 marble + 3 bumpers + 1 checkpoint + 1 HUD = 13 entities
-    expect(summary.entities).toBe(13);
+    // 1 camera + 1 sun + 1 floor + 4 walls + 1 marble + 3 bumpers + 4 crates + 1 checkpoint + 1 HUD = 17 entities
+    expect(summary.entities).toBe(17);
     expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
     expect(summary.triangles).toBeGreaterThan(300);
   });

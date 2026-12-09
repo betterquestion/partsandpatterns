@@ -1,5 +1,6 @@
 import { emit, FixedLast, Last, Feature, PreUpdate, system, type Game } from "../app/index.ts";
 import { PlatformResource } from "../platform/index.ts";
+import type { ScanCodeValue } from "./codes.ts";
 import {
   GamepadConnectedEvent,
   GamepadDisconnectedEvent,
@@ -14,6 +15,33 @@ import {
   Touches,
   TouchesState
 } from "./devices.ts";
+
+const SDL_SCANCODE_MAP: Record<string, ScanCodeValue> = {
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+  Return: "Enter",
+  "Left Shift": "ShiftLeft",
+  "Right Shift": "ShiftRight",
+  "Left Ctrl": "ControlLeft",
+  "Right Ctrl": "ControlRight",
+  "Left Alt": "AltLeft",
+  "Right Alt": "AltRight",
+  "Left GUI": "MetaLeft",
+  "Right GUI": "MetaRight"
+};
+
+/** Normalizes SDL3 `SDL_GetScancodeName` strings (e.g. `"W"`, `"Up"`, `"Return"`) to Web-standard `ScanCode` values. */
+export function normalizeScanCode(raw: string): ScanCodeValue {
+  if(raw.length === 1) {
+    const code = raw.charCodeAt(0);
+    if(code >= 65 && code <= 90) return `Key${raw}`;
+    if(code >= 97 && code <= 122) return `Key${raw.toUpperCase()}`;
+    if(code >= 48 && code <= 57) return `Digit${raw}`;
+  }
+  return SDL_SCANCODE_MAP[raw] ?? raw;
+}
 
 export class InputFeature extends Feature {
   build(game: Game): void {
@@ -59,10 +87,10 @@ export class InputFeature extends Feature {
             const evt = events[i]!;
             switch(evt.kind) {
               case "keyDown":
-                if(!evt.repeat) kb._onKeyDown(evt.scanCode, evt.keyCode);
+                if(!evt.repeat) kb._onKeyDown(normalizeScanCode(evt.scanCode), evt.keyCode);
                 break;
               case "keyUp":
-                kb._onKeyUp(evt.scanCode, evt.keyCode);
+                kb._onKeyUp(normalizeScanCode(evt.scanCode), evt.keyCode);
                 break;
               case "mouseMove":
                 ms._onMove(evt.x, evt.y, evt.deltaX, evt.deltaY, plat.presentation.dpiScale);
