@@ -176,8 +176,11 @@ class LevelFeature extends Feature {
         for(const [entity, { tf, vel }] of players) {
           vel.value.x = move.x * 6.5;
           if(wantJump) {
-            const ground = physics.raycast([tf.position.x, tf.position.y - 0.5], [0, -1], 0.25);
-            if(ground) {
+            const grounded =
+              physics.raycast([tf.position.x, tf.position.y - 0.5], [0, -1], 0.25) !== null ||
+              physics.raycast([tf.position.x - 0.4, tf.position.y - 0.5], [0, -1], 0.25) !== null ||
+              physics.raycast([tf.position.x + 0.4, tf.position.y - 0.5], [0, -1], 0.25) !== null;
+            if(grounded) {
               physics.applyImpulse(entity, 0, 12.5);
               if(sfx.jump) {
                 commands.spawn(AudioPlayer({ clip: sfx.jump, bus: AudioBus.Sfx, mode: "despawn" }));
