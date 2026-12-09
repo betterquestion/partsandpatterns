@@ -6,6 +6,9 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
 
 set(BOX3D_SAMPLES OFF CACHE BOOL "" FORCE)
 set(BOX3D_BENCHMARKS OFF CACHE BOOL "" FORCE)
@@ -17,9 +20,9 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   box3d
-  GIT_REPOSITORY https://github.com/erincatto/box3d.git
-  GIT_TAG v0.1.0
-  GIT_SHALLOW TRUE
+  # v0.1.0
+  URL https://github.com/erincatto/box3d/archive/8441b4a06d6d09dcfb0b0f704df4d847d1437b92.tar.gz
+  URL_HASH SHA256=7c88abd80e3106d70221a3873128e5e4b5afdf637ec2a1f7a23091ad0993d2a0
 )
 FetchContent_MakeAvailable(box3d)
 

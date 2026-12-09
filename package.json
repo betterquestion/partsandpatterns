@@ -7,7 +7,7 @@
     "examples/*"
   ],
   "scripts": {
-    "build": "bun run build:native && bun run build:physics && bun --filter sdl-ts build",
+    "build": "bun scripts/build.ts",
     "build:native": "bun --filter @sdl-ts/native build",
     "build:physics": "bun --filter @sdl-ts/physics-2d build && bun --filter @sdl-ts/physics-3d build",
     "codegen:abi": "bun --filter @sdl-ts/native codegen:abi",

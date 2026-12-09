@@ -6,7 +6,15 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# SDL_image initializes this cache option. Set its default before creating any targets
+# so that a second configure does not change compile flags for SDL and QuickJS.
+get_property(TSDL_SUPPORTS_SHARED_LIBS GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS)
+option(CMAKE_POSITION_INDEPENDENT_CODE "Build static libraries with -fPIC" ${TSDL_SUPPORTS_SHARED_LIBS})
+
 include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
 
 # --- quickjs-ng (pinned v0.9.0) ---
 set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -16,9 +24,8 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   quickjs_ng
-  GIT_REPOSITORY https://github.com/quickjs-ng/quickjs.git
-  GIT_TAG 670492dd342dace0bb7bd6fbfbde8f0bc5651224 # v0.9.0
-  GIT_SHALLOW TRUE
+  URL https://github.com/quickjs-ng/quickjs/archive/670492dd342dace0bb7bd6fbfbde8f0bc5651224.tar.gz
+  URL_HASH SHA256=4c875fae3c1df5764d135898c2d4bef4501a34d018cfac466c46bd61fa888def
 )
 FetchContent_MakeAvailable(quickjs_ng)
 
@@ -36,10 +43,14 @@ set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   SDL3
-  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-  GIT_TAG f5e5f6588921eed3d7d048ce43d9eb1ff0da0ffc # release-3.2.30
-  GIT_SHALLOW TRUE
+  URL https://github.com/libsdl-org/SDL/archive/f5e5f6588921eed3d7d048ce43d9eb1ff0da0ffc.tar.gz
+  URL_HASH SHA256=7f80bce51b7179bab472e75b90ce8ac06b162b3da8e19feadecee5acea07dbfb
 )
+# SDL normally obtains its revision from Git. Keep the version label for the pinned archive.
+set(SDL_REVISION "" CACHE STRING "Custom SDL revision")
+if(NOT SDL_REVISION AND NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+  set(SDL_REVISION "SDL-3.2.30-release-3.2.30")
+endif()
 FetchContent_MakeAvailable(SDL3)
 
 # --- SDL3_image (pinned release-3.2.6, built-in STB PNG/JPG/BMP/TGA decoders) ---
@@ -59,18 +70,17 @@ set(SDLIMAGE_BACKEND_WIC OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   SDL3_image
-  GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
-  GIT_TAG d78dd65454f442bfdbc373201165f1ef579484ab # release-3.2.6
-  GIT_SHALLOW TRUE
+  # The archive omits external codec submodules, which this configuration does not build.
+  URL https://github.com/libsdl-org/SDL_image/archive/d78dd65454f442bfdbc373201165f1ef579484ab.tar.gz
+  URL_HASH SHA256=53b6d5875b5b54e663ce61eece2804ec98e15e298e42813fa1e345c6d8abdbf7
 )
 FetchContent_MakeAvailable(SDL3_image)
 
 # --- cgltf (pinned v1.9, header-only glTF 2.0 / GLB parser) ---
 FetchContent_Declare(
   cgltf
-  GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
-  GIT_TAG 9306d4479d7f975843bd57350a434344c16df28e # v1.9
-  GIT_SHALLOW TRUE
+  URL https://github.com/jkuhlmann/cgltf/archive/9306d4479d7f975843bd57350a434344c16df28e.tar.gz
+  URL_HASH SHA256=2013fc5ac3403879d22cb61525b6f8e4712616b1ab588af761b56995c1a52964
 )
 FetchContent_MakeAvailable(cgltf)
 

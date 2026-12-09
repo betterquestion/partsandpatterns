@@ -1,6 +1,7 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ABI_SCHEMA, type AbiStructDef, type AbiStructField } from "../abi/schema.ts";
+import { writeIfChanged } from "./write-if-changed.ts";
 
 const nativeDir = resolve(import.meta.dir, "..");
 const repoRoot = resolve(nativeDir, "..", "..");
@@ -142,8 +143,8 @@ function generateTs(): string {
 mkdirSync(dirname(cHeaderOut), { recursive: true });
 mkdirSync(dirname(tsOut), { recursive: true });
 
-writeFileSync(cHeaderOut, generateCHeader(), "utf8");
-writeFileSync(tsOut, generateTs(), "utf8");
+writeIfChanged(cHeaderOut, generateCHeader());
+writeIfChanged(tsOut, generateTs());
 
 console.log(`[@sdl-ts/native] Generated ABI -> ${cHeaderOut}`);
 console.log(`[@sdl-ts/native] Generated ABI -> ${tsOut}`);

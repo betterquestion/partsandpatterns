@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { writeIfChanged } from "./write-if-changed.ts";
 
 const nativeDir = resolve(import.meta.dir, "..");
 const shadersDir = join(nativeDir, "shaders");
@@ -81,5 +82,5 @@ for(const t of targets) {
 }
 
 headerParts.push("#endif /* SDL_TS_SHADERS_EMBED_H */", "");
-writeFileSync(embedHeaderPath, headerParts.join("\n"), "utf8");
+writeIfChanged(embedHeaderPath, headerParts.join("\n"));
 console.log(`[@sdl-ts/native] Embedded shaders -> ${embedHeaderPath}`);
