@@ -31,6 +31,7 @@ import { Transform, TransformFeature } from "sdl-ts/transform";
 import { BackgroundColor, UiFeature, UiNode } from "sdl-ts/ui";
 import {
   Collider2D,
+  Friction2D,
   LinearVelocity2D,
   Physics2DFeature,
   RigidBody2D,
@@ -121,15 +122,16 @@ class LevelFeature extends Feature {
           );
         }
 
-        // Player with Box2D dynamic body + animated sprite sheet frames
+        // Player with Box2D dynamic body (zero friction prevents wall-sticking when pushing into ledges)
         const playerClip = createSpriteClip("idle", spriteGridFrames(4, 1), { fps: 6, loop: true });
         commands.spawn(
           Player,
           Transform.fromXYZ(-5.8, 0.6, 1),
           Sprite({ texture: whiteTex, width: 0.9, height: 1.2, color: Color.srgb(0.3, 0.85, 0.95) }),
           SpriteAnimation({ clip: playerClip }),
-          RigidBody2D({ type: "dynamic", fixedRotation: true, linearDamping: 0.4 }),
-          Collider2D({ shape: "box", p0: 0.45, p1: 0.6 })
+          RigidBody2D({ type: "dynamic", fixedRotation: true, linearDamping: 0.2 }),
+          Collider2D({ shape: "box", p0: 0.45, p1: 0.6 }),
+          Friction2D({ value: 0 })
         );
 
         // Collectible sensor coins
@@ -176,7 +178,7 @@ class LevelFeature extends Feature {
           if(wantJump) {
             const ground = physics.raycast([tf.position.x, tf.position.y - 0.5], [0, -1], 0.25);
             if(ground) {
-              physics.applyImpulse(entity, 0, 10.5);
+              physics.applyImpulse(entity, 0, 12.5);
               if(sfx.jump) {
                 commands.spawn(AudioPlayer({ clip: sfx.jump, bus: AudioBus.Sfx, mode: "despawn" }));
               }
