@@ -60,6 +60,7 @@ const Controls = createActionResource("RallyControls", defineActions({
 }));
 
 const Racer = Component.Struct("Racer", {
+  id: i32(0),
   isPlayer: bool(false),
   speed: f32(0),
   yaw: f32(Math.PI * 0.5),
@@ -84,6 +85,19 @@ const PlayerEngineAudio = Component.Tag("PlayerEngineAudio");
 const RaceHudLine1 = Component.Tag("RaceHudLine1");
 const RaceHudLine2 = Component.Tag("RaceHudLine2");
 const RaceHudLine3 = Component.Tag("RaceHudLine3");
+
+interface RacerFrame {
+  isPlayer: boolean,
+  x: number,
+  z: number,
+  speed: number,
+  yaw: number,
+  steerAngle: number,
+  wheelSpin: number,
+  lap: number,
+  progress: number,
+  impactCooldown: number
+}
 
 interface RallyState {
   lapTime: number,
@@ -172,6 +186,7 @@ function spawnTruck(
   const spec = TRUCK_SPECS[colorKey];
   const root = commands.spawn(
     Racer({
+      id: racerId,
       isPlayer,
       speed: 0,
       yaw: Math.PI * 0.5,
@@ -434,7 +449,7 @@ class RallyRacerFeature extends Feature {
         // Controls hint bar
         commands.spawn(
           UiNode({
-            width: 520,
+            width: 668,
             height: 34,
             right: 24,
             bottom: 24,
@@ -490,12 +505,10 @@ class RallyRacerFeature extends Feature {
           state.boostCharge = Math.min(1, state.boostCharge + dt * 0.22);
         }
 
-        const racerList: Array<{ idx: number, racer: any, tf: any }> = [];
-        let listIndex = 0;
+        // Keep per-truck values for collision pairs, since query rows are reused.
+        const racersById = new Map<number, RacerFrame>();
 
         for(const [, { racer, tf }] of racers) {
-          racerList.push({ idx: listIndex++, racer, tf });
-
           if(racer.skidCooldown > 0) racer.skidCooldown -= dt;
           if(racer.impactCooldown > 0) racer.impactCooldown -= dt;
 
@@ -591,40 +604,63 @@ class RallyRacerFeature extends Feature {
           const angle = Math.atan2(-tf.position.z, tf.position.x);
           const normAngle = (angle + Math.PI * 2) % (Math.PI * 2);
           racer.progress = racer.lap * 10 + normAngle;
+
+          racersById.set(racer.id, {
+            isPlayer: racer.isPlayer,
+            x: tf.position.x,
+            z: tf.position.z,
+            speed: racer.speed,
+            yaw: racer.yaw,
+            steerAngle: racer.steerAngle,
+            wheelSpin: racer.wheelSpin,
+            lap: racer.lap,
+            progress: racer.progress,
+            impactCooldown: racer.impactCooldown
+          });
         }
 
         // Truck-to-truck soft bump collisions
+        const racerList = [...racersById.values()];
         for(let i = 0; i < racerList.length; i++) {
           for(let j = i + 1; j < racerList.length; j++) {
             const a = racerList[i]!;
             const b = racerList[j]!;
-            const dx = b.tf.position.x - a.tf.position.x;
-            const dz = b.tf.position.z - a.tf.position.z;
+            const dx = b.x - a.x;
+            const dz = b.z - a.z;
             const dist = Math.hypot(dx, dz);
             const minDist = 2.05;
             if(dist > 0.001 && dist < minDist) {
               const push = (minDist - dist) * 0.5;
               const nx = dx / dist;
               const nz = dz / dist;
-              a.tf.position.x -= nx * push;
-              a.tf.position.z -= nz * push;
-              b.tf.position.x += nx * push;
-              b.tf.position.z += nz * push;
-              if((a.racer.isPlayer || b.racer.isPlayer) && a.racer.impactCooldown <= 0 && state.sfxImpact) {
-                a.racer.impactCooldown = 0.35;
+              a.x -= nx * push;
+              a.z -= nz * push;
+              b.x += nx * push;
+              b.z += nz * push;
+              const player = a.isPlayer ? a : b.isPlayer ? b : undefined;
+              if(player && player.impactCooldown <= 0 && state.sfxImpact) {
+                player.impactCooldown = 0.35;
                 commands.spawn(AudioPlayer({ clip: state.sfxImpact, bus: AudioBus.Sfx, mode: "despawn", volume: 0.6 }));
               }
             }
           }
         }
 
+        for(const [, { racer, tf }] of racers) {
+          const resolved = racersById.get(racer.id);
+          if(!resolved) continue;
+          tf.position.x = resolved.x;
+          tf.position.z = resolved.z;
+          racer.impactCooldown = resolved.impactCooldown;
+        }
+
         // Animate spinning & steering wheels on all trucks
         for(const [, { wheel, tf }] of wheels) {
-          const rec = racerList[wheel.racerId];
+          const rec = racersById.get(wheel.racerId);
           if(!rec) continue;
-          const spinQ = Quat.fromAxisAngle([1, 0, 0], rec.racer.wheelSpin);
+          const spinQ = Quat.fromAxisAngle([1, 0, 0], rec.wheelSpin);
           if(wheel.isFront) {
-            const steerQ = Quat.fromAxisAngle([0, 1, 0], rec.racer.steerAngle);
+            const steerQ = Quat.fromAxisAngle([0, 1, 0], rec.steerAngle);
             tf.rotation.copy(steerQ.multiply(spinQ));
           } else {
             tf.rotation.copy(spinQ);
@@ -632,13 +668,13 @@ class RallyRacerFeature extends Feature {
         }
 
         // Camera follow + player engine pitch + HUD update
-        const player = racerList.find(r => r.racer.isPlayer);
+        const player = racerList.find(r => r.isPlayer);
         const cam = cameras.first();
         if(player && cam) {
           const [, { tf: ctf }] = cam;
-          const px = player.tf.position.x;
-          const pz = player.tf.position.z;
-          const yaw = player.racer.yaw;
+          const px = player.x;
+          const pz = player.z;
+          const yaw = player.yaw;
 
           if(state.overheadCam) {
             const desiredX = px * 0.45;
@@ -649,7 +685,7 @@ class RallyRacerFeature extends Feature {
             ctf.position.z += (desiredZ - ctf.position.z) * Math.min(1, dt * 6);
             Transform.lookAt(ctf, [px * 0.5, 0, pz * 0.5]);
           } else {
-            const camDist = 8.4 + Math.max(0, player.racer.speed) * 0.08;
+            const camDist = 8.4 + Math.max(0, player.speed) * 0.08;
             const desiredX = px - Math.sin(yaw) * camDist;
             const desiredY = 4.6;
             const desiredZ = pz - Math.cos(yaw) * camDist;
@@ -663,20 +699,20 @@ class RallyRacerFeature extends Feature {
 
           // Engine pitch tracks speed
           for(const [, { audio }] of playerEngines) {
-            audio.pitch = 0.72 + Math.min(1.15, Math.abs(player.racer.speed) / 17.5);
+            audio.pitch = 0.72 + Math.min(1.15, Math.abs(player.speed) / 17.5);
           }
 
           // Compute standing (1..4)
           let rank = 1;
           for(const other of racerList) {
-            if(!other.racer.isPlayer && other.racer.progress > player.racer.progress) rank++;
+            if(!other.isPlayer && other.progress > player.progress) rank++;
           }
 
-          const kmh = Math.round(Math.abs(player.racer.speed) * 6.8);
+          const kmh = Math.round(Math.abs(player.speed) * 6.8);
           const nitroPct = Math.round(state.boostCharge * 100);
           const bestStr = state.bestLap > 0 ? `${state.bestLap.toFixed(1)}s` : "--";
 
-          for(const [, { text }] of hud1) text.text = `POS: ${rank}/${racerList.length}   LAP: ${player.racer.lap}`;
+          for(const [, { text }] of hud1) text.text = `POS: ${rank}/${racerList.length}   LAP: ${player.lap}`;
           for(const [, { text }] of hud2) text.text = `SPEED: ${kmh} KM/H   NITRO: ${nitroPct}%`;
           for(const [, { text }] of hud3) text.text = `LAP TIME: ${state.lapTime.toFixed(1)}s   BEST: ${bestStr}`;
 
