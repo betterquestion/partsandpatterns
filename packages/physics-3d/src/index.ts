@@ -118,6 +118,7 @@ export class PhysicsWorld3D {
   readonly entityToBody = new Map<Entity, BodyRecord3D>();
   readonly handleToBody = new Map<number, BodyRecord3D>();
   readonly pendingImpulses: Array<{ readonly entity: Entity, readonly ix: number, readonly iy: number, readonly iz: number }> = [];
+  readonly pendingTeleports = new Map<Entity, readonly [number, number, number]>();
   readonly interpolate: boolean;
   readonly subSteps: number;
 
@@ -155,6 +156,11 @@ export class PhysicsWorld3D {
 
   applyImpulse(entity: Entity, ix: number, iy: number, iz: number): void {
     this.pendingImpulses.push({ entity, ix, iy, iz });
+  }
+
+  /** Move a body on the next physics step using its ECS rotation and velocities. */
+  teleport(entity: Entity, x: number, y: number, z: number): void {
+    this.pendingTeleports.set(entity, [x, y, z]);
   }
 }
 
@@ -221,14 +227,18 @@ export class Physics3DFeature extends Feature {
         const seen = new Set<Entity>();
         for(const [entity, { tf, rb, col, vel, avel, fric, rest, layers }] of bodies) {
           seen.add(entity);
+          const teleport = physics.pendingTeleports.get(entity);
           let rec = physics.entityToBody.get(entity);
           if(!rec) {
+            const px = teleport?.[0] ?? tf.position.x;
+            const py = teleport?.[1] ?? tf.position.y;
+            const pz = teleport?.[2] ?? tf.position.z;
             const handle = physics.backend.createBody({
               entity,
               type: rb.type,
-              px: tf.position.x,
-              py: tf.position.y,
-              pz: tf.position.z,
+              px,
+              py,
+              pz,
               qx: tf.rotation.x,
               qy: tf.rotation.y,
               qz: tf.rotation.z,
@@ -258,17 +268,17 @@ export class Physics3DFeature extends Feature {
             rec = {
               handle,
               entity,
-              prevX: tf.position.x,
-              prevY: tf.position.y,
-              prevZ: tf.position.z,
+              prevX: px,
+              prevY: py,
+              prevZ: pz,
               prevQ: q.clone(),
-              currX: tf.position.x,
-              currY: tf.position.y,
-              currZ: tf.position.z,
+              currX: px,
+              currY: py,
+              currZ: pz,
               currQ: q,
-              lastSyncedX: tf.position.x,
-              lastSyncedY: tf.position.y,
-              lastSyncedZ: tf.position.z,
+              lastSyncedX: px,
+              lastSyncedY: py,
+              lastSyncedZ: pz,
               lastSyncedVx: vel.value.x,
               lastSyncedVy: vel.value.y,
               lastSyncedVz: vel.value.z
@@ -281,14 +291,15 @@ export class Physics3DFeature extends Feature {
               Math.abs(vel.value.y - rec.lastSyncedVy) > 1e-5 ||
               Math.abs(vel.value.z - rec.lastSyncedVz) > 1e-5;
             const posChanged =
-              rb.type === "kinematic" &&
-              (Math.abs(tf.position.x - rec.lastSyncedX) > 1e-5 ||
+              teleport !== undefined ||
+              (rb.type === "kinematic" &&
+                (Math.abs(tf.position.x - rec.lastSyncedX) > 1e-5 ||
                 Math.abs(tf.position.y - rec.lastSyncedY) > 1e-5 ||
-                Math.abs(tf.position.z - rec.lastSyncedZ) > 1e-5);
+                Math.abs(tf.position.z - rec.lastSyncedZ) > 1e-5));
             if(velChanged || posChanged) {
-              const px = posChanged ? tf.position.x : rec.currX;
-              const py = posChanged ? tf.position.y : rec.currY;
-              const pz = posChanged ? tf.position.z : rec.currZ;
+              const px = teleport?.[0] ?? (posChanged ? tf.position.x : rec.currX);
+              const py = teleport?.[1] ?? (posChanged ? tf.position.y : rec.currY);
+              const pz = teleport?.[2] ?? (posChanged ? tf.position.z : rec.currZ);
               const qx = posChanged ? tf.rotation.x : rec.currQ.x;
               const qy = posChanged ? tf.rotation.y : rec.currQ.y;
               const qz = posChanged ? tf.rotation.z : rec.currQ.z;
@@ -322,6 +333,7 @@ export class Physics3DFeature extends Feature {
             }
           }
         }
+        physics.pendingTeleports.clear();
 
         for(const [entity, rec] of physics.entityToBody) {
           if(!seen.has(entity)) {
@@ -418,7 +430,7 @@ export class Physics3DFeature extends Feature {
         if(!physics.interpolate) return;
         const alpha = fixed.alpha;
         for(const [entity, { tf, rb }] of bodies) {
-          if(rb.type === "static") continue;
+          if(rb.type === "static" || physics.pendingTeleports.has(entity)) continue;
           const rec = physics.entityToBody.get(entity);
           if(!rec) continue;
           tf.position.set(

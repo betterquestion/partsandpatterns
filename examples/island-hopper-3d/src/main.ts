@@ -3,7 +3,7 @@ import { createGame, Feature, fiber, Fibers, read, Startup, system, Update, type
 import { AssetFeature, Assets, AssetServer } from "sdl-ts/assets";
 import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, type AudioClipData } from "sdl-ts/audio";
 import { DiagnosticsFeature } from "sdl-ts/diagnostics";
-import { Commands, Component, defineResource, f32, managed, mut, query, type Handle } from "sdl-ts/ecs";
+import { Commands, Component, defineResource, f32, managed, mut, query, type Entity, type Handle } from "sdl-ts/ecs";
 import { axis2D, createActionResource, defineActions, digital, InputFeature, Keyboard, ScanCode } from "sdl-ts/input";
 import { Color, Quat } from "sdl-ts/math";
 import { PlatformResource } from "sdl-ts/platform";
@@ -20,12 +20,15 @@ import {
   ReceiveShadows,
   RenderFeature,
   StandardMaterial,
-  Texture
+  Texture,
+  type MeshData,
+  type StandardMaterialData
 } from "sdl-ts/render";
 import { Time } from "sdl-ts/time";
 import { ChildOf, Transform, TransformFeature } from "sdl-ts/transform";
 import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "sdl-ts/ui";
 import {
+  AngularVelocity3D,
   Collider3D,
   Friction3D,
   LinearVelocity3D,
@@ -65,9 +68,28 @@ const Cloud = Component.Struct("Cloud", {
 const HudCoins = Component.Tag("HudCoins");
 const HudStatus = Component.Tag("HudStatus");
 
+const PLAYER_SPAWN = [0, 1.6, 0.5] as const;
+const COIN_SPOTS: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 1.1, -1.6],
+  [0, 1.9, -4.6],
+  [3.2, 2.7, -6.4],
+  [5.4, 3.5, -9.8],
+  [1.8, 4.1, -12.6],
+  [1.7, 5.1, -14.8],
+  [-2.2, 4.9, -14.2],
+  [-5.2, 5.8, -17.2],
+  [-2.5, 6.7, -20.4],
+  [0, 7.5, -23.2]
+];
+
+interface CoinAssets {
+  mesh: Handle<MeshData>,
+  material: Handle<StandardMaterialData>
+}
+
 interface IslandState {
-  coins: number,
-  totalCoins: number,
+  collectedCoins: Set<Entity>,
+  coinAssets: CoinAssets | null,
   won: boolean,
   elapsed: number,
   facingYaw: number,
@@ -83,8 +105,8 @@ interface IslandState {
 }
 
 const IslandStateRes = defineResource<IslandState>("IslandState", () => ({
-  coins: 0,
-  totalCoins: 10,
+  collectedCoins: new Set(),
+  coinAssets: null,
   won: false,
   elapsed: 0,
   facingYaw: Math.PI,
@@ -98,6 +120,21 @@ const IslandStateRes = defineResource<IslandState>("IslandState", () => ({
   sfxFall: null,
   sfxWin: null
 }));
+
+function spawnCoins(commands: Commands, { mesh, material }: CoinAssets) {
+  for(const [x, y, z] of COIN_SPOTS) {
+    commands.spawn(
+      Coin,
+      Transform({ position: [x, y, z], scale: [1.25, 1.25, 1.25] }),
+      Mesh3D({ mesh }),
+      MeshMaterial({ material }),
+      CastShadows,
+      RigidBody3D({ type: "static" }),
+      Collider3D({ shape: "sphere", p0: 0.65 }),
+      Sensor3D
+    );
+  }
+}
 
 const popCoinFiber = fiber(function* (ctx) {
   yield* tween(ctx, 0.22, Ease.outBack, t => {
@@ -282,33 +319,8 @@ class IslandHopperFeature extends Feature {
           Sensor3D
         );
 
-        // 10 Collectible Spinning Coins along the route
-        const coinSpots: ReadonlyArray<readonly [number, number, number]> = [
-          [0, 1.1, -1.6],
-          [0, 1.9, -4.6],
-          [3.2, 2.7, -6.4],
-          [5.4, 3.5, -9.8],
-          [1.8, 4.1, -12.6],
-          [1.7, 5.1, -14.8],
-          [-2.2, 4.9, -14.2],
-          [-5.2, 5.8, -17.2],
-          [-2.5, 6.7, -20.4],
-          [0, 7.5, -23.2]
-        ];
-        state.totalCoins = coinSpots.length;
-
-        for(const [cx, cy, cz] of coinSpots) {
-          commands.spawn(
-            Coin,
-            Transform({ position: [cx, cy, cz], scale: [1.25, 1.25, 1.25] }),
-            Mesh3D({ mesh: mCoin }),
-            MeshMaterial({ material: coinMat }),
-            CastShadows,
-            RigidBody3D({ type: "static" }),
-            Collider3D({ shape: "sphere", p0: 0.65 }),
-            Sensor3D
-          );
-        }
+        state.coinAssets = { mesh: mCoin, material: coinMat };
+        spawnCoins(commands, state.coinAssets);
 
         // Drifting background clouds
         const cloudSpots: ReadonlyArray<readonly [number, number, number, number]> = [
@@ -332,7 +344,7 @@ class IslandHopperFeature extends Feature {
         // Player Physics Body (Box3D dynamic sphere + articulated Kenney character rig)
         const player = commands.spawn(
           Player,
-          Transform.fromXYZ(0, 1.6, 0.5),
+          Transform.fromXYZ(...PLAYER_SPAWN),
           RigidBody3D({ type: "dynamic", linearDamping: 0.15, angularDamping: 10.0 }),
           Collider3D({ shape: "sphere", p0: 0.45 }),
           Friction3D({ value: 0.0 })
@@ -421,7 +433,7 @@ class IslandHopperFeature extends Feature {
           ChildOf(panel),
           HudCoins,
           UiNode({ height: 22 }),
-          UiText({ text: `COINS: 0 / ${state.totalCoins}   TIME: 0.0s`, fontSize: 14, color: Color.hex(0xfacc15) })
+          UiText({ text: `COINS: 0 / ${COIN_SPOTS.length}   TIME: 0.0s`, fontSize: 14, color: Color.hex(0xfacc15) })
         );
         commands.spawn(
           ChildOf(panel),
@@ -433,7 +445,7 @@ class IslandHopperFeature extends Feature {
         // Controls hint bar
         commands.spawn(
           UiNode({
-            width: 530,
+            width: 700,
             height: 34,
             right: 24,
             bottom: 24,
@@ -461,7 +473,7 @@ class IslandHopperFeature extends Feature {
         physics: mut(SpatialQuery3D),
         state: mut(IslandStateRes),
         commands: Commands,
-        players: query({ tf: mut(Transform), vel: mut(LinearVelocity3D) }).where(Player),
+        players: query({ tf: mut(Transform), vel: mut(LinearVelocity3D), angular: mut(AngularVelocity3D) }).where(Player),
         visuals: query({ tf: mut(Transform) }).where(CharacterVisual),
         limbs: query({ limb: Limb, tf: mut(Transform) }),
         cameras: query({ tf: mut(Transform) }).where(Camera3D)
@@ -483,16 +495,24 @@ class IslandHopperFeature extends Feature {
         const wantJump = controls.pressed("jump");
         const p = players.first();
         if(!p) return;
-        const [playerEnt, { tf, vel }] = p;
+        const [player, { tf, vel, angular }] = p;
 
         // Respawn if fallen off the islands or R pressed
-        if(tf.position.y < -8 || keyboard.justPressed(ScanCode.KeyR)) {
+        const respawn = keyboard.justPressed(ScanCode.KeyR);
+        if(tf.position.y < -8 || respawn) {
           if(tf.position.y < -8 && state.sfxFall) {
             commands.spawn(AudioPlayer({ clip: state.sfxFall, bus: AudioBus.Sfx, mode: "despawn", volume: 0.75 }));
           }
-          tf.position.set(0, 1.6, 0.5);
+          physics.teleport(player, ...PLAYER_SPAWN);
+          tf.position.set(...PLAYER_SPAWN);
           vel.value.set(0, 0, 0);
+          angular.value.set(0, 0, 0);
           state.jumpsLeft = 2;
+          if(respawn && state.won) {
+            state.cameraYaw = 0;
+            state.facingYaw = Math.PI;
+            state.walkPhase = 0;
+          }
         }
 
         // Keep physics body upright so child visual rig doesn't tumble with sphere spin
@@ -577,36 +597,41 @@ class IslandHopperFeature extends Feature {
           ctf.position.z += (targetZ - ctf.position.z) * Math.min(1, dt * 7);
           Transform.lookAt(ctf, [tf.position.x, tf.position.y + 0.8, tf.position.z]);
         }
-
-        void playerEnt;
       }
     ).named("IslandHopper::updatePlayer");
 
     const updateCollectiblesAndWorld = system(
       {
         time: Time,
+        keyboard: Keyboard,
         sensors: read(SensorEntered3D),
         state: mut(IslandStateRes),
         fibers: mut(Fibers),
         commands: Commands,
+        players: query().where(Player),
         coins: query({ tf: mut(Transform) }).where(Coin),
         flags: query({}).where(GoalFlag),
         clouds: query({ cloud: Cloud, tf: mut(Transform) }),
         hudCoins: query({ text: mut(UiText) }).where(HudCoins),
         hudStatus: query({ text: mut(UiText) }).where(HudStatus)
       },
-      ({ time, sensors, state, fibers, commands, coins, flags, clouds, hudCoins, hudStatus }) => {
+      ({ time, keyboard, sensors, state, fibers, commands, players, coins, flags, clouds, hudCoins, hudStatus }) => {
         const dt = Math.min(time.delta, 0.05);
-
-        // Spin coins & gently drift clouds
-        const coinSet = new Set<number>();
-        for(const [ent, { tf }] of coins) {
-          coinSet.add(ent as unknown as number);
-          tf.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], dt * 2.6));
+        const replay = state.won && keyboard.justPressed(ScanCode.KeyR);
+        if(replay) {
+          state.won = false;
+          state.elapsed = 0;
+          state.collectedCoins.clear();
+          for(const [ent] of coins) commands.despawn(ent);
+          if(state.coinAssets) spawnCoins(commands, state.coinAssets);
         }
 
-        const flagSet = new Set<number>();
-        for(const [ent] of flags) flagSet.add(ent as unknown as number);
+        // Spin coins & gently drift clouds
+        const coinSet = new Set<Entity>();
+        for(const [ent, { tf }] of coins) {
+          coinSet.add(ent);
+          tf.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], dt * 2.6));
+        }
 
         for(const [, { cloud, tf }] of clouds) {
           tf.position.x = cloud.baseX + Math.sin(time.elapsed * cloud.speed + cloud.phase) * 2.2;
@@ -614,16 +639,17 @@ class IslandHopperFeature extends Feature {
         }
 
         // Handle coin & goal flag pickups
+        const player = players.first()?.[0];
+        const flag = flags.first()?.[0];
         for(const ev of sensors.read()) {
-          const sensorId = ev.sensor as unknown as number;
-          if(coinSet.has(sensorId)) {
-            coinSet.delete(sensorId);
-            state.coins++;
+          if(replay || ev.visitor !== player) continue;
+          if(coinSet.has(ev.sensor) && !state.collectedCoins.has(ev.sensor)) {
+            state.collectedCoins.add(ev.sensor);
             if(state.sfxCoin) {
               commands.spawn(AudioPlayer({ clip: state.sfxCoin, bus: AudioBus.Sfx, mode: "despawn", volume: 0.85 }));
             }
             fibers.spawn(popCoinFiber, { entity: ev.sensor, schedule: Update });
-          } else if(flagSet.has(sensorId) && !state.won) {
+          } else if(ev.sensor === flag && !state.won) {
             state.won = true;
             if(state.sfxWin) {
               commands.spawn(AudioPlayer({ clip: state.sfxWin, bus: AudioBus.Sfx, mode: "despawn", volume: 0.9 }));
@@ -633,15 +659,15 @@ class IslandHopperFeature extends Feature {
 
         // Update HUD
         for(const [, { text }] of hudCoins) {
-          text.text = `COINS: ${state.coins} / ${state.totalCoins}   TIME: ${state.elapsed.toFixed(1)}s`;
+          text.text = `COINS: ${state.collectedCoins.size} / ${COIN_SPOTS.length}   TIME: ${state.elapsed.toFixed(1)}s`;
         }
         for(const [, { text }] of hudStatus) {
           text.text = state.won
-            ? `SUMMIT REACHED IN ${state.elapsed.toFixed(1)}s! (R TO REPLAY)`
+            ? "SUMMIT REACHED! R TO REPLAY"
             : "REACH THE SUMMIT FLAG!";
         }
       }
-    ).named("IslandHopper::updateCollectiblesAndWorld");
+    ).named("IslandHopper::updateCollectiblesAndWorld").after(updatePlayer);
 
     game
       .insertResource(IslandStateRes)
