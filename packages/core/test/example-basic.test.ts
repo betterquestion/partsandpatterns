@@ -69,6 +69,25 @@ describe("partsandpatterns CLI & examples/basic", () => {
     expect(summary.entities).toBe(7);
   });
 
+  it("runs examples/basic in dev mode with the exported schedule subpath", () => {
+    const proc = Bun.spawnSync(["bun", "partsandpatterns", "dev", "--frames", "3", "--summary"], {
+      cwd: basicDir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" }
+    });
+
+    if(proc.exitCode !== 0) {
+      throw new Error(`bun partsandpatterns dev failed:\n${proc.stderr.toString("utf8")}`);
+    }
+
+    expect(JSON.parse(proc.stdout.toString("utf8").trim())).toMatchObject({
+      frames: 3,
+      entities: 7,
+      drawCalls: 5
+    });
+  });
+
   it("fails with a clear error when the entrypoint does not default-export a Game", () => {
     const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-bad-entry-"));
     try {

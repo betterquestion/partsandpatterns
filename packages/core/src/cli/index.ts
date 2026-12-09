@@ -11,7 +11,8 @@ import type { PartsAndPatternsConfig } from "./config.ts";
 import {
   createDevEsbuildPlugins,
   createDevRuntimePreamble,
-  createSharedModulesRegistration
+  createSharedModulesRegistration,
+  readDevRuntimeModules
 } from "./dev-hot-reload.ts";
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
@@ -315,8 +316,9 @@ hooks.onShutdown = () => {
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
   try {
+    const devModules = args.watch ? readDevRuntimeModules(resolve(coreSrcDir, "..")) : null;
     try {
-      if(args.watch) {
+      if(devModules) {
         // Build shared engine runtime once, then compile user code against it so
         // initial and reloaded bundles share identical module references & codegen.
         const devRuntimeFile = join(outDir, "__partsandpatterns_dev_runtime.ts");
@@ -324,7 +326,7 @@ hooks.onShutdown = () => {
         const userEntryOut = join(outDir, "__partsandpatterns_user_entry.js");
         writeFileSync(
           devRuntimeFile,
-          `${createDevRuntimePreamble()}\n${createSharedModulesRegistration(coreSrcDir)}`,
+          `${createDevRuntimePreamble()}\n${createSharedModulesRegistration(devModules)}`,
           "utf8"
         );
         await esbuild({
@@ -344,7 +346,7 @@ hooks.onShutdown = () => {
           target: "es2022",
           outfile: userEntryOut,
           absWorkingDir: args.rootDir,
-          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, true)
+          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
         });
         writeFileSync(
           bundlePath,
@@ -396,7 +398,7 @@ hooks.onShutdown = () => {
       hostArgs.push("--plugin", resolveNativePluginPath(args.rootDir, plugin));
     }
 
-    if(!args.watch) {
+    if(!devModules) {
       const proc = spawnSync(hostBin, hostArgs, {
         cwd: args.rootDir,
         stdio: "inherit"
@@ -450,7 +452,7 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
               outfile: reloadBundle,
               absWorkingDir: args.rootDir,
               logLevel: "silent",
-              plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, true)
+              plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
             }).catch(err => {
               console.error("[partsandpatterns:hot-reload] Rebuild failed:", err);
             });

@@ -138,51 +138,33 @@ globalThis.__partsandpatternsDevBind = function(key, factory) {
 `;
 }
 
-export const PARTS_AND_PATTERNS_SUBPATH_MODULES = [
-  "partsandpatterns",
-  "partsandpatterns/app",
-  "partsandpatterns/assets",
-  "partsandpatterns/audio",
-  "partsandpatterns/diagnostics",
-  "partsandpatterns/ecs",
-  "partsandpatterns/input",
-  "partsandpatterns/math",
-  "partsandpatterns/platform",
-  "partsandpatterns/render",
-  "partsandpatterns/time",
-  "partsandpatterns/transform",
-  "partsandpatterns/ui"
-] as const;
+export function readDevRuntimeModules(packageDir: string) {
+  const manifest = JSON.parse(readFileSync(resolve(packageDir, "package.json"), "utf8")) as {
+    name: string,
+    exports: Record<string, unknown>
+  };
+  const modules = new Map<string, string>();
+  for(const [subpath, target] of Object.entries(manifest.exports)) {
+    // The native host helpers run in the CLI process, outside QuickJS.
+    if(subpath === "./native" || typeof target !== "string" || subpath.includes("*")) continue;
+    modules.set(manifest.name + subpath.slice(1), resolve(packageDir, target));
+  }
+  return modules;
+}
 
 /**
- * Generates imports that populate `globalThis.__partsandpatternsModules` so reload bundles
- * share the exact same engine runtime instance instead of bundling a second copy.
+ * Populate the module registry once so startup and reload bundles use the same engine objects.
  */
-export function createSharedModulesRegistration(coreSrcDir: string): string {
-  const mapEntries: Array<{ spec: string, varName: string, absPath: string }> = [
-    { spec: "partsandpatterns", varName: "__m_root", absPath: resolve(coreSrcDir, "index.ts") },
-    { spec: "partsandpatterns/app", varName: "__m_app", absPath: resolve(coreSrcDir, "app", "index.ts") },
-    { spec: "partsandpatterns/assets", varName: "__m_assets", absPath: resolve(coreSrcDir, "assets", "index.ts") },
-    { spec: "partsandpatterns/audio", varName: "__m_audio", absPath: resolve(coreSrcDir, "audio", "index.ts") },
-    { spec: "partsandpatterns/diagnostics", varName: "__m_diag", absPath: resolve(coreSrcDir, "diagnostics", "index.ts") },
-    { spec: "partsandpatterns/ecs", varName: "__m_ecs", absPath: resolve(coreSrcDir, "ecs", "index.ts") },
-    { spec: "partsandpatterns/input", varName: "__m_input", absPath: resolve(coreSrcDir, "input", "index.ts") },
-    { spec: "partsandpatterns/math", varName: "__m_math", absPath: resolve(coreSrcDir, "math", "index.ts") },
-    { spec: "partsandpatterns/platform", varName: "__m_platform", absPath: resolve(coreSrcDir, "platform", "index.ts") },
-    { spec: "partsandpatterns/render", varName: "__m_render", absPath: resolve(coreSrcDir, "render", "index.ts") },
-    { spec: "partsandpatterns/time", varName: "__m_time", absPath: resolve(coreSrcDir, "time", "index.ts") },
-    { spec: "partsandpatterns/transform", varName: "__m_transform", absPath: resolve(coreSrcDir, "transform", "index.ts") },
-    { spec: "partsandpatterns/ui", varName: "__m_ui", absPath: resolve(coreSrcDir, "ui", "index.ts") }
-  ];
+export function createSharedModulesRegistration(modules: ReadonlyMap<string, string>): string {
+  const imports: string[] = [];
+  const props: string[] = [];
+  for(const [spec, absPath] of modules) {
+    const varName = `__m_${imports.length}`;
+    imports.push(`import * as ${varName} from ${JSON.stringify(absPath)};`);
+    props.push(`  ${JSON.stringify(spec)}: ${varName}`);
+  }
 
-  const imports = mapEntries
-    .map(e => `import * as ${e.varName} from ${JSON.stringify(e.absPath)};`)
-    .join("\n");
-  const props = mapEntries
-    .map(e => `  ${JSON.stringify(e.spec)}: ${e.varName}`)
-    .join(",\n");
-
-  return `${imports}\nglobalThis.__partsandpatternsModules = {\n${props}\n};\n`;
+  return `${imports.join("\n")}\nglobalThis.__partsandpatternsModules = {\n${props.join(",\n")}\n};\n`;
 }
 
 function loaderForPath(filePath: string): Loader {
@@ -194,32 +176,31 @@ function loaderForPath(filePath: string): Loader {
 }
 
 /**
- * Creates esbuild plugins for `partsandpatterns dev`:
- * 1. Instruments user source files with `__partsandpatternsDevBind` stable identity wrappers.
- * 2. When `isReload` is true, redirects all `partsandpatterns` / `partsandpatterns/*` imports to the
- *    live engine modules exposed on `globalThis.__partsandpatternsModules`.
+ * Share engine modules and preserve user-defined identities in dev bundles.
  */
-export function createDevEsbuildPlugins(rootDir: string, coreSrcDir: string, isReload: boolean): EsbuildPlugin[] {
+export function createDevEsbuildPlugins(
+  rootDir: string,
+  coreSrcDir: string,
+  modules: ReadonlyMap<string, string>
+): EsbuildPlugin[] {
   const normCore = coreSrcDir.replaceAll("\\", "/");
   const normRoot = rootDir.replaceAll("\\", "/");
 
-  const plugins: EsbuildPlugin[] = [];
-
-  if(isReload) {
-    plugins.push({
-      name: "partsandpatterns-shared-runtime",
-      setup(build) {
-        build.onResolve({ filter: /^partsandpatterns(\/.*)?$/ }, args => ({
-          path: args.path,
-          namespace: "partsandpatterns-shared"
-        }));
-        build.onLoad({ filter: /.*/, namespace: "partsandpatterns-shared" }, args => ({
-          contents: `module.exports = globalThis.__partsandpatternsModules[${JSON.stringify(args.path)}];`,
-          loader: "js"
-        }));
-      }
-    });
-  }
+  const plugins: EsbuildPlugin[] = [{
+    name: "partsandpatterns-shared-runtime",
+    setup(build) {
+      build.onResolve({ filter: /^partsandpatterns(\/.*)?$/ }, args => {
+        if(!modules.has(args.path)) {
+          throw new Error(`"${args.path}" is not available in the partsandpatterns dev game runtime.`);
+        }
+        return { path: args.path, namespace: "partsandpatterns-shared" };
+      });
+      build.onLoad({ filter: /.*/, namespace: "partsandpatterns-shared" }, args => ({
+        contents: `module.exports = globalThis.__partsandpatternsModules[${JSON.stringify(args.path)}];`,
+        loader: "js"
+      }));
+    }
+  }];
 
   plugins.push({
     name: "partsandpatterns-dev-identity",
