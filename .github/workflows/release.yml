@@ -3,6 +3,12 @@ name: Linux release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -10,9 +16,12 @@ permissions:
 jobs:
   linux-x64:
     runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
@@ -20,7 +29,7 @@ jobs:
       - name: Match the core version to the tag
         run: |
           version=$(bun -p 'require("./packages/core/package.json").version')
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
       - name: Install build and smoke-test dependencies
         run: |
           sudo apt-get update
@@ -43,11 +52,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          asset="partsandpatterns-${GITHUB_REF_NAME#v}-linux-x64.tgz"
+          asset="partsandpatterns-${RELEASE_TAG#v}-linux-x64.tgz"
           (cd out && sha256sum "$asset" > "$asset.sha256")
-          install_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$asset"
+          install_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$asset"
           printf 'Linux x64 preview built on Ubuntu 24.04. A Vulkan driver is required.\n\n```sh\nbun add %s\n```\n' "$install_url" > out/release-notes.md
           flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "out/$asset" "out/$asset.sha256" \
-            --verify-tag --title "partsandpatterns ${GITHUB_REF_NAME#v}" --notes-file out/release-notes.md "${flags[@]}"
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" "out/$asset" "out/$asset.sha256" \
+            --verify-tag --title "partsandpatterns ${RELEASE_TAG#v}" --notes-file out/release-notes.md "${flags[@]}"
