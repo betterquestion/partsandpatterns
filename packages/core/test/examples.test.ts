@@ -89,4 +89,34 @@ describe("examples suite", () => {
     expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
     expect(summary.triangles).toBeGreaterThan(300);
   });
+
+  it("runs examples/match-3 with Kenney 2D PNG sprites, WAV audio, and Match-3 board", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "match-3"), 15);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(15);
+    // 1 camera + 1 bg + 1 cursor + 64 tiles + 6 HUD nodes = 73+ entities
+    expect(summary.entities).toBeGreaterThanOrEqual(70);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(66);
+    expect(summary.triangles).toBeGreaterThanOrEqual(132);
+  });
+
+  it("runs examples/rally-racer-3d with Kenney 3D GLB trucks/track, colormap texture, and spatial WAV audio", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "rally-racer-3d"), 20);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(20);
+    // Track tiles + forest ring + 4 multi-part trucks + camera/sun/HUD
+    expect(summary.entities).toBeGreaterThanOrEqual(50);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(15);
+    expect(summary.triangles).toBeGreaterThan(500);
+  });
+
+  it("runs examples/island-hopper-3d with Kenney 3D GLB islands/character, Box3D physics, and WAV audio", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "island-hopper-3d"), 20);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(20);
+    // Islands + coins + clouds + articulated character rig + camera/sun/HUD
+    expect(summary.entities).toBeGreaterThanOrEqual(45);
+    expect(summary.drawCalls).toBeGreaterThanOrEqual(15);
+    expect(summary.triangles).toBeGreaterThan(500);
+  });
 });

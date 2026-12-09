@@ -19,11 +19,26 @@
         "sdl-ts": "workspace:*",
       },
     },
+    "examples/island-hopper-3d": {
+      "name": "@sdl-ts/example-island-hopper-3d",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sdl-ts/physics-3d": "workspace:*",
+        "sdl-ts": "workspace:*",
+      },
+    },
     "examples/marble-3d": {
       "name": "@sdl-ts/example-marble-3d",
       "version": "0.1.0",
       "dependencies": {
         "@sdl-ts/physics-3d": "workspace:*",
+        "sdl-ts": "workspace:*",
+      },
+    },
+    "examples/match-3": {
+      "name": "@sdl-ts/example-match-3",
+      "version": "0.1.0",
+      "dependencies": {
         "sdl-ts": "workspace:*",
       },
     },
@@ -39,6 +54,13 @@
       "version": "0.1.0",
       "dependencies": {
         "@sdl-ts/physics-2d": "workspace:*",
+        "sdl-ts": "workspace:*",
+      },
+    },
+    "examples/rally-racer-3d": {
+      "name": "@sdl-ts/example-rally-racer-3d",
+      "version": "0.1.0",
+      "dependencies": {
         "sdl-ts": "workspace:*",
       },
     },
@@ -220,11 +242,17 @@
 
     "@sdl-ts/example-basic": ["@sdl-ts/example-basic@workspace:examples/basic"],
 
+    "@sdl-ts/example-island-hopper-3d": ["@sdl-ts/example-island-hopper-3d@workspace:examples/island-hopper-3d"],
+
     "@sdl-ts/example-marble-3d": ["@sdl-ts/example-marble-3d@workspace:examples/marble-3d"],
+
+    "@sdl-ts/example-match-3": ["@sdl-ts/example-match-3@workspace:examples/match-3"],
 
     "@sdl-ts/example-materials-gallery": ["@sdl-ts/example-materials-gallery@workspace:examples/materials-gallery"],
 
     "@sdl-ts/example-platformer-2d": ["@sdl-ts/example-platformer-2d@workspace:examples/platformer-2d"],
+
+    "@sdl-ts/example-rally-racer-3d": ["@sdl-ts/example-rally-racer-3d@workspace:examples/rally-racer-3d"],
 
     "@sdl-ts/example-solar-system": ["@sdl-ts/example-solar-system@workspace:examples/solar-system"],
 

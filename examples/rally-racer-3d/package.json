@@ -1,0 +1,12 @@
+{
+  "name": "@sdl-ts/example-rally-racer-3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsdl"
+  },
+  "dependencies": {
+    "sdl-ts": "workspace:*"
+  }
+}
