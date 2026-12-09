@@ -105,17 +105,17 @@ class LevelFeature extends Feature {
           Camera2D({ zoom: 64, clearColor: Color.srgb(0.08, 0.11, 0.18) })
         );
 
-        // Static platforms
+        // Static platforms (cleanly spaced stair-step layout with no overhangs)
         const platforms: Array<[number, number, number, number]> = [
-          [0, -2.5, 14, 0.6],
-          [-4.2, 0.0, 2.4, 0.35],
-          [0.0, 1.4, 2.4, 0.35],
-          [4.2, 2.6, 2.6, 0.35]
+          [0, -2.5, 16, 0.6],
+          [-5.0, -0.4, 2.0, 0.3],
+          [-0.3, 1.0, 2.0, 0.3],
+          [4.4, 2.4, 2.2, 0.3]
         ];
         for(const [x, y, hx, hy] of platforms) {
           commands.spawn(
             Transform.fromXYZ(x, y, 0),
-            Sprite({ texture: whiteTex, width: hx * 2, height: hy * 2, color: Color.srgb(0.24, 0.32, 0.44) }),
+            Sprite({ texture: whiteTex, width: hx * 2, height: hy * 2, color: Color.srgb(0.24, 0.34, 0.48) }),
             RigidBody2D({ type: "static" }),
             Collider2D({ shape: "box", p0: hx, p1: hy })
           );
@@ -125,19 +125,19 @@ class LevelFeature extends Feature {
         const playerClip = createSpriteClip("idle", spriteGridFrames(4, 1), { fps: 6, loop: true });
         commands.spawn(
           Player,
-          Transform.fromXYZ(-5, 0, 1),
+          Transform.fromXYZ(-5.8, 0.6, 1),
           Sprite({ texture: whiteTex, width: 0.9, height: 1.2, color: Color.srgb(0.3, 0.85, 0.95) }),
           SpriteAnimation({ clip: playerClip }),
-          RigidBody2D({ type: "dynamic", fixedRotation: true, linearDamping: 0.5 }),
+          RigidBody2D({ type: "dynamic", fixedRotation: true, linearDamping: 0.4 }),
           Collider2D({ shape: "box", p0: 0.45, p1: 0.6 })
         );
 
         // Collectible sensor coins
         const coinClip = createSpriteClip("spin", spriteGridFrames(4, 1), { fps: 8, loop: true });
         const coinSpots: Array<[number, number]> = [
-          [-4.2, 1.1],
-          [0.0, 2.5],
-          [4.2, 3.7],
+          [-4.2, 0.7],
+          [-0.3, 2.1],
+          [4.4, 3.5],
           [2.0, -1.2]
         ];
         for(const [cx, cy] of coinSpots) {
@@ -174,9 +174,9 @@ class LevelFeature extends Feature {
         for(const [entity, { tf, vel }] of players) {
           vel.value.x = move.x * 6.5;
           if(wantJump) {
-            const ground = physics.raycast([tf.position.x, tf.position.y - 0.62], [0, -1], 0.25);
+            const ground = physics.raycast([tf.position.x, tf.position.y - 0.5], [0, -1], 0.25);
             if(ground) {
-              physics.applyImpulse(entity, 0, 8.5);
+              physics.applyImpulse(entity, 0, 10.5);
               if(sfx.jump) {
                 commands.spawn(AudioPlayer({ clip: sfx.jump, bus: AudioBus.Sfx, mode: "despawn" }));
               }

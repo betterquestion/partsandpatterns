@@ -233,7 +233,7 @@ class MarbleArenaFeature extends Feature {
             physics.applyImpulse(entity, steer.x * 0.65, 0, -steer.y * 0.65);
           }
           if(hop) {
-            const ground = physics.raycast([tf.position.x, tf.position.y - 0.52, tf.position.z], [0, -1, 0], 0.25);
+            const ground = physics.raycast([tf.position.x, tf.position.y - 0.4, tf.position.z], [0, -1, 0], 0.3);
             if(ground) {
               physics.applyImpulse(entity, 0, 6.0, 0);
             }

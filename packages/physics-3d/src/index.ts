@@ -117,6 +117,7 @@ export class PhysicsWorld3D {
   readonly backend: Physics3DBackend;
   readonly entityToBody = new Map<Entity, BodyRecord3D>();
   readonly handleToBody = new Map<number, BodyRecord3D>();
+  readonly pendingImpulses: Array<{ readonly entity: Entity, readonly ix: number, readonly iy: number, readonly iz: number }> = [];
   readonly interpolate: boolean;
   readonly subSteps: number;
 
@@ -153,9 +154,7 @@ export class PhysicsWorld3D {
   }
 
   applyImpulse(entity: Entity, ix: number, iy: number, iz: number): void {
-    const rec = this.entityToBody.get(entity);
-    if(!rec) return;
-    this.backend.applyImpulse(rec.handle, ix, iy, iz);
+    this.pendingImpulses.push({ entity, ix, iy, iz });
   }
 }
 
@@ -330,6 +329,18 @@ export class Physics3DFeature extends Feature {
             physics.entityToBody.delete(entity);
             physics.handleToBody.delete(rec.handle);
           }
+        }
+
+        // Flush impulses after setBodyState so velocity overrides never clobber same-frame impulses
+        if(physics.pendingImpulses.length > 0) {
+          for(let i = 0; i < physics.pendingImpulses.length; i++) {
+            const imp = physics.pendingImpulses[i]!;
+            const rec = physics.entityToBody.get(imp.entity);
+            if(rec) {
+              physics.backend.applyImpulse(rec.handle, imp.ix, imp.iy, imp.iz);
+            }
+          }
+          physics.pendingImpulses.length = 0;
         }
       }
     ).named("Physics3DFeature::syncToPhysics").inSet(Physics3DSet);

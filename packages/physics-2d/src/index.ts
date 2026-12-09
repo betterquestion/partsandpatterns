@@ -111,6 +111,7 @@ export class PhysicsWorld2D {
   readonly backend: Physics2DBackend;
   readonly entityToBody = new Map<Entity, BodyRecord2D>();
   readonly handleToBody = new Map<number, BodyRecord2D>();
+  readonly pendingImpulses: Array<{ readonly entity: Entity, readonly ix: number, readonly iy: number }> = [];
   readonly interpolate: boolean;
   readonly subSteps: number;
 
@@ -144,9 +145,7 @@ export class PhysicsWorld2D {
   }
 
   applyImpulse(entity: Entity, ix: number, iy: number): void {
-    const rec = this.entityToBody.get(entity);
-    if(!rec) return;
-    this.backend.applyImpulse(rec.handle, ix, iy);
+    this.pendingImpulses.push({ entity, ix, iy });
   }
 }
 
@@ -295,6 +294,18 @@ export class Physics2DFeature extends Feature {
             physics.entityToBody.delete(entity);
             physics.handleToBody.delete(rec.handle);
           }
+        }
+
+        // Flush impulses after setBodyState so velocity overrides never clobber same-frame impulses
+        if(physics.pendingImpulses.length > 0) {
+          for(let i = 0; i < physics.pendingImpulses.length; i++) {
+            const imp = physics.pendingImpulses[i]!;
+            const rec = physics.entityToBody.get(imp.entity);
+            if(rec) {
+              physics.backend.applyImpulse(rec.handle, imp.ix, imp.iy);
+            }
+          }
+          physics.pendingImpulses.length = 0;
         }
       }
     ).named("Physics2DFeature::syncToPhysics").inSet(Physics2DSet);
