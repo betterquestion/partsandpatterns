@@ -1,10 +1,13 @@
 {
   "name": "partsandpatterns",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "type": "module",
   "bin": {
     "partsandpatterns": "./src/cli/index.ts"
+  },
+  "imports": {
+    "#native-host": "@partsandpatterns/native"
   },
   "exports": {
     ".": "./src/index.ts",

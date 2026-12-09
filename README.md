@@ -2,6 +2,10 @@
 
 `partsandpatterns` is a data-oriented, ECS-first game engine for TypeScript ("the Bevy of TypeScript") powered by an embeddable QuickJS runtime and an SDL3 native host.
 
+## Linux preview
+
+Install the `.tgz` asset from a [GitHub release](https://github.com/betterquestion/partsandpatterns/releases) with `bun add <asset-url>`. The package includes the native host for Linux x64 and requires a Vulkan driver. For a starting project, copy the `src` directory and config from [the basic example](./examples/basic), then run `bun run partsandpatterns` in your project.
+
 ## Specification Index
 
 | Document | Scope |

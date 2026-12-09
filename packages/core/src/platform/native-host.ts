@@ -4,7 +4,7 @@ import {
   getNativeHostPath,
   isNativeHostBuilt,
   type NativeArtifactManifest
-} from "@partsandpatterns/native";
+} from "#native-host";
 
 export interface NativeHostArtifact {
   readonly path: string,
