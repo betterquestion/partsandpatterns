@@ -364,6 +364,7 @@ export class Game {
   private readonly pendingFeaturePrerequisites: Array<{ feature: FeatureClass, requires: readonly FeatureClass[] }> = [];
   private readonly featureSystemIds = new Set<number>();
   private buildingFeatureDepth = 0;
+  private readonly destroyHooks: Array<() => void> = [];
 
   private started = false;
   private pausedOnError = false;
@@ -734,8 +735,17 @@ export class Game {
     }
   }
 
+  onDestroy(fn: () => void): this {
+    this.destroyHooks.push(fn);
+    return this;
+  }
+
   destroy(): void {
     this.fibers.cancelAll();
+    const hooks = this.destroyHooks.splice(0, this.destroyHooks.length);
+    for(let i = hooks.length - 1; i >= 0; i--) {
+      hooks[i]!();
+    }
   }
 
   private compileSystem(
