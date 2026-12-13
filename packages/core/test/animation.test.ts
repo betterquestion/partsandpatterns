@@ -3,6 +3,7 @@ import {
   AnimationFeature,
   AnimationPlayer3D,
   applyLinearBlendSkinning,
+  createEvaluatedPose,
   createSpriteClip,
   Ease,
   evaluateSkeletonPose,
@@ -14,12 +15,12 @@ import {
   type SkeletonData,
   type SkinnedMeshData
 } from "../src/animation/index.ts";
-import { createGame, fiber, Fibers, Startup, system, Update } from "../src/app/index.ts";
-import { Commands, mut, type Entity } from "../src/ecs/index.ts";
+import { createGame, fiber, Fibers, FixedUpdate, Startup, system, Update } from "../src/app/index.ts";
+import { changed, Commands, mut, query, type Entity } from "../src/ecs/index.ts";
 import { Aabb3D, Color, Mat4, Quat, Vec3 } from "../src/math/index.ts";
 import { Sprite } from "../src/render/index.ts";
 import { Time } from "../src/time/index.ts";
-import { Transform, TransformFeature } from "../src/transform/index.ts";
+import { Transform, TransformFeature, TransformStats } from "../src/transform/index.ts";
 
 describe("partsandpatterns/animation", () => {
   it("provides easing curves including overshoot and cubicBezier", () => {
@@ -228,5 +229,258 @@ describe("partsandpatterns/animation", () => {
     expect(outPos[2]).toBeCloseTo(0, 4);
     expect(outNorm[0]).toBeCloseTo(-1, 4);
     expect(outNorm[1]).toBeCloseTo(0, 4);
+  });
+
+  it("evaluates skeletons with arbitrary non-topological joint order and handles skeleton swaps", () => {
+    // Joint order: 0 = mid (parent 2), 1 = tip (parent 0), 2 = root (parent -1)
+    // Hierarchy: 2 (root at [10, 0, 0]) -> 0 (mid at local [0, 2, 0]) -> 1 (tip at local [0, 3, 0])
+    const id = Mat4.identity().data;
+    const ibm3 = new Float32Array(48);
+    ibm3.set(id, 0);
+    ibm3.set(id, 16);
+    ibm3.set(id, 32);
+
+    const unsortedSkeleton: SkeletonData = {
+      jointNames: ["mid", "tip", "root"],
+      parents: new Int32Array([2, 0, -1]),
+      inverseBindMatrices: ibm3,
+      restPositions: new Float32Array([
+        0,
+        2,
+        0, // joint 0 (mid)
+        0,
+        3,
+        0, // joint 1 (tip)
+        10,
+        0,
+        0 // joint 2 (root)
+      ]),
+      restRotations: new Float32Array([
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ]),
+      restScales: new Float32Array([
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ])
+    };
+
+    // Rotate root (joint 2) by +90 deg around Z: local (0, 2, 0) -> (-2, 0, 0), so mid is (8, 0, 0), tip is (5, 0, 0)
+    const q90 = Quat.fromAxisAngle([0, 0, 1], Math.PI / 2);
+    const clip: AnimationClip3D = {
+      name: "rotateRoot",
+      duration: 1,
+      channels: [
+        {
+          targetJoint: 2,
+          path: "rotation",
+          interpolation: "step",
+          times: new Float32Array([0]),
+          values: new Float32Array([q90.x, q90.y, q90.z, q90.w])
+        }
+      ]
+    };
+
+    const pose = createEvaluatedPose(unsortedSkeleton);
+    evaluateSkeletonPose(unsortedSkeleton, clip, 0, pose);
+
+    const rootWorld = new Mat4(pose.worldJointMatrices.subarray(32, 48));
+    const midWorld = new Mat4(pose.worldJointMatrices.subarray(0, 16));
+    const tipWorld = new Mat4(pose.worldJointMatrices.subarray(16, 32));
+
+    expect(rootWorld.transformPoint([0, 0, 0]).equals([10, 0, 0], 1e-4)).toBe(true);
+    expect(midWorld.transformPoint([0, 0, 0]).equals([8, 0, 0], 1e-4)).toBe(true);
+    expect(tipWorld.transformPoint([0, 0, 0]).equals([5, 0, 0], 1e-4)).toBe(true);
+
+    // Swapping player.skeleton to a different joint count reallocates pose without RangeError
+    const oneJointSkeleton: SkeletonData = {
+      jointNames: ["solo"],
+      parents: new Int32Array([-1]),
+      inverseBindMatrices: new Float32Array(id),
+      restPositions: new Float32Array([7, 8, 9]),
+      restRotations: new Float32Array([0, 0, 0, 1]),
+      restScales: new Float32Array([1, 1, 1])
+    };
+
+    let entity!: Entity;
+    const game = createGame({ mode: "test" })
+      .use(TransformFeature)
+      .use(AnimationFeature)
+      .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
+        entity = commands.spawn(AnimationPlayer3D({ clip, skeleton: oneJointSkeleton }));
+      }))
+      .start();
+
+    game.frame(0.016);
+    const player = game.world.get(entity, AnimationPlayer3D)!;
+    expect(player.pose!.worldJointMatrices.length).toBe(16);
+
+    // Swap to 3-joint skeleton (larger)
+    player.skeleton = unsortedSkeleton;
+    game.frame(0.016);
+    expect(player.pose!.worldJointMatrices.length).toBe(48);
+    expect(new Mat4(player.pose!.worldJointMatrices.subarray(16, 32)).transformPoint([0, 0, 0]).equals([5, 0, 0], 1e-4)).toBe(true);
+
+    // Swap back to 1-joint skeleton (smaller)
+    player.skeleton = oneJointSkeleton;
+    game.frame(0.016);
+    expect(player.pose!.worldJointMatrices.length).toBe(16);
+    expect(new Mat4(player.pose!.worldJointMatrices.subarray(0, 16)).transformPoint([0, 0, 0]).equals([7, 8, 9], 1e-4)).toBe(true);
+  });
+
+  it("supports negative speed in SpriteAnimation and avoids unnecessary Sprite/Transform dirtying", () => {
+    const frames = spriteGridFrames(4, 1, 0, 4);
+    const loopClip = createSpriteClip("revLoop", frames, { fps: 10, loop: true });
+    const onceClip = createSpriteClip("revOnce", frames, { fps: 10, loop: false });
+
+    const stepClip: AnimationClip3D = {
+      name: "stepped",
+      duration: 1.0,
+      channels: [
+        {
+          targetJoint: -1,
+          path: "translation",
+          interpolation: "step",
+          times: new Float32Array([0, 0.5, 1.0]),
+          values: new Float32Array([0, 0, 0, 5, 0, 0, 10, 0, 0])
+        }
+      ]
+    };
+
+    let spriteChangedCount = 0;
+    let revLoopEnt!: Entity;
+    let revOnceEnt!: Entity;
+    let pausedSpriteEnt!: Entity;
+    let anim3dEnt!: Entity;
+
+    const game = createGame({ mode: "test" })
+      .use(TransformFeature)
+      .use(AnimationFeature)
+      .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
+        revLoopEnt = commands.spawn(SpriteAnimation({ clip: loopClip, frameIndex: 0, elapsed: 0, speed: -1 }));
+        revOnceEnt = commands.spawn(SpriteAnimation({ clip: onceClip, frameIndex: 3, elapsed: 0.1, speed: -1 }));
+        pausedSpriteEnt = commands.spawn(SpriteAnimation({ clip: loopClip, playing: false }));
+        anim3dEnt = commands.spawn(AnimationPlayer3D({ clip: stepClip, loop: false }));
+      }))
+      .addSystem(Update, system(
+        { changedSprites: query({ s: Sprite }).where(changed(Sprite)) },
+        ({ changedSprites }) => {
+          spriteChangedCount = changedSprites.count();
+        }
+      ))
+      .start();
+
+    const tfStats = game.world.requireResource(TransformStats);
+
+    // Frame 1: initial uvRect + Transform setup
+    game.frame(0.05);
+    // revLoop wraps 0 -> 3 (elapsed = 0.05)
+    expect(game.world.get(revLoopEnt, SpriteAnimation)!.frameIndex).toBe(3);
+    expect(game.world.get(revLoopEnt, Sprite)!.uvRect.x).toBeCloseTo(0.75, 5);
+    // revOnce stays at 3 (elapsed 0.1 - 0.05 = 0.05)
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.frameIndex).toBe(3);
+
+    // Frame 2: advance 0.02s -> no sprite changes frame, and stepClip stays at (0,0,0)!
+    game.frame(0.02);
+    expect(spriteChangedCount).toBe(0);
+    expect(tfStats.lastUpdatedCount).toBe(0);
+
+    // Advance revOnce past frame 0 to finish
+    game.frame(0.25); // revOnce: 0.03 - 0.25 = -0.22 -> frame 0, elapsed 0.08
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.frameIndex).toBe(0);
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.finished).toBe(false);
+
+    game.frame(0.1); // revOnce hits 0 and finishes
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.frameIndex).toBe(0);
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.elapsed).toBe(0);
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.finished).toBe(true);
+    expect(game.world.get(revOnceEnt, SpriteAnimation)!.playing).toBe(false);
+
+    // Pause revLoop and finish anim3d
+    game.world.get(revLoopEnt, SpriteAnimation)!.playing = false;
+    game.frame(0.25); // anim3d at 0.67 -> jumps to (5, 0, 0)
+    expect(game.world.get(anim3dEnt, Transform)!.position.x).toBeCloseTo(5, 5);
+    game.frame(0.25); // anim3d at 0.92 -> still (5, 0, 0), no Transform write!
+    expect(tfStats.lastUpdatedCount).toBe(0);
+    game.frame(0.25); // anim3d reaches 1.0 -> (10, 0, 0) and finishes
+    expect(game.world.get(anim3dEnt, AnimationPlayer3D)!.finished).toBe(true);
+    expect(game.world.get(anim3dEnt, Transform)!.position.x).toBeCloseTo(10, 5);
+
+    // Next frame: all animations paused or finished -> zero Sprite changes and zero Transform propagation
+    game.frame(0.05);
+    expect(spriteChangedCount).toBe(0);
+    expect(tfStats.lastUpdatedCount).toBe(0);
+    expect(game.world.get(pausedSpriteEnt, Sprite)!.uvRect.x).toBeCloseTo(0, 5);
+
+    // Scrubbing player.time while finished/paused re-applies once, then stays clean
+    game.world.get(anim3dEnt, AnimationPlayer3D)!.time = 0.5;
+    game.frame(0.05);
+    expect(game.world.get(anim3dEnt, Transform)!.position.x).toBeCloseTo(5, 5);
+    expect(tfStats.lastUpdatedCount).toBe(1);
+    game.frame(0.05);
+    expect(tfStats.lastUpdatedCount).toBe(0);
+
+    // Large reverse step (>32 transitions) wraps cleanly without retaining negative elapsed
+    const fastFrames = spriteGridFrames(4, 1, 0, 4).map(f => ({ ...f, duration: 0.001 }));
+    const fastLoopClip = createSpriteClip("fastRev", fastFrames, { fps: 1000, loop: true });
+    const fastEnt = game.world.spawn(SpriteAnimation({ clip: fastLoopClip, frameIndex: 0, elapsed: 0, speed: -1 }));
+    game.frame(0.05);
+    const fastAnim = game.world.get(fastEnt, SpriteAnimation)!;
+    expect(fastAnim.frameIndex).toBe(2);
+    expect(fastAnim.elapsed).toBeCloseTo(0, 6);
+  });
+
+  it("does not multiply RealTime.delta across multiple FixedUpdate ticks in realtime tween()", () => {
+    const samples: number[] = [];
+    let fixedTicks = 0;
+
+    const rtFiber = fiber(function* (ctx) {
+      yield* tween(ctx, 0.2, Ease.linear, t => {
+        samples.push(t);
+      }, { realtime: true });
+    });
+
+    const game = createGame({ mode: "test", fixedDt: 1 / 60 })
+      .addSystem(FixedUpdate, system({}, () => {
+        fixedTicks++;
+      }))
+      .start();
+
+    game.fibers.spawn(rtFiber, { schedule: FixedUpdate });
+
+    // Frame 1: 1 fixed tick starts the fiber (apply(0))
+    game.frame(1 / 60);
+    expect(fixedTicks).toBe(1);
+    expect(samples).toEqual([0]);
+
+    // Frame 2: 0.05s triggers 3 fixed ticks in one frame, but realtime tween must advance by 0.05s (u=0.25), not 0.15s (u=0.75)
+    game.frame(0.05);
+    expect(fixedTicks).toBe(4);
+    expect(samples[samples.length - 1]).toBeCloseTo(0.25, 4);
+
+    // Frame 3: another 0.05s (3 more fixed ticks) -> u=0.50
+    game.frame(0.05);
+    expect(samples[samples.length - 1]).toBeCloseTo(0.5, 4);
+
+    // Frame 4: 0.10s (6 fixed ticks) -> u=1.0
+    game.frame(0.1);
+    expect(samples[samples.length - 1]).toBeCloseTo(1, 4);
   });
 });

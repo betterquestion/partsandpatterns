@@ -17,7 +17,7 @@ import {
 } from "../ecs/index.ts";
 import { Mat4, Quat, Vec3, type Vec3Like } from "../math/index.ts";
 
-export const ChildOf = Component.Relation("ChildOf", { onTargetDespawn: "cascade" });
+export const ChildOf = Component.Relation("ChildOf", { onTargetDespawn: "cascade", exclusive: true });
 
 export const GlobalTransform = Component.Struct("GlobalTransform", {
   matrix: mat4()
@@ -118,6 +118,26 @@ function getStackMat(depth: number): Mat4 {
   return matrixStack[depth]!;
 }
 
+function resolveAncestorGlobalTransform(world: World, entity: Entity, out: Mat4): Mat4 | null {
+  let curr = entity;
+  while(true) {
+    const parents = world.targets(curr, ChildOf);
+    if(parents.length === 0) return null;
+    const parent = parents[0]!;
+    if(world._locateEntity(parent, scratchLoc) && scratchLoc.arch) {
+      const parentTransformCols = scratchLoc.arch.columns.get(Transform.id);
+      const parentGlobalCols = scratchLoc.arch.columns.get(GlobalTransform.id);
+      if(parentTransformCols && parentGlobalCols) {
+        const gBuf = parentGlobalCols.matrix as Float32Array;
+        const gOff = scratchLoc.row * 16;
+        out.data.set(gBuf.subarray(gOff, gOff + 16));
+        return out;
+      }
+    }
+    curr = parent;
+  }
+}
+
 function propagateSubtree(
   world: World,
   entity: Entity,
@@ -133,7 +153,15 @@ function propagateSubtree(
 
   const transformCols = arch.columns.get(Transform.id);
   const globalCols = arch.columns.get(GlobalTransform.id);
-  if(!transformCols || !globalCols) return 0;
+  if(!transformCols || !globalCols) {
+    // Walk through transform-less intermediate entities preserving the nearest ancestor matrix
+    const children = world.sources(entity, ChildOf);
+    let updated = 0;
+    for(let i = 0; i < children.length; i++) {
+      updated += propagateSubtree(world, children[i]!, parentMat, depth);
+    }
+    return updated;
+  }
 
   const posBuf = transformCols.position as Float32Array;
   const rotBuf = transformCols.rotation as Float32Array;
@@ -195,17 +223,7 @@ export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Ent
   let total = 0;
 
   for(const root of scratchRoots) {
-    const parents = world.targets(root, ChildOf);
-    let parentMat: Mat4 | null = null;
-    if(parents.length > 0 && world._locateEntity(parents[0]!, scratchLoc) && scratchLoc.arch) {
-      const parentGlobalCols = scratchLoc.arch.columns.get(GlobalTransform.id);
-      if(parentGlobalCols) {
-        const gBuf = parentGlobalCols.matrix as Float32Array;
-        const gOff = scratchLoc.row * 16;
-        scratchParentMat.data.set(gBuf.subarray(gOff, gOff + 16));
-        parentMat = scratchParentMat;
-      }
-    }
+    const parentMat = resolveAncestorGlobalTransform(world, root, scratchParentMat);
     total += propagateSubtree(world, root, parentMat, 0);
   }
 
@@ -218,6 +236,14 @@ export class TransformFeature extends Feature {
   build(game: Game): void {
     game.insertResource(TransformStats, { lastUpdatedCount: 0, totalUpdatedCount: 0 });
 
+    const dirtyHierarchy = new Set<Entity>();
+    game.world.onRelationChange(ChildOf, source => {
+      dirtyHierarchy.add(source);
+    });
+    game.world.onComponentRemove(Transform, entity => {
+      dirtyHierarchy.add(entity);
+    });
+
     const propagateSystem = system(
       {
         dirty: query({ t: Transform, g: mut(GlobalTransform) }).where(changed(Transform)),
@@ -227,6 +253,14 @@ export class TransformFeature extends Feature {
         scratchDirtySet.clear();
         for(const [entity] of dirty) {
           scratchDirtySet.add(entity);
+        }
+        if(dirtyHierarchy.size > 0) {
+          for(const entity of dirtyHierarchy) {
+            if(game.world.alive(entity)) {
+              scratchDirtySet.add(entity);
+            }
+          }
+          dirtyHierarchy.clear();
         }
         const updated = propagateTransforms(game.world, scratchDirtySet);
         stats.lastUpdatedCount = updated;

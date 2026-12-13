@@ -82,6 +82,10 @@ function normalizeComponentInputs(
   return { components, relations };
 }
 
+export type RelationChangeKind = "add" | "remove";
+export type RelationChangeListener = (source: Entity, target: Entity, kind: RelationChangeKind) => void;
+export type ComponentRemoveListener = (entity: Entity) => void;
+
 export class World {
   private generations: Uint32Array = new Uint32Array(64);
   private aliveFlags: Uint8Array = new Uint8Array(64);
@@ -100,6 +104,8 @@ export class World {
   private readonly relationDefs = new Map<number, RelationDef>();
   private readonly outgoingRelations = new Map<number, Map<Entity, Set<Entity>>>();
   private readonly incomingRelations = new Map<number, Map<Entity, Set<Entity>>>();
+  private readonly relationChangeListeners = new Map<number, Set<RelationChangeListener>>();
+  private readonly componentRemoveListeners = new Map<number, Set<ComponentRemoveListener>>();
 
   private _changeTick = 1;
   private _entityCount = 0;
@@ -294,13 +300,13 @@ export class World {
     const oldRow = this.entityRows[idx]!;
 
     const remainingDefs = new Map<number, AnyComponentDef>(oldArch.components);
-    let removedAny = false;
+    const removedIds: number[] = [];
     for(const def of defs) {
       if(remainingDefs.delete(def.id)) {
-        removedAny = true;
+        removedIds.push(def.id);
       }
     }
-    if(!removedAny) return;
+    if(removedIds.length === 0) return;
 
     const newArch = this.getOrCreateArchetype([...remainingDefs.values()]);
     const newRow = newArch.allocateRow(entity, this._changeTick);
@@ -311,6 +317,10 @@ export class World {
     }
     this.entityArchetypes[idx] = newArch;
     this.entityRows[idx] = newRow;
+
+    for(let i = 0; i < removedIds.length; i++) {
+      this.notifyComponentRemove(removedIds[i]!, entity);
+    }
   }
 
   has(entity: Entity, def: AnyComponentDef): boolean {
@@ -360,10 +370,12 @@ export class World {
       const relDef = this.relationDefs.get(relId)!;
       const outMap = this.outgoingRelations.get(relId)!;
       for(const src of sources) {
-        outMap.get(src)?.delete(entity);
+        const removed = outMap.get(src)?.delete(entity) ?? false;
         if(outMap.get(src)?.size === 0) outMap.delete(src);
         if(relDef.onTargetDespawn === "cascade") {
           toCascade.push(src);
+        } else if(removed) {
+          this.notifyRelationChange(relId, src, entity, "remove");
         }
       }
       incMap.delete(entity);
@@ -455,6 +467,20 @@ export class World {
       targets = new Set();
       outMap.set(source, targets);
     }
+
+    let replacedTargets: Entity[] | null = null;
+    if(relation.exclusive && targets.size > 0) {
+      for(const oldTarget of targets) {
+        if(oldTarget !== target) {
+          targets.delete(oldTarget);
+          incMap.get(oldTarget)?.delete(source);
+          if(!replacedTargets) replacedTargets = [];
+          replacedTargets.push(oldTarget);
+        }
+      }
+    }
+
+    const added = !targets.has(target);
     targets.add(target);
 
     let sources = incMap.get(target);
@@ -463,13 +489,22 @@ export class World {
       incMap.set(target, sources);
     }
     sources.add(source);
+
+    if(replacedTargets) {
+      for(let i = 0; i < replacedTargets.length; i++) {
+        this.notifyRelationChange(relation.id, source, replacedTargets[i]!, "remove");
+      }
+    }
+    if(added) {
+      this.notifyRelationChange(relation.id, source, target, "add");
+    }
   }
 
   removeRelation(source: Entity, relation: RelationDef, target: Entity): void {
     const outMap = this.outgoingRelations.get(relation.id);
     const outSet = outMap?.get(source);
+    const removed = outSet?.delete(target) ?? false;
     if(outSet) {
-      outSet.delete(target);
       if(outSet.size === 0) outMap!.delete(source);
     }
     const incMap = this.incomingRelations.get(relation.id);
@@ -477,6 +512,49 @@ export class World {
     if(incSet) {
       incSet.delete(source);
       if(incSet.size === 0) incMap!.delete(target);
+    }
+    if(removed) {
+      this.notifyRelationChange(relation.id, source, target, "remove");
+    }
+  }
+
+  onRelationChange(relation: RelationDef, listener: RelationChangeListener): () => void {
+    let listeners = this.relationChangeListeners.get(relation.id);
+    if(!listeners) {
+      listeners = new Set();
+      this.relationChangeListeners.set(relation.id, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  onComponentRemove(def: AnyComponentDef, listener: ComponentRemoveListener): () => void {
+    let listeners = this.componentRemoveListeners.get(def.id);
+    if(!listeners) {
+      listeners = new Set();
+      this.componentRemoveListeners.set(def.id, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  private notifyRelationChange(relationId: number, source: Entity, target: Entity, kind: RelationChangeKind): void {
+    const listeners = this.relationChangeListeners.get(relationId);
+    if(!listeners || listeners.size === 0) return;
+    for(const listener of listeners) {
+      listener(source, target, kind);
+    }
+  }
+
+  private notifyComponentRemove(componentId: number, entity: Entity): void {
+    const listeners = this.componentRemoveListeners.get(componentId);
+    if(!listeners || listeners.size === 0) return;
+    for(const listener of listeners) {
+      listener(entity);
     }
   }
 

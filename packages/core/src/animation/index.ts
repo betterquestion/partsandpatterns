@@ -1,5 +1,5 @@
 import { defineSystemSet, Feature, system, Update, type Game } from "../app/index.ts";
-import { mut, query } from "../ecs/index.ts";
+import { mut, query, type Entity } from "../ecs/index.ts";
 import { Sprite } from "../render/index.ts";
 import { Time } from "../time/index.ts";
 import { Transform, TransformFeature } from "../transform/index.ts";
@@ -8,7 +8,10 @@ import {
   createEvaluatedPose,
   evaluateSkeletonPose,
   sampleChannelQuat,
-  sampleChannelVec3
+  sampleChannelVec3,
+  type AnimationClip3D,
+  type EvaluatedPose,
+  type SkeletonData
 } from "./skeletal.ts";
 import { SpriteAnimation } from "./sprite-animation.ts";
 
@@ -52,6 +55,24 @@ export const AnimationSet = defineSystemSet("AnimationSet");
 const scratchVec3 = new Float32Array(3);
 const scratchQuat = new Float32Array(4);
 
+interface LastApplied3D {
+  clip: AnimationClip3D,
+  skeleton: SkeletonData | null,
+  time: number
+}
+
+function poseMatchesSkeleton(pose: EvaluatedPose | null, skeleton: SkeletonData): pose is EvaluatedPose {
+  if(!pose) return false;
+  const n = skeleton.jointNames.length;
+  return (
+    pose.localPositions.length === n * 3 &&
+    pose.localRotations.length === n * 4 &&
+    pose.localScales.length === n * 3 &&
+    pose.worldJointMatrices.length === n * 16 &&
+    pose.skinMatrices.length === n * 16
+  );
+}
+
 const stepSpriteAnimations = system(
   {
     time: Time,
@@ -63,92 +84,201 @@ const stepSpriteAnimations = system(
       if(!clip || clip.frames.length === 0) continue;
 
       if(anim.playing && !anim.finished) {
-        anim.elapsed += time.delta * anim.speed;
-        const defaultDur = clip.fps > 0 ? 1 / clip.fps : 1 / 12;
-        let idx = anim.frameIndex % clip.frames.length;
-        let guard = 0;
-        while(guard++ < 32) {
-          const frame = clip.frames[idx]!;
-          const dur = frame.duration ?? defaultDur;
-          if(dur <= 0 || anim.elapsed < dur) break;
-          anim.elapsed -= dur;
-          if(idx + 1 < clip.frames.length) {
-            idx++;
-          } else if(clip.loop) {
-            idx = 0;
+        const dt = time.delta * anim.speed;
+        if(dt !== 0) {
+          let elapsed = anim.elapsed + dt;
+          const defaultDur = clip.fps > 0 ? 1 / clip.fps : 1 / 12;
+          const frameCount = clip.frames.length;
+          let idx = anim.frameIndex % frameCount;
+          let guard = 0;
+
+          if(clip.loop) {
+            let totalDur = 0;
+            for(let i = 0; i < frameCount; i++) {
+              const d = clip.frames[i]!.duration ?? defaultDur;
+              if(d > 0) totalDur += d;
+            }
+            if(totalDur > 0) {
+              if(dt > 0 && elapsed >= totalDur) {
+                elapsed -= Math.floor(elapsed / totalDur) * totalDur;
+              } else if(dt < 0 && elapsed <= -totalDur) {
+                elapsed += Math.floor(-elapsed / totalDur) * totalDur;
+              }
+            }
+          }
+
+          if(dt > 0) {
+            while(guard++ <= frameCount) {
+              const frame = clip.frames[idx]!;
+              const dur = frame.duration ?? defaultDur;
+              if(dur <= 0 || elapsed < dur - 1e-12) break;
+              elapsed -= dur;
+              if(elapsed < 0) elapsed = 0;
+              if(idx + 1 < frameCount) {
+                idx++;
+              } else if(clip.loop) {
+                idx = 0;
+              } else {
+                idx = frameCount - 1;
+                elapsed = dur;
+                anim.finished = true;
+                anim.playing = false;
+                break;
+              }
+            }
           } else {
-            idx = clip.frames.length - 1;
-            anim.elapsed = dur;
-            anim.finished = true;
-            anim.playing = false;
-            break;
+            while(guard++ <= frameCount && elapsed < -1e-12) {
+              if(idx > 0) {
+                idx--;
+                const prevDur = clip.frames[idx]!.duration ?? defaultDur;
+                if(prevDur <= 0) break;
+                elapsed += prevDur;
+              } else if(clip.loop) {
+                idx = frameCount - 1;
+                const prevDur = clip.frames[idx]!.duration ?? defaultDur;
+                if(prevDur <= 0) break;
+                elapsed += prevDur;
+              } else {
+                idx = 0;
+                elapsed = 0;
+                anim.finished = true;
+                anim.playing = false;
+                break;
+              }
+            }
+            if(elapsed < 0 && elapsed >= -1e-12) {
+              elapsed = 0;
+            }
+          }
+
+          if(Math.fround(elapsed) !== anim.elapsed) {
+            anim.elapsed = elapsed;
+          }
+          if(idx !== anim.frameIndex) {
+            anim.frameIndex = idx;
           }
         }
-        anim.frameIndex = idx;
       }
 
       const activeFrame = clip.frames[Math.min(anim.frameIndex, clip.frames.length - 1)]!;
-      sprite.uvRect.set(activeFrame.u0, activeFrame.v0, activeFrame.u1, activeFrame.v1);
+      const u0 = Math.fround(activeFrame.u0);
+      const v0 = Math.fround(activeFrame.v0);
+      const u1 = Math.fround(activeFrame.u1);
+      const v1 = Math.fround(activeFrame.v1);
+      if(
+        sprite.uvRect.x !== u0 ||
+        sprite.uvRect.y !== v0 ||
+        sprite.uvRect.z !== u1 ||
+        sprite.uvRect.w !== v1
+      ) {
+        sprite.uvRect.set(u0, v0, u1, v1);
+      }
     }
   }
 ).named("AnimationFeature::stepSpriteAnimations").inSet(AnimationSet);
 
-const stepAnimations3D = system(
-  {
-    time: Time,
-    players: query({ tf: mut(Transform), player: mut(AnimationPlayer3D) })
-  },
-  ({ time, players }) => {
-    for(const [, { tf, player }] of players) {
-      const clip = player.clip;
-      if(!clip) continue;
+function createStepAnimations3DSystem() {
+  const lastAppliedByEntity = new Map<Entity, LastApplied3D>();
 
-      if(player.playing && !player.finished) {
-        let nextTime = player.time + time.delta * player.speed;
-        if(clip.duration > 0) {
-          if(player.loop) {
-            nextTime = ((nextTime % clip.duration) + clip.duration) % clip.duration;
-          } else if(nextTime >= clip.duration) {
-            nextTime = clip.duration;
-            player.finished = true;
-            player.playing = false;
-          } else if(nextTime < 0) {
-            nextTime = 0;
-            player.finished = true;
-            player.playing = false;
+  return system(
+    {
+      time: Time,
+      players: query({ tf: mut(Transform), player: mut(AnimationPlayer3D) })
+    },
+    ({ time, players }) => {
+      for(const [entity, { tf, player }] of players) {
+        const clip = player.clip;
+        if(!clip) continue;
+
+        if(player.playing && !player.finished) {
+          const dt = time.delta * player.speed;
+          if(dt !== 0) {
+            let nextTime = player.time + dt;
+            if(clip.duration > 0) {
+              if(player.loop) {
+                nextTime = ((nextTime % clip.duration) + clip.duration) % clip.duration;
+              } else if(nextTime >= clip.duration) {
+                nextTime = clip.duration;
+                player.finished = true;
+                player.playing = false;
+              } else if(nextTime < 0) {
+                nextTime = 0;
+                player.finished = true;
+                player.playing = false;
+              }
+            }
+            if(Math.fround(nextTime) !== player.time) {
+              player.time = nextTime;
+            }
           }
         }
-        player.time = nextTime;
-      }
 
-      // Evaluate skeletal pose if a skeleton is attached
-      if(player.skeleton) {
-        let pose = player.pose;
-        if(!pose) {
-          pose = createEvaluatedPose(player.skeleton);
-          player.pose = pose;
+        const skeleton = player.skeleton;
+        const curTime = player.time;
+        const prev = lastAppliedByEntity.get(entity);
+        const poseNeedsAlloc = skeleton !== null && !poseMatchesSkeleton(player.pose, skeleton);
+        const stateChanged =
+          !prev ||
+          prev.clip !== clip ||
+          prev.skeleton !== skeleton ||
+          prev.time !== curTime ||
+          poseNeedsAlloc;
+
+        if(!stateChanged) continue;
+
+        if(prev) {
+          prev.clip = clip;
+          prev.skeleton = skeleton;
+          prev.time = curTime;
+        } else {
+          lastAppliedByEntity.set(entity, { clip, skeleton, time: curTime });
         }
-        evaluateSkeletonPose(player.skeleton, clip, player.time, pose);
-      }
 
-      // Apply non-skeletal channels targeting the entity's own Transform (targetJoint === -1)
-      for(let c = 0; c < clip.channels.length; c++) {
-        const ch = clip.channels[c]!;
-        if(ch.targetJoint !== -1) continue;
-        if(ch.path === "translation") {
-          sampleChannelVec3(ch, player.time, scratchVec3, 0);
-          tf.position.set(scratchVec3[0]!, scratchVec3[1]!, scratchVec3[2]!);
-        } else if(ch.path === "scale") {
-          sampleChannelVec3(ch, player.time, scratchVec3, 0);
-          tf.scale.set(scratchVec3[0]!, scratchVec3[1]!, scratchVec3[2]!);
-        } else if(ch.path === "rotation") {
-          sampleChannelQuat(ch, player.time, scratchQuat, 0);
-          tf.rotation.set(scratchQuat[0]!, scratchQuat[1]!, scratchQuat[2]!, scratchQuat[3]!);
+        // Evaluate skeletal pose if a skeleton is attached
+        if(skeleton) {
+          let pose = player.pose;
+          if(!poseMatchesSkeleton(pose, skeleton)) {
+            pose = createEvaluatedPose(skeleton);
+            player.pose = pose;
+          }
+          evaluateSkeletonPose(skeleton, clip, curTime, pose);
+        }
+
+        // Apply non-skeletal channels targeting the entity's own Transform (targetJoint === -1)
+        for(let c = 0; c < clip.channels.length; c++) {
+          const ch = clip.channels[c]!;
+          if(ch.targetJoint !== -1) continue;
+          if(ch.path === "translation") {
+            sampleChannelVec3(ch, curTime, scratchVec3, 0);
+            const x = scratchVec3[0]!;
+            const y = scratchVec3[1]!;
+            const z = scratchVec3[2]!;
+            if(tf.position.x !== x || tf.position.y !== y || tf.position.z !== z) {
+              tf.position.set(x, y, z);
+            }
+          } else if(ch.path === "scale") {
+            sampleChannelVec3(ch, curTime, scratchVec3, 0);
+            const x = scratchVec3[0]!;
+            const y = scratchVec3[1]!;
+            const z = scratchVec3[2]!;
+            if(tf.scale.x !== x || tf.scale.y !== y || tf.scale.z !== z) {
+              tf.scale.set(x, y, z);
+            }
+          } else if(ch.path === "rotation") {
+            sampleChannelQuat(ch, curTime, scratchQuat, 0);
+            const x = scratchQuat[0]!;
+            const y = scratchQuat[1]!;
+            const z = scratchQuat[2]!;
+            const w = scratchQuat[3]!;
+            if(tf.rotation.x !== x || tf.rotation.y !== y || tf.rotation.z !== z || tf.rotation.w !== w) {
+              tf.rotation.set(x, y, z, w);
+            }
+          }
         }
       }
     }
-  }
-).named("AnimationFeature::stepAnimations3D").inSet(AnimationSet);
+  ).named("AnimationFeature::stepAnimations3D").inSet(AnimationSet);
+}
 
 export class AnimationFeature extends Feature {
   static override readonly requires = [TransformFeature];
@@ -156,6 +286,6 @@ export class AnimationFeature extends Feature {
   build(game: Game): void {
     game
       .addSystem(Update, stepSpriteAnimations)
-      .addSystem(Update, stepAnimations3D);
+      .addSystem(Update, createStepAnimations3DSystem());
   }
 }

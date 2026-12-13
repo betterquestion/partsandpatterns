@@ -94,4 +94,9 @@ export {
   type QueryTerm
 } from "./query.ts";
 export { Commands, CommandsParam, type CommandsToken } from "./commands.ts";
-export { World } from "./world.ts";
+export {
+  World,
+  type ComponentRemoveListener,
+  type RelationChangeKind,
+  type RelationChangeListener
+} from "./world.ts";
