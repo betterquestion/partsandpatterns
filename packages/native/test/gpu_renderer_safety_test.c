@@ -1,0 +1,563 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../src/gpu_renderer.c"
+
+typedef struct MockState {
+  int live_buffers;
+  int live_transfer_buffers;
+  int live_textures;
+  int live_shaders;
+  int live_pipelines;
+  int live_cmds;
+  int next_id;
+
+  // Fault injection counters: 0 = never fail, 1 = fail next call, N = fail Nth call
+  int fail_create_buffer_at;
+  int fail_create_transfer_at;
+  int fail_map_transfer_at;
+  int fail_create_texture_at;
+  int fail_acquire_cmd_at;
+  int fail_begin_copy_pass_at;
+  int fail_begin_render_pass_at;
+  int fail_submit_cmd_at;
+  bool fail_swapchain_acquire;
+
+  // Counters for draws & uploads
+  int copy_pass_count;
+  int render_pass_count;
+  int draw_primitives_calls;
+  uint32_t last_draw_prim_verts[8];
+  uint32_t last_draw_prim_first[8];
+  int draw_indexed_calls;
+  int canceled_cmds;
+  int submitted_cmds;
+
+  SDL_GPUTexture swap_tex;
+} MockState;
+
+static MockState g_mock;
+
+static bool consume_fail(int *counter) {
+  if (*counter <= 0) return false;
+  (*counter)--;
+  return *counter == 0;
+}
+
+static void reset_faults(void) {
+  g_mock.fail_create_buffer_at = 0;
+  g_mock.fail_create_transfer_at = 0;
+  g_mock.fail_map_transfer_at = 0;
+  g_mock.fail_create_texture_at = 0;
+  g_mock.fail_acquire_cmd_at = 0;
+  g_mock.fail_begin_copy_pass_at = 0;
+  g_mock.fail_begin_render_pass_at = 0;
+  g_mock.fail_submit_cmd_at = 0;
+  g_mock.fail_swapchain_acquire = false;
+}
+
+static void reset_frame_counters(void) {
+  g_mock.copy_pass_count = 0;
+  g_mock.render_pass_count = 0;
+  g_mock.draw_primitives_calls = 0;
+  g_mock.draw_indexed_calls = 0;
+  g_mock.canceled_cmds = 0;
+  g_mock.submitted_cmds = 0;
+  memset(g_mock.last_draw_prim_verts, 0, sizeof(g_mock.last_draw_prim_verts));
+  memset(g_mock.last_draw_prim_first, 0, sizeof(g_mock.last_draw_prim_first));
+}
+
+const char *SDL_GetError(void) { return "mock error"; }
+
+SDL_GPUDevice *SDL_CreateGPUDevice(SDL_GPUShaderFormat format_flags, bool debug_mode, const char *name) {
+  (void)format_flags; (void)debug_mode; (void)name;
+  SDL_GPUDevice *dev = (SDL_GPUDevice *)calloc(1, sizeof(SDL_GPUDevice));
+  dev->id = ++g_mock.next_id;
+  return dev;
+}
+void SDL_DestroyGPUDevice(SDL_GPUDevice *device) { free(device); }
+bool SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; return true; }
+void SDL_ReleaseWindowFromGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; }
+bool SDL_GPUTextureSupportsFormat(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
+  (void)device; (void)format; (void)type; (void)usage;
+  return true;
+}
+SDL_GPUTextureFormat SDL_GetGPUSwapchainTextureFormat(SDL_GPUDevice *device, SDL_Window *window) {
+  (void)device; (void)window;
+  return SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+}
+bool SDL_WindowSupportsGPUPresentMode(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUPresentMode present_mode) {
+  (void)device; (void)window; (void)present_mode;
+  return true;
+}
+bool SDL_SetGPUSwapchainParameters(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUSwapchainComposition composition, SDL_GPUPresentMode present_mode) {
+  (void)device; (void)window; (void)composition; (void)present_mode;
+  return true;
+}
+
+SDL_GPUShader *SDL_CreateGPUShader(SDL_GPUDevice *device, const SDL_GPUShaderCreateInfo *createinfo) {
+  (void)device; (void)createinfo;
+  SDL_GPUShader *s = (SDL_GPUShader *)calloc(1, sizeof(SDL_GPUShader));
+  s->id = ++g_mock.next_id;
+  g_mock.live_shaders++;
+  return s;
+}
+void SDL_ReleaseGPUShader(SDL_GPUDevice *device, SDL_GPUShader *shader) {
+  (void)device;
+  assert(shader != NULL);
+  g_mock.live_shaders--;
+  free(shader);
+}
+
+SDL_GPUGraphicsPipeline *SDL_CreateGPUGraphicsPipeline(SDL_GPUDevice *device, const SDL_GPUGraphicsPipelineCreateInfo *createinfo) {
+  (void)device; (void)createinfo;
+  SDL_GPUGraphicsPipeline *p = (SDL_GPUGraphicsPipeline *)calloc(1, sizeof(SDL_GPUGraphicsPipeline));
+  p->id = ++g_mock.next_id;
+  g_mock.live_pipelines++;
+  return p;
+}
+void SDL_ReleaseGPUGraphicsPipeline(SDL_GPUDevice *device, SDL_GPUGraphicsPipeline *pipeline) {
+  (void)device;
+  assert(pipeline != NULL);
+  g_mock.live_pipelines--;
+  free(pipeline);
+}
+
+SDL_GPUBuffer *SDL_CreateGPUBuffer(SDL_GPUDevice *device, const SDL_GPUBufferCreateInfo *createinfo) {
+  (void)device;
+  assert(createinfo != NULL && createinfo->size > 0);
+  if (consume_fail(&g_mock.fail_create_buffer_at)) return NULL;
+  SDL_GPUBuffer *b = (SDL_GPUBuffer *)calloc(1, sizeof(SDL_GPUBuffer));
+  b->id = ++g_mock.next_id;
+  b->size = createinfo->size;
+  b->usage = createinfo->usage;
+  g_mock.live_buffers++;
+  return b;
+}
+void SDL_ReleaseGPUBuffer(SDL_GPUDevice *device, SDL_GPUBuffer *buffer) {
+  (void)device;
+  assert(buffer != NULL);
+  g_mock.live_buffers--;
+  free(buffer);
+}
+
+SDL_GPUTransferBuffer *SDL_CreateGPUTransferBuffer(SDL_GPUDevice *device, const SDL_GPUTransferBufferCreateInfo *createinfo) {
+  (void)device;
+  assert(createinfo != NULL && createinfo->size > 0);
+  if (consume_fail(&g_mock.fail_create_transfer_at)) return NULL;
+  SDL_GPUTransferBuffer *tb = (SDL_GPUTransferBuffer *)calloc(1, sizeof(SDL_GPUTransferBuffer));
+  tb->id = ++g_mock.next_id;
+  tb->size = createinfo->size;
+  tb->data = (uint8_t *)calloc(1, createinfo->size);
+  assert(tb->data != NULL);
+  g_mock.live_transfer_buffers++;
+  return tb;
+}
+void SDL_ReleaseGPUTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *transfer_buffer) {
+  (void)device;
+  assert(transfer_buffer != NULL);
+  assert(!transfer_buffer->mapped);
+  g_mock.live_transfer_buffers--;
+  free(transfer_buffer->data);
+  free(transfer_buffer);
+}
+void *SDL_MapGPUTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *transfer_buffer, bool cycle) {
+  (void)device; (void)cycle;
+  assert(transfer_buffer != NULL);
+  if (consume_fail(&g_mock.fail_map_transfer_at)) return NULL;
+  transfer_buffer->mapped = true;
+  return transfer_buffer->data;
+}
+void SDL_UnmapGPUTransferBuffer(SDL_GPUDevice *device, SDL_GPUTransferBuffer *transfer_buffer) {
+  (void)device;
+  assert(transfer_buffer != NULL);
+  assert(transfer_buffer->mapped);
+  transfer_buffer->mapped = false;
+}
+
+SDL_GPUTexture *SDL_CreateGPUTexture(SDL_GPUDevice *device, const SDL_GPUTextureCreateInfo *createinfo) {
+  (void)device;
+  assert(createinfo != NULL && createinfo->width > 0 && createinfo->height > 0);
+  if (consume_fail(&g_mock.fail_create_texture_at)) return NULL;
+  SDL_GPUTexture *t = (SDL_GPUTexture *)calloc(1, sizeof(SDL_GPUTexture));
+  t->id = ++g_mock.next_id;
+  t->w = createinfo->width;
+  t->h = createinfo->height;
+  t->format = createinfo->format;
+  g_mock.live_textures++;
+  return t;
+}
+void SDL_ReleaseGPUTexture(SDL_GPUDevice *device, SDL_GPUTexture *texture) {
+  (void)device;
+  assert(texture != NULL);
+  g_mock.live_textures--;
+  free(texture);
+}
+
+SDL_GPUCommandBuffer *SDL_AcquireGPUCommandBuffer(SDL_GPUDevice *device) {
+  (void)device;
+  if (consume_fail(&g_mock.fail_acquire_cmd_at)) return NULL;
+  SDL_GPUCommandBuffer *cmd = (SDL_GPUCommandBuffer *)calloc(1, sizeof(SDL_GPUCommandBuffer));
+  cmd->id = ++g_mock.next_id;
+  cmd->active = true;
+  g_mock.live_cmds++;
+  return cmd;
+}
+bool SDL_SubmitGPUCommandBuffer(SDL_GPUCommandBuffer *command_buffer) {
+  assert(command_buffer != NULL && command_buffer->active);
+  command_buffer->active = false;
+  g_mock.live_cmds--;
+  free(command_buffer);
+  if (consume_fail(&g_mock.fail_submit_cmd_at)) return false;
+  g_mock.submitted_cmds++;
+  return true;
+}
+bool SDL_CancelGPUCommandBuffer(SDL_GPUCommandBuffer *command_buffer) {
+  assert(command_buffer != NULL && command_buffer->active);
+  command_buffer->active = false;
+  g_mock.live_cmds--;
+  g_mock.canceled_cmds++;
+  free(command_buffer);
+  return true;
+}
+bool SDL_WaitAndAcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command_buffer, SDL_Window *window, SDL_GPUTexture **swapchain_texture, uint32_t *swapchain_texture_width, uint32_t *swapchain_texture_height) {
+  assert(command_buffer != NULL && window != NULL);
+  if (g_mock.fail_swapchain_acquire) {
+    *swapchain_texture = NULL;
+    return false;
+  }
+  *swapchain_texture = &g_mock.swap_tex;
+  *swapchain_texture_width = 640;
+  *swapchain_texture_height = 480;
+  return true;
+}
+
+SDL_GPUCopyPass *SDL_BeginGPUCopyPass(SDL_GPUCommandBuffer *command_buffer) {
+  assert(command_buffer != NULL);
+  if (consume_fail(&g_mock.fail_begin_copy_pass_at)) return NULL;
+  SDL_GPUCopyPass *p = (SDL_GPUCopyPass *)calloc(1, sizeof(SDL_GPUCopyPass));
+  p->id = ++g_mock.next_id;
+  g_mock.copy_pass_count++;
+  return p;
+}
+void SDL_UploadToGPUBuffer(SDL_GPUCopyPass *copy_pass, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle) {
+  (void)cycle;
+  assert(copy_pass != NULL && source != NULL && source->transfer_buffer != NULL && destination != NULL && destination->buffer != NULL);
+  assert(source->offset + destination->size <= source->transfer_buffer->size);
+  assert(destination->offset + destination->size <= destination->buffer->size);
+}
+void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTransferInfo *source, const SDL_GPUTextureRegion *destination, bool cycle) {
+  (void)cycle;
+  assert(copy_pass != NULL && source != NULL && source->transfer_buffer != NULL && destination != NULL && destination->texture != NULL);
+}
+void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass) {
+  assert(copy_pass != NULL);
+  free(copy_pass);
+}
+
+SDL_GPURenderPass *SDL_BeginGPURenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUColorTargetInfo *color_target_infos, uint32_t num_color_targets, const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info) {
+  (void)color_target_infos; (void)num_color_targets; (void)depth_stencil_target_info;
+  assert(command_buffer != NULL);
+  if (consume_fail(&g_mock.fail_begin_render_pass_at)) return NULL;
+  SDL_GPURenderPass *p = (SDL_GPURenderPass *)calloc(1, sizeof(SDL_GPURenderPass));
+  p->id = ++g_mock.next_id;
+  g_mock.render_pass_count++;
+  return p;
+}
+void SDL_BindGPUGraphicsPipeline(SDL_GPURenderPass *render_pass, SDL_GPUGraphicsPipeline *graphics_pipeline) {
+  assert(render_pass != NULL && graphics_pipeline != NULL);
+}
+void SDL_PushGPUVertexUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length) {
+  (void)slot_index;
+  assert(command_buffer != NULL && data != NULL && length > 0);
+}
+void SDL_PushGPUFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length) {
+  (void)slot_index;
+  assert(command_buffer != NULL && data != NULL && length > 0);
+}
+void SDL_BindGPUFragmentStorageTextures(SDL_GPURenderPass *render_pass, uint32_t first_slot, SDL_GPUTexture *const *storage_textures, uint32_t num_bindings) {
+  (void)first_slot;
+  assert(render_pass != NULL && storage_textures != NULL && num_bindings > 0);
+  for (uint32_t i = 0; i < num_bindings; i++) {
+    assert(storage_textures[i] != NULL);
+  }
+}
+void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings) {
+  (void)first_slot;
+  assert(render_pass != NULL && bindings != NULL && num_bindings > 0);
+  for (uint32_t i = 0; i < num_bindings; i++) {
+    assert(bindings[i].buffer != NULL);
+  }
+}
+void SDL_BindGPUIndexBuffer(SDL_GPURenderPass *render_pass, const SDL_GPUBufferBinding *binding, SDL_GPUIndexElementSize index_element_size) {
+  (void)index_element_size;
+  assert(render_pass != NULL && binding != NULL && binding->buffer != NULL);
+}
+void SDL_DrawGPUIndexedPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_indices, uint32_t num_instances, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) {
+  (void)num_indices; (void)num_instances; (void)first_index; (void)vertex_offset; (void)first_instance;
+  assert(render_pass != NULL);
+  g_mock.draw_indexed_calls++;
+}
+void SDL_DrawGPUPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance) {
+  (void)num_instances; (void)first_instance;
+  assert(render_pass != NULL);
+  if (g_mock.draw_primitives_calls < 8) {
+    g_mock.last_draw_prim_verts[g_mock.draw_primitives_calls] = num_vertices;
+    g_mock.last_draw_prim_first[g_mock.draw_primitives_calls] = first_vertex;
+  }
+  g_mock.draw_primitives_calls++;
+}
+void SDL_EndGPURenderPass(SDL_GPURenderPass *render_pass) {
+  assert(render_pass != NULL);
+  free(render_pass);
+}
+
+static void test_checked_arithmetic(void) {
+  uint32_t out32 = 0;
+  assert(checked_mul_size_to_u32(1024, 4, &out32) && out32 == 4096);
+  assert(!checked_mul_size_to_u32((size_t)UINT32_MAX / 4u + 1u, 4, &out32));
+
+  assert(checked_add_u32(UINT32_MAX - 10u, 10u, &out32) && out32 == UINT32_MAX);
+  assert(!checked_add_u32(UINT32_MAX - 10u, 11u, &out32));
+
+  assert(checked_rgba_byte_size(16, 16, &out32) && out32 == 1024);
+  assert(!checked_rgba_byte_size(65536u, 65536u, &out32));
+  assert(!checked_rgba_byte_size(0x40000001u, 1u, &out32));
+  assert(!checked_rgba_byte_size(0u, 10u, &out32));
+
+  // Must not overflow or infinite-loop near UINT32_MAX
+  assert(checked_grow_u32(0, 4096, 100, &out32) && out32 == 4096);
+  assert(checked_grow_u32(4096, 4096, 0x80000001u, &out32) && out32 == 0x80000001u);
+  assert(checked_grow_u32(0x80000000u, 4096, UINT32_MAX, &out32) && out32 == UINT32_MAX);
+
+  size_t out_sz = 0;
+  assert(checked_grow_float_cap(0, 1024, 2048, &out_sz) && out_sz == 2048);
+  assert(!checked_grow_float_cap(0, 1024, (size_t)UINT32_MAX / sizeof(float) + 1u, &out_sz));
+}
+
+static void test_white_texture_protection_and_texture_faults(SDL_Window *win) {
+  reset_faults();
+  assert(parts_and_patterns_gpu_init(win));
+  SDL_GPUTexture *orig_white = g_gpu.white_texture;
+  assert(orig_white != NULL);
+
+  const uint8_t px[16] = {
+    255, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 255, 255, 255, 255, 255, 255
+  };
+
+  // Uploading to texture ID 0 must be rejected and leave white_texture untouched
+  assert(!parts_and_patterns_gpu_upload_texture(0, 2, 2, px));
+  assert(g_gpu.white_texture == orig_white);
+  assert(find_tex_slot(0, false) == NULL);
+
+  // Overflow dimensions rejected cleanly
+  assert(!parts_and_patterns_gpu_upload_texture(1, 65536u, 65536u, px));
+  assert(find_tex_slot(1, false) == NULL);
+
+  // CreateTexture failure must not leave slot in_use with NULL texture
+  g_mock.fail_create_texture_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(find_tex_slot(1, false) == NULL);
+  reset_faults();
+
+  // Succeed uploading texture 1
+  assert(parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  GpuTexSlot *slot1 = find_tex_slot(1, false);
+  assert(slot1 != NULL && slot1->in_use && slot1->texture != NULL);
+  SDL_GPUTexture *v1_tex = slot1->texture;
+  int live_tex_before = g_mock.live_textures;
+
+  // Fail re-upload at every stage: existing texture must remain intact & no leaks!
+  g_mock.fail_create_texture_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before);
+  reset_faults();
+
+  g_mock.fail_create_transfer_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before && g_mock.live_transfer_buffers == 0);
+  reset_faults();
+
+  g_mock.fail_map_transfer_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before && g_mock.live_transfer_buffers == 0);
+  reset_faults();
+
+  g_mock.fail_acquire_cmd_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before && g_mock.live_cmds == 0);
+  reset_faults();
+
+  g_mock.fail_begin_copy_pass_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before && g_mock.live_cmds == 0);
+  reset_faults();
+
+  g_mock.fail_submit_cmd_at = 1;
+  assert(!parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture == v1_tex && g_mock.live_textures == live_tex_before && g_mock.live_cmds == 0);
+  reset_faults();
+
+  // Successful atomic replacement swaps texture and frees old one
+  assert(parts_and_patterns_gpu_upload_texture(1, 2, 2, px));
+  assert(slot1->texture != NULL && slot1->texture != v1_tex);
+  assert(g_mock.live_textures == live_tex_before);
+
+  parts_and_patterns_gpu_shutdown();
+  assert(g_mock.live_textures == 0 && g_mock.live_buffers == 0 && g_mock.live_transfer_buffers == 0 && g_mock.live_cmds == 0);
+}
+
+static void test_mesh_upload_faults_and_atomic_replacement(SDL_Window *win) {
+  reset_faults();
+  assert(parts_and_patterns_gpu_init(win));
+
+  const float verts[24] = { 0 };
+  const uint32_t indices[3] = { 0, 1, 2 };
+
+  // Overflow checks
+  assert(!parts_and_patterns_gpu_upload_mesh(10, verts, (size_t)UINT32_MAX / 4u + 1u, indices, 3));
+  assert(!parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, (size_t)UINT32_MAX / 4u + 1u));
+  assert(find_mesh_slot(10, false) == NULL);
+
+  // Initial upload fails on second buffer (index buffer) -> no leak, no slot created
+  g_mock.fail_create_buffer_at = 2;
+  assert(!parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, 3));
+  assert(find_mesh_slot(10, false) == NULL && g_mock.live_buffers == 0);
+  reset_faults();
+
+  // Succeed initial upload
+  assert(parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, 3));
+  GpuMeshSlot *slot = find_mesh_slot(10, false);
+  assert(slot != NULL && slot->vertex_buf != NULL && slot->index_buf != NULL && slot->index_count == 3);
+  SDL_GPUBuffer *v1_vb = slot->vertex_buf;
+  SDL_GPUBuffer *v1_ib = slot->index_buf;
+
+  // Fail re-upload at every stage -> v1 buffers preserved atomically!
+  int *faults[] = {
+    &g_mock.fail_create_buffer_at,
+    &g_mock.fail_create_transfer_at,
+    &g_mock.fail_map_transfer_at,
+    &g_mock.fail_acquire_cmd_at,
+    &g_mock.fail_begin_copy_pass_at,
+    &g_mock.fail_submit_cmd_at
+  };
+  for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+    *faults[i] = 1;
+    assert(!parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, 3));
+    assert(slot->vertex_buf == v1_vb && slot->index_buf == v1_ib && slot->index_count == 3);
+    assert(g_mock.live_buffers == 2 && g_mock.live_transfer_buffers == 0 && g_mock.live_cmds == 0);
+    reset_faults();
+  }
+
+  // Successful re-upload replaces both buffers and releases old ones
+  assert(parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, 3));
+  assert(slot->vertex_buf != v1_vb && slot->index_buf != v1_ib);
+  assert(g_mock.live_buffers == 2);
+
+  parts_and_patterns_gpu_shutdown();
+  assert(g_mock.live_buffers == 0 && g_mock.live_textures == 0 && g_mock.live_transfer_buffers == 0);
+}
+
+static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
+  reset_faults();
+  assert(parts_and_patterns_gpu_init(win));
+
+  const float identity16[16] = {
+    1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
+  };
+  const float cam4[4] = { 0, 0, 5, 1 };
+  const float lights16[16] = { 0 };
+
+  // Gizmo append & alignment
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
+  float gizmo_seg1[14] = { 1,2,3, 1,0,0,1,  4,5,6, 1,0,0,1 };
+  float gizmo_seg2[14] = { 7,8,9, 0,1,0,1,  10,11,12, 0,1,0,1 };
+  float gizmo_bad[21] = { 0 }; // not multiple of 14
+  parts_and_patterns_gpu_draw_gizmo_lines(gizmo_seg1, 14);
+  parts_and_patterns_gpu_draw_gizmo_lines(gizmo_bad, 21); // rejected
+  parts_and_patterns_gpu_draw_gizmo_lines(gizmo_seg2, 14); // appended!
+  assert(g_gpu.pending_gizmo_floats == 28);
+  assert(g_gpu.pending_gizmo_verts[0] == 1.0f && g_gpu.pending_gizmo_verts[14] == 7.0f);
+
+  // UI stride validation (must be >= 24 and multiple of 8)
+  float ui_tri[24] = { 0 };
+  float ui_bad[25] = { 0 }; // misaligned!
+  parts_and_patterns_gpu_draw_ui_quads(ui_tri, 24, 0);
+  parts_and_patterns_gpu_draw_ui_quads(ui_bad, 25, 0); // rejected!
+  parts_and_patterns_gpu_draw_ui_quads(ui_tri, 24, 0);
+  assert(g_gpu.ui_batch_count == 2);
+  assert(g_gpu.ui_batches[0].vertex_offset == 0 && g_gpu.ui_batches[0].vertex_count == 3);
+  assert(g_gpu.ui_batches[1].vertex_offset == 3 && g_gpu.ui_batches[1].vertex_count == 3);
+
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.submitted_cmds == 1);
+  // Gizmo draw (4 verts) + 2 UI batches (3 verts each) = 3 DrawGPUPrimitives calls
+  assert(g_mock.draw_primitives_calls == 3);
+  assert(g_mock.last_draw_prim_verts[0] == 4);
+  assert(g_mock.last_draw_prim_verts[1] == 3 && g_mock.last_draw_prim_first[1] == 0);
+  assert(g_mock.last_draw_prim_verts[2] == 3 && g_mock.last_draw_prim_first[2] == 3);
+  // Frame state reset after end_frame
+  assert(g_gpu.pending_gizmo_floats == 0 && g_gpu.pending_ui_floats == 0 && g_gpu.ui_batch_count == 0);
+
+  // Dynamic buffer allocation failure must preserve old buffer & cap and not draw stale data
+  uint32_t old_gizmo_cap = g_gpu.gizmo_buf_cap;
+  SDL_GPUBuffer *old_gizmo_buf = g_gpu.gizmo_buf;
+  assert(old_gizmo_buf != NULL && old_gizmo_cap == 4096);
+  // Queue > 4096 bytes (> 1024 floats -> e.g. 1400 floats = 5600 bytes)
+  float *big_gizmo = (float *)calloc(1400, sizeof(float));
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
+  parts_and_patterns_gpu_draw_gizmo_lines(big_gizmo, 1400);
+  g_mock.fail_create_buffer_at = 1;
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_gpu.gizmo_buf == old_gizmo_buf && g_gpu.gizmo_buf_cap == old_gizmo_cap);
+  assert(g_mock.draw_primitives_calls == 0); // did NOT draw failed gizmo upload
+  reset_faults();
+  free(big_gizmo);
+
+  // Copy pass NULL in end_frame: must not crash or draw un-uploaded gizmos/UI
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
+  parts_and_patterns_gpu_draw_gizmo_lines(gizmo_seg1, 14);
+  parts_and_patterns_gpu_draw_ui_quads(ui_tri, 24, 0);
+  g_mock.fail_begin_copy_pass_at = 1;
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.draw_primitives_calls == 0);
+  assert(g_mock.submitted_cmds == 1);
+  reset_faults();
+
+  // Shadow render pass NULL: skips shadow pass safely and runs main pass
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
+  g_mock.fail_begin_render_pass_at = 1;
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.render_pass_count == 1 && g_mock.submitted_cmds == 1);
+  reset_faults();
+
+  // Main render pass NULL: cancels cmd cleanly
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
+  g_mock.fail_begin_render_pass_at = 2;
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.canceled_cmds == 1 && g_mock.submitted_cmds == 0 && g_mock.live_cmds == 0);
+  reset_faults();
+
+  parts_and_patterns_gpu_shutdown();
+  assert(g_mock.live_buffers == 0 && g_mock.live_textures == 0 && g_mock.live_transfer_buffers == 0 && g_mock.live_pipelines == 0 && g_mock.live_shaders == 0 && g_mock.live_cmds == 0);
+}
+
+int main(void) {
+  SDL_Window win = { .id = 1 };
+  test_checked_arithmetic();
+  test_white_texture_protection_and_texture_faults(&win);
+  test_mesh_upload_faults_and_atomic_replacement(&win);
+  test_gizmo_append_ui_stride_and_pass_faults(&win);
+  printf("ALL GPU RENDERER SAFETY TESTS PASSED\n");
+  return 0;
+}
