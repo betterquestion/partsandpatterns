@@ -1,6 +1,6 @@
 import { defineResource, type Handle } from "../ecs/index.ts";
 import { Mat4, type Color, type Vec3 } from "../math/index.ts";
-import { getNativeHostGlobal } from "../platform/index.ts";
+import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
 import type { StandardMaterialData } from "./material.ts";
 import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
 
@@ -171,35 +171,10 @@ export class HeadlessRenderBackend implements RenderBackend {
   }
 }
 
-export interface NativeHostGpuBinding {
-  isAvailable(): boolean,
-  uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
-  uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
-  beginFrame(
-    clearR: number,
-    clearG: number,
-    clearB: number,
-    clearA: number,
-    viewProj: Float32Array,
-    lightViewProj: Float32Array,
-    cameraPos: Float32Array,
-    lights: Float32Array
-  ): boolean,
-  drawMesh(
-    meshId: number,
-    model: Float32Array,
-    material: Float32Array,
-    baseTexId?: number,
-    castShadows?: boolean
-  ): void,
-  drawGizmoLines(vertices: Float32Array): void,
-  drawUiQuads?(vertices: Float32Array, texId?: number): void,
-  endFrame(): void
-}
+export type { NativeHostGpuBinding };
 
 function getNativeGpuBinding(): NativeHostGpuBinding | undefined {
-  const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & { gpu?: NativeHostGpuBinding }) | undefined;
-  return host?.gpu;
+  return getNativeHostGlobal()?.gpu;
 }
 
 const scratchCameraPos = new Float32Array(4);
