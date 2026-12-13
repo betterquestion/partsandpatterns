@@ -68,12 +68,9 @@ export function createToneClip(freqHz: number, durationSec: number, options: Ton
 
   for(let i = 0; i < count; i++) {
     const t = i / sampleRate;
-    let env = 1;
-    if(attack > 0 && t < attack) {
-      env = t / attack;
-    } else if(release > 0 && t > durationSec - release) {
-      env = Math.max(0, (durationSec - t) / release);
-    }
+    const attackEnv = attack > 0 ? Math.min(1, t / attack) : 1;
+    const releaseEnv = release > 0 ? Math.max(0, Math.min(1, (durationSec - t) / release)) : 1;
+    const env = attackEnv * releaseEnv;
     samples[i] = sampleWave(t * freqHz, waveform) * gain * env;
   }
 
@@ -98,12 +95,9 @@ export function createChordClip(freqsHz: readonly number[], durationSec: number,
 
   for(let i = 0; i < count; i++) {
     const t = i / sampleRate;
-    let env = 1;
-    if(attack > 0 && t < attack) {
-      env = t / attack;
-    } else if(release > 0 && t > durationSec - release) {
-      env = Math.max(0, (durationSec - t) / release);
-    }
+    const attackEnv = attack > 0 ? Math.min(1, t / attack) : 1;
+    const releaseEnv = release > 0 ? Math.max(0, Math.min(1, (durationSec - t) / release)) : 1;
+    const env = attackEnv * releaseEnv;
     let sum = 0;
     for(let f = 0; f < freqsHz.length; f++) {
       sum += sampleWave(t * freqsHz[f]!, waveform);
@@ -156,7 +150,9 @@ export const SpatialAudio = Component.Struct(
   }
 );
 
-export const AudioListener = Component.Tag("AudioListener");
+export const AudioListener = Component.Tag("AudioListener", {
+  requires: [() => Transform(), () => GlobalTransform()]
+});
 
 // ---------------------------------------------------------------------------
 // Mixer Buses Resource
@@ -185,6 +181,7 @@ export class AudioBusesState {
   }
 
   setVolume(bus: AudioBus, volume: number): void {
+    if(!Number.isFinite(volume)) return;
     this.ensure(bus.name).volume = Math.max(0, volume);
   }
 
@@ -255,9 +252,9 @@ export function computeSpatialMix(
     attenuation = 0.0;
   } else if(dist > minDistance) {
     const clampedMin = Math.max(0.001, minDistance);
-    const inv = clampedMin / (clampedMin + Math.max(0, rolloff) * (dist - clampedMin));
+    const inv = clampedMin / (clampedMin + Math.max(0, rolloff) * Math.max(0, dist - clampedMin));
     const span = maxDistance > minDistance ? Math.max(0, 1 - (dist - minDistance) / (maxDistance - minDistance)) : 1;
-    attenuation = Math.max(0, Math.min(1, inv * (0.25 + 0.75 * span)));
+    attenuation = Math.max(0, Math.min(1, inv * span));
   }
 
   let pan = 0;
@@ -282,7 +279,9 @@ export interface AudioBackend {
   readonly name: string,
   uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): void,
   playVoice(voiceId: number, clipHandle: Handle<AudioClipData>, volume: number, pitch: number, pan: number, loop: boolean): boolean,
-  updateVoice(voiceId: number, volume: number, pitch: number, pan: number): void,
+  updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
+  pauseVoice(voiceId: number): void,
+  resumeVoice(voiceId: number): boolean | void,
   isVoicePlaying(voiceId: number): boolean,
   stopVoice(voiceId: number): void,
   setPaused(paused: boolean): void
@@ -295,7 +294,8 @@ export interface HeadlessVoiceRecord {
   pitch: number,
   pan: number,
   loop: boolean,
-  playing: boolean
+  playing: boolean,
+  paused: boolean
 }
 
 /** Deterministic in-memory audio backend for headless unit testing. */
@@ -318,16 +318,32 @@ export class HeadlessAudioBackend implements AudioBackend {
     loop: boolean
   ): boolean {
     if(!this.uploadedClips.has(clipHandle)) return false;
-    this.voices.set(voiceId, { voiceId, clipHandle, volume, pitch, pan, loop, playing: true });
+    this.voices.set(voiceId, { voiceId, clipHandle, volume, pitch, pan, loop, playing: true, paused: false });
     return true;
   }
 
-  updateVoice(voiceId: number, volume: number, pitch: number, pan: number): void {
+  updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void {
     const v = this.voices.get(voiceId);
     if(!v) return;
     v.volume = volume;
     v.pitch = pitch;
     v.pan = pan;
+    if(loop !== undefined) {
+      v.loop = loop;
+    }
+  }
+
+  pauseVoice(voiceId: number): void {
+    const v = this.voices.get(voiceId);
+    if(!v) return;
+    v.paused = true;
+  }
+
+  resumeVoice(voiceId: number): boolean {
+    const v = this.voices.get(voiceId);
+    if(!v) return false;
+    v.paused = false;
+    return true;
   }
 
   isVoicePlaying(voiceId: number): boolean {
@@ -346,10 +362,29 @@ export class HeadlessAudioBackend implements AudioBackend {
   /** Test helper to simulate a non-looping voice finishing playback. */
   finishVoice(voiceId: number): void {
     const v = this.voices.get(voiceId);
-    if(v && !v.loop) {
+    if(v && !v.loop && !v.paused) {
       v.playing = false;
     }
   }
+}
+
+export interface NativeHostAudioVoiceDiagnostics {
+  readonly active: boolean,
+  readonly paused: boolean,
+  readonly loop: boolean,
+  readonly sourceExhausted: boolean,
+  readonly clipId: number,
+  readonly frameCursor: number,
+  readonly totalFrames: number,
+  readonly totalFramesRendered: number,
+  readonly chunkRenders: number,
+  readonly volume: number,
+  readonly pitch: number,
+  readonly pan: number,
+  readonly lastPeakL: number,
+  readonly lastPeakR: number,
+  readonly lastRmsL: number,
+  readonly lastRmsR: number
 }
 
 export interface NativeHostAudioBinding {
@@ -357,10 +392,14 @@ export interface NativeHostAudioBinding {
   uploadClip(clipId: number, samples: Float32Array, sampleRate: number, channels: number): boolean,
   decodeWav(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
   play(voiceId: number, clipId: number, volume: number, pitch: number, pan: number, loop: boolean): boolean,
-  updateVoice(voiceId: number, volume: number, pitch: number, pan: number): void,
+  updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
+  pauseVoice?(voiceId: number): void,
+  resumeVoice?(voiceId: number): boolean,
   isPlaying(voiceId: number): boolean,
   stop(voiceId: number): void,
-  setPaused(paused: boolean): void
+  setPaused(paused: boolean): void,
+  getVoiceDiagnostics?(voiceId: number): NativeHostAudioVoiceDiagnostics | null,
+  getActiveVoiceCount?(): number
 }
 
 function getNativeAudioBinding(): NativeHostAudioBinding | undefined {
@@ -391,8 +430,16 @@ export class NativeAudioBackend implements AudioBackend {
     return this.audio.play(voiceId, clipHandle, volume, pitch, pan, loop);
   }
 
-  updateVoice(voiceId: number, volume: number, pitch: number, pan: number): void {
-    this.audio.updateVoice(voiceId, volume, pitch, pan);
+  updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void {
+    this.audio.updateVoice(voiceId, volume, pitch, pan, loop);
+  }
+
+  pauseVoice(voiceId: number): void {
+    this.audio.pauseVoice?.(voiceId);
+  }
+
+  resumeVoice(voiceId: number): boolean {
+    return this.audio.resumeVoice ? this.audio.resumeVoice(voiceId) : true;
   }
 
   isVoicePlaying(voiceId: number): boolean {
@@ -423,8 +470,10 @@ export const AudioBackendResource = defineResource<AudioBackend, AudioBackend>("
 // ---------------------------------------------------------------------------
 
 interface ActiveVoiceEntry {
+  voiceId: number,
   clipHandle: Handle<AudioClipData>,
-  started: boolean
+  paused: boolean,
+  loop: boolean
 }
 
 export class AudioFeature extends Feature {
@@ -458,7 +507,27 @@ export class AudioFeature extends Feature {
     }
 
     const activeVoices = new Map<Entity, ActiveVoiceEntry>();
+    const activeVoiceIds = new Set<number>();
+    let nextVoiceId = 1;
     let lastAppPaused = false;
+
+    function allocateVoiceId(): number {
+      let id = nextVoiceId;
+      for(let tries = 0; tries < 0xffffffff; tries++) {
+        nextVoiceId = id === 0xffffffff ? 1 : id + 1;
+        if(!activeVoiceIds.has(id)) {
+          return id;
+        }
+        id = nextVoiceId;
+      }
+      return id;
+    }
+
+    function stopEntry(backend: AudioBackend, entity: Entity, entry: ActiveVoiceEntry): void {
+      backend.stopVoice(entry.voiceId);
+      activeVoiceIds.delete(entry.voiceId);
+      activeVoices.delete(entity);
+    }
 
     game.addSystem(
       PostUpdate,
@@ -507,16 +576,20 @@ export class AudioFeature extends Feature {
             seen.add(entity);
             const entry = activeVoices.get(entity);
 
-            if(!p.playing || p.paused) {
+            if(!p.playing) {
               if(entry) {
-                backend.stopVoice(entity);
-                activeVoices.delete(entity);
+                stopEntry(backend, entity, entry);
               }
               continue;
             }
 
             const clipData = clips.get(p.clip);
-            if(!clipData) continue;
+            if(!clipData) {
+              if(entry) {
+                stopEntry(backend, entity, entry);
+              }
+              continue;
+            }
 
             const busGain = buses.effectiveVolume(p.bus);
             let attenuation = 1.0;
@@ -536,31 +609,61 @@ export class AudioFeature extends Feature {
               pan = mix.pan;
             }
 
-            const finalVolume = Math.max(0, p.volume * busGain * attenuation);
+            const rawVolume = p.volume * busGain * attenuation;
+            const finalVolume = Number.isFinite(rawVolume) ? Math.max(0, rawVolume) : 0;
+            const pitch = Number.isFinite(p.pitch) ? p.pitch : 1.0;
             const loop = p.mode === "loop";
 
-            if(!entry || entry.clipHandle !== p.clip) {
-              const ok = backend.playVoice(entity, p.clip, finalVolume, p.pitch, pan, loop);
-              if(ok) {
-                activeVoices.set(entity, { clipHandle: p.clip, started: true });
+            if(p.paused) {
+              if(entry) {
+                if(entry.clipHandle !== p.clip) {
+                  stopEntry(backend, entity, entry);
+                } else {
+                  if(!entry.paused) {
+                    backend.pauseVoice(entry.voiceId);
+                    entry.paused = true;
+                  }
+                  backend.updateVoice(entry.voiceId, finalVolume, pitch, pan, loop);
+                  entry.loop = loop;
+                }
               }
-            } else if(!backend.isVoicePlaying(entity)) {
-              backend.stopVoice(entity);
-              activeVoices.delete(entity);
-              p.playing = false;
-              if(p.mode === "despawn") {
-                commands.despawn(entity);
+              continue;
+            }
+
+            if(!entry || entry.clipHandle !== p.clip) {
+              if(entry) {
+                stopEntry(backend, entity, entry);
+              }
+              const voiceId = allocateVoiceId();
+              const ok = backend.playVoice(voiceId, p.clip, finalVolume, pitch, pan, loop);
+              if(ok) {
+                activeVoiceIds.add(voiceId);
+                activeVoices.set(entity, { voiceId, clipHandle: p.clip, paused: false, loop });
               }
             } else {
-              backend.updateVoice(entity, finalVolume, p.pitch, pan);
+              if(entry.paused) {
+                if(backend.resumeVoice(entry.voiceId) === false) {
+                  continue;
+                }
+                entry.paused = false;
+              }
+              if(!backend.isVoicePlaying(entry.voiceId)) {
+                stopEntry(backend, entity, entry);
+                p.playing = false;
+                if(p.mode === "despawn") {
+                  commands.despawn(entity);
+                }
+              } else {
+                backend.updateVoice(entry.voiceId, finalVolume, pitch, pan, loop);
+                entry.loop = loop;
+              }
             }
           }
 
           // 5. Stop voices for despawned entities
-          for(const [entity] of activeVoices) {
+          for(const [entity, entry] of activeVoices) {
             if(!seen.has(entity)) {
-              backend.stopVoice(entity);
-              activeVoices.delete(entity);
+              stopEntry(backend, entity, entry);
             }
           }
         }

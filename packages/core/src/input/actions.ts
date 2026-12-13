@@ -2,7 +2,14 @@ import { Feature, type Game } from "../app/index.ts";
 import { defineResource, type ExclusiveReadonly, type ResourceToken } from "../ecs/index.ts";
 import { Vec2 } from "../math/index.ts";
 import { GamepadAxis, GamepadButton, MouseButton, ScanCode, type GamepadAxisValue, type GamepadButtonValue, type MouseButtonValue, type ScanCodeValue } from "./codes.ts";
-import { Gamepads, Keyboard, Mouse, type GamepadsState, type KeyboardState, type MouseState } from "./devices.ts";
+import {
+  Gamepads,
+  Keyboard,
+  Mouse,
+  type ReadonlyGamepadsState,
+  type ReadonlyKeyboardState,
+  type ReadonlyMouseState
+} from "./devices.ts";
 import { InputFeature } from "./feature.ts";
 
 export type DigitalBinding = ScanCodeValue | MouseButtonValue | GamepadButtonValue | GamepadAxisValue;
@@ -65,11 +72,16 @@ export function defineActions<S extends ActionSchema>(schema: S): S {
 
 export class ActionMap<S extends ActionSchema = ActionSchema> {
   private schema: Record<string, ActionBindingDef>;
-  private readonly keyboard: KeyboardState;
-  private readonly mouse: MouseState;
-  private readonly gamepads: GamepadsState;
+  private readonly keyboard: ReadonlyKeyboardState;
+  private readonly mouse: ReadonlyMouseState;
+  private readonly gamepads: ReadonlyGamepadsState;
 
-  constructor(schema: S, keyboard: KeyboardState, mouse: MouseState, gamepads: GamepadsState) {
+  constructor(
+    schema: S,
+    keyboard: ReadonlyKeyboardState,
+    mouse: ReadonlyMouseState,
+    gamepads: ReadonlyGamepadsState
+  ) {
     this.schema = { ...schema };
     this.keyboard = keyboard;
     this.mouse = mouse;
@@ -102,6 +114,7 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
         }
       }
       if(GAMEPAD_AXIS_SET.has(b)) {
+        if(!Number.isFinite(def.triggerThreshold)) continue;
         for(const gp of this.gamepads.all()) {
           if(gp.axis(b) >= def.triggerThreshold) return true;
         }
@@ -129,9 +142,16 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
         }
         continue;
       }
-      if(!GAMEPAD_AXIS_SET.has(b)) {
-        if(fixed ? this.keyboard.fixedJustPressed(b) : this.keyboard.justPressed(b)) return true;
+      if(GAMEPAD_AXIS_SET.has(b)) {
+        for(const gp of this.gamepads.all()) {
+          const hit = fixed
+            ? gp.fixedAxisJustPressed(b, def.triggerThreshold)
+            : gp.axisJustPressed(b, def.triggerThreshold);
+          if(hit) return true;
+        }
+        continue;
       }
+      if(fixed ? this.keyboard.fixedJustPressed(b) : this.keyboard.justPressed(b)) return true;
     }
     return false;
   }
@@ -152,9 +172,16 @@ export class ActionMap<S extends ActionSchema = ActionSchema> {
         }
         continue;
       }
-      if(!GAMEPAD_AXIS_SET.has(b)) {
-        if(fixed ? this.keyboard.fixedJustReleased(b) : this.keyboard.justReleased(b)) return true;
+      if(GAMEPAD_AXIS_SET.has(b)) {
+        for(const gp of this.gamepads.all()) {
+          const hit = fixed
+            ? gp.fixedAxisJustReleased(b, def.triggerThreshold)
+            : gp.axisJustReleased(b, def.triggerThreshold);
+          if(hit) return true;
+        }
+        continue;
       }
+      if(fixed ? this.keyboard.fixedJustReleased(b) : this.keyboard.justReleased(b)) return true;
     }
     return false;
   }

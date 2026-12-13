@@ -3,7 +3,7 @@ import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/ind
 import { mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec2, Vec3, Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { ChildOf, GlobalTransform, TransformFeature } from "../transform/index.ts";
+import { ChildOf, GlobalTransform, TransformFeature, TransformPropagateSet } from "../transform/index.ts";
 import {
   AmbientLight,
   Bloom,
@@ -45,7 +45,15 @@ import {
   type RenderFramePacket
 } from "./gpu.ts";
 import { Material, StandardMaterial } from "./material.ts";
-import { createMeshData, Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
+import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
+import {
+  GltfScene,
+  loadGltfMeshAsset,
+  loadGltfSceneAsset,
+  SceneRoot,
+  spawnGltfSceneChildren,
+  type GltfSceneData
+} from "./gltf.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
 const DEFAULT_ENTITY_LAYERS = 1;
@@ -59,45 +67,24 @@ export class RenderFeature extends Feature {
     assets.ensureStore(Mesh);
     assets.ensureStore(Material);
     assets.ensureStore(Texture);
+    assets.ensureStore(GltfScene);
 
     // Register native SDL3_image Texture loader when running inside the native host
     assets.registerLoader(Texture, async (path, fs) => {
       const { filePath } = parseAssetPath(path);
       const bytes = await fs.readAssetBytes(filePath);
-      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
-        image?: { decode(data: Uint8Array): { width: number, height: number, pixels: Uint8Array } }
-      }) | undefined;
+      const host = getNativeHostGlobal();
       if(!host?.image) {
         throw new Error(`Texture decoding for "${path}" requires the native SDL3_image host`);
       }
       return host.image.decode(bytes);
     });
 
-    // Register native cgltf Mesh loader supporting sub-asset paths like "models/cube.glb#Mesh0"
-    assets.registerLoader(Mesh, async (path, fs) => {
-      const { filePath, subAsset } = parseAssetPath(path);
-      let meshIndex = 0;
-      if(subAsset) {
-        const m = /^Mesh(\d+)$/i.exec(subAsset);
-        if(m) meshIndex = Number(m[1]);
-      }
-      const bytes = await fs.readAssetBytes(filePath);
-      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
-        gltf?: {
-          parseMesh(data: Uint8Array, index?: number): {
-            positions: Float32Array,
-            normals: Float32Array,
-            uvs: Float32Array,
-            indices: Uint32Array
-          }
-        }
-      }) | undefined;
-      if(!host?.gltf) {
-        throw new Error(`glTF/GLB mesh loading for "${path}" requires the native cgltf host`);
-      }
-      const parsed = host.gltf.parseMesh(bytes, meshIndex);
-      return createMeshData(parsed.positions, parsed.normals, parsed.uvs, parsed.indices);
-    });
+    // Register native cgltf Mesh loader supporting sub-asset paths like "models/cube.glb#Mesh0" and "#Mesh0.1"
+    assets.registerLoader(Mesh, (path, fs) => loadGltfMeshAsset(path, fs));
+
+    // Register native cgltf Scene loader supporting full node hierarchies, multi-primitive meshes, and PBR materials
+    assets.registerLoader(GltfScene, (path, fs) => loadGltfSceneAsset(path, fs, assets));
 
     if(!game.world.hasResource(AmbientLight)) {
       game.insertResource(AmbientLight);
@@ -127,6 +114,55 @@ export class RenderFeature extends Feature {
     type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
     const scratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
     const visVisited = new Set<Entity>();
+
+    const spawnedSceneRoots = new Map<Entity, { handle: Handle<GltfSceneData>, children: readonly Entity[] }>();
+
+    // Spawn loaded SceneRoot hierarchies before transform propagation so GlobalTransforms compute on the same frame
+    game.addSystem(
+      PostUpdate,
+      system(
+        {
+          sceneRoots: query({ sr: SceneRoot }),
+          scenes: Assets(GltfScene)
+        },
+        ({ sceneRoots, scenes }) => {
+          if(spawnedSceneRoots.size > 0) {
+            for(const entity of spawnedSceneRoots.keys()) {
+              if(!game.world.alive(entity)) {
+                spawnedSceneRoots.delete(entity);
+              }
+            }
+          }
+
+          for(const [entity, { sr }] of sceneRoots) {
+            const sceneHandle = sr.scene;
+            const prev = spawnedSceneRoots.get(entity);
+            if(prev && prev.handle === sceneHandle) continue;
+
+            const sceneData = scenes.get(sceneHandle);
+            if(!sceneData) continue;
+
+            if(prev) {
+              for(let i = 0; i < prev.children.length; i++) {
+                const child = prev.children[i]!;
+                if(game.world.alive(child)) {
+                  game.world.despawn(child);
+                }
+              }
+            }
+
+            const spawned = spawnGltfSceneChildren(game.world, entity, sceneData, {
+              castShadows: game.world.has(entity, CastShadows),
+              receiveShadows: game.world.has(entity, ReceiveShadows)
+            });
+            spawnedSceneRoots.set(entity, {
+              handle: sceneHandle,
+              children: spawned.entities
+            });
+          }
+        }
+      ).named("RenderFeature::spawnScenes").before(TransformPropagateSet)
+    );
 
     function readRenderLayers(entity: Entity, fallback: number): number {
       if(game.world._locateEntity(entity, scratchLoc) && scratchLoc.arch) {
@@ -235,6 +271,7 @@ export class RenderFeature extends Feature {
       return cameraFrustums[index]!;
     }
 
+    const scratchModelMat = new Mat4();
     interface MutableMeshDraw {
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
@@ -459,14 +496,14 @@ export class RenderFeature extends Feature {
             const meshData = meshes.get(meshHandle);
             if(!meshData) continue;
 
-            const rawBuf = gt.matrix.rawBuffer;
-            const off = gt.matrix.rawOffset;
-            const m0 = rawBuf[off]!, m1 = rawBuf[off + 1]!, m2 = rawBuf[off + 2]!;
-            const m4 = rawBuf[off + 4]!, m5 = rawBuf[off + 5]!, m6 = rawBuf[off + 6]!;
-            const m8 = rawBuf[off + 8]!, m9 = rawBuf[off + 9]!, m10 = rawBuf[off + 10]!;
-            const wx = rawBuf[off + 12]!;
-            const wy = rawBuf[off + 13]!;
-            const wz = rawBuf[off + 14]!;
+            gt.matrix.toMat4(scratchModelMat);
+            const rawBuf = scratchModelMat.data;
+            const m0 = rawBuf[0]!, m1 = rawBuf[1]!, m2 = rawBuf[2]!;
+            const m4 = rawBuf[4]!, m5 = rawBuf[5]!, m6 = rawBuf[6]!;
+            const m8 = rawBuf[8]!, m9 = rawBuf[9]!, m10 = rawBuf[10]!;
+            const wx = rawBuf[12]!;
+            const wy = rawBuf[13]!;
+            const wz = rawBuf[14]!;
 
             const cx = meshData.boundsCenter
               ? meshData.boundsCenter.x
@@ -499,8 +536,7 @@ export class RenderFeature extends Feature {
             const draw = allocMeshDraw();
             draw.meshHandle = meshHandle;
             draw.material = material;
-            const dst = draw.modelMatrix.data;
-            for(let k = 0; k < 16; k++) dst[k] = rawBuf[off + k]!;
+            draw.modelMatrix.data.set(rawBuf);
             draw.worldPosition.set(wx, wy, wz);
             draw.worldBoundsCenter.set(wcx, wcy, wcz);
             draw.worldBoundsRadius = worldRadius;

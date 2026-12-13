@@ -1,3 +1,5 @@
+import type { CursorModeValue } from "./generated/abi.ts";
+
 export interface PlatformFilesystem {
   readAssetBytes(path: string): Promise<Uint8Array>,
   readAssetText(path: string): Promise<string>,
@@ -8,9 +10,19 @@ export interface PlatformFilesystem {
   writeSaveText(path: string, text: string): Promise<void>
 }
 
-function assertSafePath(path: string): string {
+const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+
+export function assertSafePath(path: string): string {
+  if(path.includes("\0")) {
+    throw new RangeError(`Invalid or unsafe sandbox path: "${path}"`);
+  }
   const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
-  if(normalized.length === 0 || normalized.startsWith("/") || normalized.split("/").includes("..")) {
+  if(
+    normalized.length === 0 ||
+    normalized.startsWith("/") ||
+    WINDOWS_DRIVE_PREFIX_RE.test(normalized) ||
+    normalized.split("/").includes("..")
+  ) {
     throw new RangeError(`Invalid or unsafe sandbox path: "${path}"`);
   }
   return normalized;
@@ -19,29 +31,166 @@ function assertSafePath(path: string): string {
 const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 const utf8Decoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
 
-export function encodeUtf8(text: string): Uint8Array {
-  if(utf8Encoder) return utf8Encoder.encode(text);
+/** RFC 3629 UTF-8 encoder fallback for runtimes without global `TextEncoder` (e.g. quickjs-ng). */
+export function encodeUtf8Fallback(text: string): Uint8Array {
   const bytes: number[] = [];
   for(let i = 0; i < text.length; i++) {
-    let code = text.charCodeAt(i);
-    if(code < 0x80) {
-      bytes.push(code);
-    } else if(code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    let codePoint = text.charCodeAt(i);
+    if(codePoint >= 0xd800 && codePoint <= 0xdbff) {
+      if(i + 1 < text.length) {
+        const low = text.charCodeAt(i + 1);
+        if(low >= 0xdc00 && low <= 0xdfff) {
+          codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (low - 0xdc00);
+          i++;
+        } else {
+          codePoint = 0xfffd;
+        }
+      } else {
+        codePoint = 0xfffd;
+      }
+    } else if(codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+      codePoint = 0xfffd;
+    }
+
+    if(codePoint < 0x80) {
+      bytes.push(codePoint);
+    } else if(codePoint < 0x800) {
+      bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+    } else if(codePoint < 0x10000) {
+      bytes.push(
+        0xe0 | (codePoint >> 12),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f)
+      );
     } else {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      bytes.push(
+        0xf0 | (codePoint >> 18),
+        0x80 | ((codePoint >> 12) & 0x3f),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f)
+      );
     }
   }
   return new Uint8Array(bytes);
 }
 
+/** RFC 3629 / WHATWG UTF-8 decoder fallback for runtimes without global `TextDecoder` (e.g. quickjs-ng). */
+export function decodeUtf8Fallback(bytes: Uint8Array): string {
+  const len = bytes.length;
+  let i = 0;
+  // Strip leading UTF-8 BOM (0xEF 0xBB 0xBF) to match WHATWG TextDecoder("utf-8")
+  if(len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    i = 3;
+  }
+
+  const chunks: string[] = [];
+  const units: number[] = [];
+
+  function flushUnits(): void {
+    if(units.length === 0) return;
+    chunks.push(String.fromCharCode(...units));
+    units.length = 0;
+  }
+
+  function pushCodePoint(cp: number): void {
+    if(cp <= 0xffff) {
+      units.push(cp);
+    } else {
+      const adj = cp - 0x10000;
+      units.push(0xd800 + (adj >> 10), 0xdc00 + (adj & 0x3ff));
+    }
+    if(units.length >= 4096) {
+      flushUnits();
+    }
+  }
+
+  while(i < len) {
+    const b0 = bytes[i]!;
+    if(b0 < 0x80) {
+      pushCodePoint(b0);
+      i++;
+    } else if(b0 >= 0xc2 && b0 <= 0xdf) {
+      if(i + 1 < len) {
+        const b1 = bytes[i + 1]!;
+        if((b1 & 0xc0) === 0x80) {
+          pushCodePoint(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+          i += 2;
+          continue;
+        }
+      }
+      pushCodePoint(0xfffd);
+      i++;
+    } else if(b0 >= 0xe0 && b0 <= 0xef) {
+      const lower = b0 === 0xe0 ? 0xa0 : 0x80;
+      const upper = b0 === 0xed ? 0x9f : 0xbf;
+      if(i + 1 < len) {
+        const b1 = bytes[i + 1]!;
+        if(b1 >= lower && b1 <= upper) {
+          if(i + 2 < len) {
+            const b2 = bytes[i + 2]!;
+            if((b2 & 0xc0) === 0x80) {
+              pushCodePoint(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+              i += 3;
+              continue;
+            }
+          }
+          // Maximal subpart: b0 + valid b1 replaced by one U+FFFD
+          pushCodePoint(0xfffd);
+          i += 2;
+          continue;
+        }
+      }
+      pushCodePoint(0xfffd);
+      i++;
+    } else if(b0 >= 0xf0 && b0 <= 0xf4) {
+      const lower = b0 === 0xf0 ? 0x90 : 0x80;
+      const upper = b0 === 0xf4 ? 0x8f : 0xbf;
+      if(i + 1 < len) {
+        const b1 = bytes[i + 1]!;
+        if(b1 >= lower && b1 <= upper) {
+          if(i + 2 < len) {
+            const b2 = bytes[i + 2]!;
+            if((b2 & 0xc0) === 0x80) {
+              if(i + 3 < len) {
+                const b3 = bytes[i + 3]!;
+                if((b3 & 0xc0) === 0x80) {
+                  pushCodePoint(
+                    ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
+                  );
+                  i += 4;
+                  continue;
+                }
+              }
+              pushCodePoint(0xfffd);
+              i += 3;
+              continue;
+            }
+          }
+          pushCodePoint(0xfffd);
+          i += 2;
+          continue;
+        }
+      }
+      pushCodePoint(0xfffd);
+      i++;
+    } else {
+      pushCodePoint(0xfffd);
+      i++;
+    }
+  }
+
+  flushUnits();
+  return chunks.join("");
+}
+
+export function encodeUtf8(text: string): Uint8Array {
+  if(utf8Encoder) return utf8Encoder.encode(text);
+  return encodeUtf8Fallback(text);
+}
+
 export function decodeUtf8(bytes: Uint8Array): string {
   if(utf8Decoder) return utf8Decoder.decode(bytes);
-  let out = "";
-  for(let i = 0; i < bytes.length; i++) {
-    out += String.fromCharCode(bytes[i]!);
-  }
-  return out;
+  return decodeUtf8Fallback(bytes);
 }
 
 /** In-memory sandboxed filesystem for headless unit tests and mocks. */
@@ -112,15 +261,25 @@ export interface NativeHostFsBinding {
   writeSaveBytes(path: string, data: Uint8Array): void
 }
 
+export interface NativeHostHttpRequestInit {
+  readonly headers?: Record<string, string>,
+  readonly body?: Uint8Array | string,
+  readonly timeoutMs?: number,
+  readonly connectTimeoutMs?: number,
+  readonly maxResponseBytes?: number
+}
+
 export interface NativeHostHttpCompletion {
   readonly requestId: number,
   readonly status?: number,
+  readonly statusText?: string,
+  readonly headers?: Record<string, string>,
   readonly body?: Uint8Array,
   readonly error?: string
 }
 
 export interface NativeHostHttpBinding {
-  request(method: string, url: string): number,
+  request(method: string, url: string, options?: NativeHostHttpRequestInit): number,
   poll(): readonly NativeHostHttpCompletion[],
   cancel(requestId: number): void
 }
@@ -136,15 +295,172 @@ export interface NativeHostAddonsBinding {
   ): number
 }
 
+export interface NativeHostGpuBinding {
+  isAvailable(): boolean,
+  uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
+  uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
+  deleteMesh?(meshId: number): boolean,
+  deleteTexture?(texId: number): boolean,
+  beginFrame(
+    clearR: number,
+    clearG: number,
+    clearB: number,
+    clearA: number,
+    viewProj: Float32Array,
+    lightViewProj: Float32Array,
+    cameraPos: Float32Array,
+    lights: Float32Array
+  ): boolean,
+  beginCamera?(
+    clearColorTarget: boolean,
+    clearR: number,
+    clearG: number,
+    clearB: number,
+    clearA: number,
+    viewProj: Float32Array,
+    lightViewProj: Float32Array,
+    cameraPos: Float32Array,
+    lights: Float32Array
+  ): boolean,
+  setPostFx?(
+    bloomIntensity: number,
+    bloomThreshold: number,
+    exposure: number,
+    saturation: number,
+    tonemapMode: number
+  ): void,
+  drawMesh(
+    meshId: number,
+    model: Float32Array,
+    material: Float32Array,
+    baseTexId?: number,
+    castShadows?: boolean,
+    drawFlags?: number
+  ): void,
+  drawGizmoLines(vertices: Float32Array): void,
+  drawUiQuads?(vertices: Float32Array, texId?: number): void,
+  endFrame(): void
+}
+
+export interface NativeHostImageBinding {
+  decode(data: Uint8Array): { readonly width: number, readonly height: number, readonly pixels: Uint8Array }
+}
+
+export interface NativeHostGltfParsedMesh {
+  readonly positions: Float32Array,
+  readonly normals: Float32Array,
+  readonly uvs: Float32Array,
+  readonly tangents?: Float32Array,
+  readonly indices: Uint32Array,
+  readonly materialIndex?: number
+}
+
+export interface NativeHostGltfMaterial {
+  readonly name: string,
+  readonly baseColorFactor: readonly [number, number, number, number],
+  readonly emissiveFactor: readonly [number, number, number],
+  readonly metallicFactor: number,
+  readonly roughnessFactor: number,
+  readonly alphaMode: "opaque" | "mask" | "blend",
+  readonly alphaCutoff: number,
+  readonly normalScale: number,
+  readonly occlusionStrength: number,
+  readonly doubleSided: boolean,
+  readonly unlit: boolean,
+  readonly baseColorImageIndex: number,
+  readonly metallicRoughnessImageIndex: number,
+  readonly normalImageIndex: number,
+  readonly occlusionImageIndex: number,
+  readonly emissiveImageIndex: number
+}
+
+export interface NativeHostGltfImage {
+  readonly name: string,
+  readonly uri: string | null,
+  readonly mimeType: string | null,
+  readonly bytes: Uint8Array | null
+}
+
+export interface NativeHostGltfNode {
+  readonly name: string,
+  readonly parentIndex: number,
+  readonly meshIndex: number,
+  readonly translation: readonly [number, number, number],
+  readonly rotation: readonly [number, number, number, number],
+  readonly scale: readonly [number, number, number],
+  readonly children: readonly number[]
+}
+
+export interface NativeHostGltfSceneDef {
+  readonly name: string,
+  readonly rootNodes: readonly number[]
+}
+
+export interface NativeHostGltfParsedScene {
+  readonly defaultSceneIndex: number,
+  readonly meshes: ReadonlyArray<{
+    readonly name: string,
+    readonly primitives: readonly NativeHostGltfParsedMesh[]
+  }>,
+  readonly materials: readonly NativeHostGltfMaterial[],
+  readonly images: readonly NativeHostGltfImage[],
+  readonly nodes: readonly NativeHostGltfNode[],
+  readonly scenes: readonly NativeHostGltfSceneDef[]
+}
+
+export interface NativeHostGltfBinding {
+  parseMesh(
+    data: Uint8Array,
+    meshIndex?: number,
+    primitiveIndex?: number,
+    externalBuffers?: Record<string, Uint8Array>
+  ): NativeHostGltfParsedMesh,
+  parseScene(
+    data: Uint8Array,
+    externalBuffers?: Record<string, Uint8Array>
+  ): NativeHostGltfParsedScene
+}
+
+export interface NativeHostAudioBinding {
+  isAvailable(): boolean,
+  uploadClip(clipId: number, samples: Float32Array, sampleRate: number, channels: number): boolean,
+  decodeWav(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
+  play(voiceId: number, clipId: number, volume: number, pitch: number, pan: number, loop: boolean): boolean,
+  updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
+  pauseVoice?(voiceId: number): void,
+  resumeVoice?(voiceId: number): boolean,
+  isPlaying(voiceId: number): boolean,
+  stop(voiceId: number): void,
+  setPaused(paused: boolean): void
+}
+
+export interface NativeHostWindowMetrics {
+  readonly logicalWidth: number,
+  readonly logicalHeight: number,
+  readonly pixelWidth: number,
+  readonly pixelHeight: number,
+  readonly dpiScale: number,
+  readonly displayScale?: number
+}
+
 export interface NativeHostGlobal {
   readonly abiVersion: number,
   readonly jsRuntime: string,
   readonly sdlVersion?: string,
   readonly fs: NativeHostFsBinding,
   readonly http?: NativeHostHttpBinding,
+  readonly gpu?: NativeHostGpuBinding,
+  readonly image?: NativeHostImageBinding,
+  readonly gltf?: NativeHostGltfBinding,
+  readonly audio?: NativeHostAudioBinding,
   readonly addons?: NativeHostAddonsBinding,
   requestQuit?(): void,
   getWindowSize?(): { readonly width: number, readonly height: number },
+  getWindowMetrics?(): NativeHostWindowMetrics,
+  setCursorMode?(mode: CursorModeValue): boolean,
+  getCursorMode?(): CursorModeValue,
+  rumbleGamepad?(gamepadId: number, lowFrequency: number, highFrequency: number, durationMs: number): boolean,
+  setTextInputEnabled?(enabled: boolean): boolean,
   sumFloat32Buffer(buf: Float32Array): number
 }
 

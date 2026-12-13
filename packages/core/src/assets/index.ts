@@ -63,6 +63,18 @@ export interface AssetEventData {
 
 export const AssetEvent = defineEvent<AssetEventData>("AssetEvent");
 
+/** Describes an asset slot that was just freed by `AssetStore.remove()` or a release to zero. */
+export interface AssetUnloadEvent<T> {
+  readonly assetType: string,
+  /** The handle that was freed. It is already stale when listeners run. */
+  readonly handle: Handle<T>,
+  /** The value held by the slot, or `undefined` when it never finished loading. */
+  readonly value: T | undefined,
+  readonly path: string | undefined
+}
+
+export type AssetUnloadListener<T> = (event: AssetUnloadEvent<T>) => void;
+
 interface AssetSlot<T> {
   generation: number,
   alive: boolean,
@@ -81,6 +93,7 @@ export class AssetStore<T = unknown> {
   private readonly freeList: number[] = [];
   private readonly dirty = new Set<Handle<T>>();
   private readonly onEvent?: (event: AssetEventData) => void;
+  private readonly unloadListeners: Array<AssetUnloadListener<T>> = [];
 
   constructor(type: AssetType<T>, onEvent?: (event: AssetEventData) => void) {
     this.type = type;
@@ -119,14 +132,15 @@ export class AssetStore<T = unknown> {
     return packHandle<T>(idx, 1);
   }
 
-  _fulfill(handle: Handle<T>, value: T, isReload: boolean): boolean {
+  _fulfill(handle: Handle<T>, value: T): boolean {
     const slot = this.getLiveSlot(handle);
     if(!slot) return false;
+    const wasLoaded = slot.loaded;
     slot.value = value;
     slot.loaded = true;
     this.dirty.add(handle);
     this.onEvent?.({
-      kind: isReload ? "modified" : "created",
+      kind: wasLoaded ? "modified" : "created",
       assetType: this.type.name,
       handle,
       path: slot.path
@@ -136,7 +150,7 @@ export class AssetStore<T = unknown> {
 
   add(value: T): Handle<T> {
     const handle = this._reserve();
-    this._fulfill(handle, value, false);
+    this._fulfill(handle, value);
     return handle;
   }
 
@@ -157,6 +171,11 @@ export class AssetStore<T = unknown> {
       path: slot.path
     });
     return slot.value;
+  }
+
+  /** Whether `handle` refers to a live slot, including one that is still loading. */
+  isLive(handle: Handle<T>): boolean {
+    return this.getLiveSlot(handle) !== undefined;
   }
 
   has(handle: Handle<T>): boolean {
@@ -188,11 +207,30 @@ export class AssetStore<T = unknown> {
     return this.getLiveSlot(handle)?.refCount ?? 0;
   }
 
+  /**
+   * Registers a listener that runs after a slot is freed, before the `removed`
+   * asset event is emitted. Use it to dispose native resources owned by the
+   * value. Returns a function that unregisters the listener.
+   */
+  onUnload(listener: AssetUnloadListener<T>): () => void {
+    this.unloadListeners.push(listener);
+    return () => {
+      const idx = this.unloadListeners.indexOf(listener);
+      if(idx !== -1) this.unloadListeners.splice(idx, 1);
+    };
+  }
+
+  /**
+   * Frees the slot regardless of its reference count. The slot is fully
+   * cleared before unload listeners run; if a listener throws, the remaining
+   * listeners and the `removed` event still run and the first error is rethrown.
+   */
   remove(handle: Handle<T>): boolean {
     const idx = handleIndex(handle);
     const slot = this.getLiveSlot(handle);
     if(!slot) return false;
     const path = slot.path;
+    const value = slot.value;
     slot.alive = false;
     slot.loaded = false;
     slot.refCount = 0;
@@ -201,13 +239,27 @@ export class AssetStore<T = unknown> {
     slot.generation = nextHandleGeneration(slot.generation);
     this.freeList.push(idx);
     this.dirty.delete(handle);
+    const listenerError = this.notifyUnload({ assetType: this.type.name, handle, value, path });
     this.onEvent?.({
       kind: "removed",
       assetType: this.type.name,
       handle,
       path
     });
+    if(listenerError) throw listenerError.error;
     return true;
+  }
+
+  private notifyUnload(event: AssetUnloadEvent<T>): { error: unknown } | undefined {
+    let firstError: { error: unknown } | undefined;
+    for(const listener of this.unloadListeners.slice()) {
+      try {
+        listener(event);
+      } catch (error) {
+        firstError ??= { error };
+      }
+    }
+    return firstError;
   }
 
   isDirty(handle: Handle<T>): boolean {
@@ -241,21 +293,29 @@ export function parseAssetPath(path: string): ParsedAssetPath {
 
 export type AssetLoader<T> = (path: string, fs: PlatformFilesystem) => Promise<T>;
 
-interface PendingCompletion {
-  readonly type: AssetType<any>,
-  readonly handle: Handle<any>,
-  readonly path: string,
-  readonly isReload: boolean,
-  readonly value?: unknown,
-  readonly error?: Error
-}
-
 interface TrackedAsset {
   readonly type: AssetType<any>,
   readonly handle: Handle<any>,
   readonly path: string,
   state: AssetLoadState,
+  /** Incremented by every load attempt and by eviction; completions from older attempts are ignored. */
+  attempt: number,
   waiters: Array<{ resolve: (val: any) => void, reject: (err: Error) => void }>
+}
+
+interface PendingCompletion {
+  readonly tracked: TrackedAsset,
+  readonly attempt: number,
+  readonly value?: unknown,
+  readonly error?: Error
+}
+
+function assetKey(type: AssetType<any>, path: string): string {
+  return `${type.id}:${path}`;
+}
+
+function handleKey(type: AssetType<any>, handle: Handle<any>): string {
+  return `${type.id}:${handle}`;
 }
 
 export class AssetServerImpl {
@@ -266,6 +326,7 @@ export class AssetServerImpl {
   private readonly byHandle = new Map<string, TrackedAsset>();
   private readonly byPath = new Map<string, TrackedAsset[]>();
   private readonly pending: PendingCompletion[] = [];
+  private readonly observedStores = new WeakSet<AssetStore<any>>();
 
   constructor(world: World, fs: PlatformFilesystem) {
     this.world = world;
@@ -283,6 +344,13 @@ export class AssetServerImpl {
       store = new AssetStore<T>(type, evt => this.emitAssetEvent(evt));
       this.world.insertResource(type.storeToken, store);
     }
+    if(!this.observedStores.has(store)) {
+      this.observedStores.add(store);
+      store.onUnload(evt => {
+        const tracked = this.byHandle.get(handleKey(type, evt.handle));
+        if(tracked) this.evict(tracked);
+      });
+    }
     return store;
   }
 
@@ -297,11 +365,16 @@ export class AssetServerImpl {
   }
 
   load<T>(type: AssetType<T>, path: string): Handle<T> {
-    const key = `${type.id}:${path}`;
-    const existing = this.byKey.get(key);
+    const key = assetKey(type, path);
+    const existing = this.liveTracked(this.byKey.get(key));
     if(existing) {
       const store = this.ensureStore(type);
       store.retain(existing.handle as Handle<T>);
+      const loader = this.loaders.get(type.id);
+      if(existing.state === "failed" && loader) {
+        existing.state = "loading";
+        void this.startLoad(existing, loader);
+      }
       return existing.handle as Handle<T>;
     }
 
@@ -317,11 +390,12 @@ export class AssetServerImpl {
       handle,
       path,
       state: "loading",
+      attempt: 0,
       waiters: []
     };
 
     this.byKey.set(key, tracked);
-    this.byHandle.set(`${type.id}:${handle}`, tracked);
+    this.byHandle.set(handleKey(type, handle), tracked);
     const { filePath } = parseAssetPath(path);
     let pathList = this.byPath.get(filePath);
     if(!pathList) {
@@ -330,31 +404,51 @@ export class AssetServerImpl {
     }
     pathList.push(tracked);
 
-    this.startLoad(tracked, loader, false);
+    void this.startLoad(tracked, loader);
     return handle;
   }
 
-  private startLoad(tracked: TrackedAsset, loader: AssetLoader<any>, isReload: boolean): void {
-    loader(tracked.path, this.fs).then(
+  private startLoad(tracked: TrackedAsset, loader: AssetLoader<any>): Promise<void> {
+    const attempt = ++tracked.attempt;
+    return loader(tracked.path, this.fs).then(
       value => {
-        this.pending.push({
-          type: tracked.type,
-          handle: tracked.handle,
-          path: tracked.path,
-          isReload,
-          value
-        });
+        this.pending.push({ tracked, attempt, value });
       },
       err => {
-        this.pending.push({
-          type: tracked.type,
-          handle: tracked.handle,
-          path: tracked.path,
-          isReload,
-          error: err instanceof Error ? err : new Error(String(err))
-        });
+        this.pending.push({ tracked, attempt, error: err instanceof Error ? err : new Error(String(err)) });
       }
     );
+  }
+
+  /** Returns `tracked` while its handle is still live, evicting it from every index otherwise. */
+  private liveTracked(tracked: TrackedAsset | undefined): TrackedAsset | undefined {
+    if(!tracked) return undefined;
+    const store = this.world.getResource(tracked.type.storeToken);
+    if(store?.isLive(tracked.handle)) return tracked;
+    this.evict(tracked);
+    return undefined;
+  }
+
+  private evict(tracked: TrackedAsset): void {
+    const hKey = handleKey(tracked.type, tracked.handle);
+    if(this.byHandle.get(hKey) !== tracked) return;
+    this.byHandle.delete(hKey);
+
+    const key = assetKey(tracked.type, tracked.path);
+    if(this.byKey.get(key) === tracked) this.byKey.delete(key);
+
+    const { filePath } = parseAssetPath(tracked.path);
+    const pathList = this.byPath.get(filePath);
+    if(pathList) {
+      const idx = pathList.indexOf(tracked);
+      if(idx !== -1) pathList.splice(idx, 1);
+      if(pathList.length === 0) this.byPath.delete(filePath);
+    }
+
+    tracked.attempt++;
+    const waiters = tracked.waiters.splice(0, tracked.waiters.length);
+    const error = new Error(`Asset "${tracked.path}" was unloaded before it finished loading`);
+    for(const w of waiters) w.reject(error);
   }
 
   async reload(path: string): Promise<void> {
@@ -362,37 +456,17 @@ export class AssetServerImpl {
     if(!list || list.length === 0) return;
 
     const promises: Array<Promise<void>> = [];
-    for(const tracked of list) {
+    for(const tracked of list.slice()) {
+      if(!this.liveTracked(tracked)) continue;
       const loader = this.loaders.get(tracked.type.id);
       if(!loader) continue;
-      promises.push(
-        loader(tracked.path, this.fs).then(
-          value => {
-            this.pending.push({
-              type: tracked.type,
-              handle: tracked.handle,
-              path: tracked.path,
-              isReload: true,
-              value
-            });
-          },
-          err => {
-            this.pending.push({
-              type: tracked.type,
-              handle: tracked.handle,
-              path: tracked.path,
-              isReload: true,
-              error: err instanceof Error ? err : new Error(String(err))
-            });
-          }
-        )
-      );
+      promises.push(this.startLoad(tracked, loader));
     }
     await Promise.all(promises);
   }
 
   loadState<T>(type: AssetType<T>, handle: Handle<T>): AssetLoadState {
-    const tracked = this.byHandle.get(`${type.id}:${handle}`);
+    const tracked = this.liveTracked(this.byHandle.get(handleKey(type, handle)));
     if(tracked) return tracked.state;
     const store = this.world.getResource(type.storeToken);
     return store?.has(handle) ? "loaded" : "unknown";
@@ -404,7 +478,7 @@ export class AssetServerImpl {
     if(existing !== undefined) {
       return Promise.resolve(existing);
     }
-    const tracked = this.byHandle.get(`${type.id}:${handle}`);
+    const tracked = this.liveTracked(this.byHandle.get(handleKey(type, handle)));
     if(!tracked) {
       return Promise.reject(new Error(`Unknown asset handle ${handle} for "${type.name}"`));
     }
@@ -419,31 +493,27 @@ export class AssetServerImpl {
   processPending(): number {
     if(this.pending.length === 0) return 0;
     const items = this.pending.splice(0, this.pending.length);
-    for(let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      const tracked = this.byHandle.get(`${item.type.id}:${item.handle}`);
-      const store = this.ensureStore(item.type);
+    for(const item of items) {
+      const { tracked } = item;
+      // Eviction and newer load attempts bump `attempt`, so this drops stale completions.
+      if(item.attempt !== tracked.attempt || !this.liveTracked(tracked)) continue;
 
       if(item.error) {
-        if(tracked) {
-          tracked.state = "failed";
-          const waiters = tracked.waiters.splice(0, tracked.waiters.length);
-          for(const w of waiters) w.reject(item.error);
-        }
+        tracked.state = "failed";
+        const waiters = tracked.waiters.splice(0, tracked.waiters.length);
+        for(const w of waiters) w.reject(item.error);
         this.emitAssetEvent({
           kind: "failed",
-          assetType: item.type.name,
-          handle: item.handle,
-          path: item.path,
+          assetType: tracked.type.name,
+          handle: tracked.handle,
+          path: tracked.path,
           error: item.error
         });
       } else {
-        store._fulfill(item.handle, item.value, item.isReload);
-        if(tracked) {
-          tracked.state = "loaded";
-          const waiters = tracked.waiters.splice(0, tracked.waiters.length);
-          for(const w of waiters) w.resolve(item.value);
-        }
+        this.ensureStore(tracked.type)._fulfill(tracked.handle, item.value);
+        tracked.state = "loaded";
+        const waiters = tracked.waiters.splice(0, tracked.waiters.length);
+        for(const w of waiters) w.resolve(item.value);
       }
     }
     return items.length;

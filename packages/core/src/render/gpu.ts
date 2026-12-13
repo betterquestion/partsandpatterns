@@ -1,6 +1,6 @@
 import { defineResource, type Handle } from "../ecs/index.ts";
 import { Mat4, Vec3, type Color, type Vec2, type Vec4 } from "../math/index.ts";
-import { getNativeHostGlobal } from "../platform/index.ts";
+import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
 import type { TonemappingMode } from "./components.ts";
 import type { StandardMaterialData } from "./material.ts";
 import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
@@ -281,56 +281,10 @@ export class HeadlessRenderBackend implements RenderBackend {
   }
 }
 
-export interface NativeHostGpuBinding {
-  isAvailable(): boolean,
-  uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
-  uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
-  deleteMesh?(meshId: number): boolean,
-  deleteTexture?(texId: number): boolean,
-  beginFrame(
-    clearR: number,
-    clearG: number,
-    clearB: number,
-    clearA: number,
-    viewProj: Float32Array,
-    lightViewProj: Float32Array,
-    cameraPos: Float32Array,
-    lights: Float32Array
-  ): boolean,
-  beginCamera?(
-    clearColorTarget: boolean,
-    clearR: number,
-    clearG: number,
-    clearB: number,
-    clearA: number,
-    viewProj: Float32Array,
-    lightViewProj: Float32Array,
-    cameraPos: Float32Array,
-    lights: Float32Array
-  ): boolean,
-  setPostFx?(
-    bloomIntensity: number,
-    bloomThreshold: number,
-    exposure: number,
-    saturation: number,
-    tonemapMode: number
-  ): void,
-  drawMesh(
-    meshId: number,
-    model: Float32Array,
-    material: Float32Array,
-    baseTexId?: number,
-    castShadows?: boolean,
-    drawFlags?: number
-  ): void,
-  drawGizmoLines(vertices: Float32Array): void,
-  drawUiQuads?(vertices: Float32Array, texId?: number): void,
-  endFrame(): void
-}
+export type { NativeHostGpuBinding };
 
 function getNativeGpuBinding(): NativeHostGpuBinding | undefined {
-  const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & { gpu?: NativeHostGpuBinding }) | undefined;
-  return host?.gpu;
+  return getNativeHostGlobal()?.gpu;
 }
 
 export const GPU_DRAW_FLAG_DOUBLE_SIDED = 1 << 0;

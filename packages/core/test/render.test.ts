@@ -46,7 +46,7 @@ import {
   Visibility,
   type NativeHostGpuBinding
 } from "../src/render/index.ts";
-import { ChildOf, Transform, TransformFeature } from "../src/transform/index.ts";
+import { ChildOf, GlobalTransform, Transform, TransformFeature } from "../src/transform/index.ts";
 
 function createOffsetCubeMesh(offsetX: number, offsetY: number, offsetZ: number, size = 1) {
   const base = createCubeMesh(size);
@@ -770,5 +770,107 @@ describe("partsandpatterns/render", () => {
     expect(cam.colorGrading?.exposure).toBeCloseTo(1.8);
     expect(cam.colorGrading?.saturation).toBeCloseTo(0.2);
     expect(cam.tonemapping).toBe("reinhard");
+  });
+
+  it("converts screen coordinates to world coordinates with Camera2D.screenToWorld", () => {
+    const viewport = { width: 1280, height: 720 };
+    const cam = { zoom: 2 };
+
+    // Translated & zoomed 2D camera using Transform-like object
+    const tf = {
+      position: new Vec3(10, -20, 10),
+      rotation: Quat.identity(),
+      scale: new Vec3(1, 1, 1)
+    };
+    const center = Camera2D.screenToWorld(cam, tf, [640, 360], viewport);
+    expect(center.x).toBeCloseTo(10, 5);
+    expect(center.y).toBeCloseTo(-20, 5);
+
+    const topLeft = Camera2D.screenToWorld(cam, tf, [0, 0], viewport);
+    expect(topLeft.x).toBeCloseTo(10 - 320, 5);
+    expect(topLeft.y).toBeCloseTo(-20 + 180, 5);
+
+    const bottomRight = Camera2D.screenToWorld(cam, tf, [1280, 720], viewport);
+    expect(bottomRight.x).toBeCloseTo(10 + 320, 5);
+    expect(bottomRight.y).toBeCloseTo(-20 - 180, 5);
+
+    // Rotated 90 degrees CCW around Z using live ECS GlobalTransform
+    const game = createGame({ mode: "test" })
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
+      .start();
+    const camEntity = game.world.spawn(
+      Camera2D({ zoom: 1 }),
+      Transform({
+        position: [0, 0, 10],
+        rotation: Quat.fromAxisAngle([0, 0, 1], Math.PI / 2)
+      })
+    );
+    game.frame(1 / 60);
+
+    const camView = game.world.get(camEntity, Camera2D)!;
+    const gtView = game.world.get(camEntity, GlobalTransform)!;
+    const rightEdge = Camera2D.screenToWorld(camView, gtView, [1280, 360], viewport);
+    expect(rightEdge.x).toBeCloseTo(0, 4);
+    expect(rightEdge.y).toBeCloseTo(640, 4);
+  });
+
+  it("unprojects perspective and orthographic rays with Camera3D.screenToRay", () => {
+    const viewport = { width: 1280, height: 720 };
+    const aspect = viewport.width / viewport.height;
+
+    const game = createGame({ mode: "test" })
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
+      .start();
+
+    // Perspective camera at (3, 4, 10) looking at (0, 0, 0)
+    const perspEntity = game.world.spawn(
+      ...camera3D({
+        transform: Transform.fromXYZ(3, 4, 10).lookingAt(0, 0, 0),
+        projection: { type: "perspective", fovY: Math.PI / 3, near: 0.1, far: 100 }
+      })
+    );
+    // Orthographic camera at (0, 5, 10) looking straight down -Z
+    const orthoEntity = game.world.spawn(
+      ...camera3D({
+        transform: Transform.fromXYZ(0, 5, 10),
+        projection: { type: "orthographic", scale: 10, near: 0.5, far: 100 }
+      })
+    );
+    game.frame(1 / 60);
+
+    const perspCam = game.world.get(perspEntity, Camera3D)!;
+    const perspGt = game.world.get(perspEntity, GlobalTransform)!;
+    const centerRay = Camera3D.screenToRay(perspCam, perspGt, [640, 360], viewport);
+    expect(centerRay.origin.x).toBeCloseTo(3, 4);
+    expect(centerRay.origin.y).toBeCloseTo(4, 4);
+    expect(centerRay.origin.z).toBeCloseTo(10, 4);
+    const expectedDir = new Vec3(-3, -4, -10).normalize();
+    expect(centerRay.direction.x).toBeCloseTo(expectedDir.x, 4);
+    expect(centerRay.direction.y).toBeCloseTo(expectedDir.y, 4);
+    expect(centerRay.direction.z).toBeCloseTo(expectedDir.z, 4);
+
+    // Off-center perspective ray round-trips back to the exact NDC coordinates
+    const screenPt: [number, number] = [960, 180];
+    const offRay = Camera3D.screenToRay(perspCam, perspGt, screenPt, viewport);
+    const perspVp = Mat4.perspective(perspCam.fovY, aspect, perspCam.near, perspCam.far)
+      .multiply(perspGt.matrix.toMat4().invert()!);
+    const projected = perspVp.transformPoint(offRay.at(5));
+    expect(projected.x).toBeCloseTo((screenPt[0] / viewport.width) * 2 - 1, 4);
+    expect(projected.y).toBeCloseTo(1 - (screenPt[1] / viewport.height) * 2, 4);
+
+    // Orthographic ray at top-right corner has parallel -Z direction and offset origin
+    const orthoCam = game.world.get(orthoEntity, Camera3D)!;
+    const orthoGt = game.world.get(orthoEntity, GlobalTransform)!;
+    const orthoRay = Camera3D.screenToRay(orthoCam, orthoGt, [1280, 0], viewport);
+    expect(orthoRay.origin.x).toBeCloseTo(10 * aspect, 4);
+    expect(orthoRay.origin.y).toBeCloseTo(5 + 10, 4);
+    expect(orthoRay.origin.z).toBeCloseTo(10 - 0.5, 4);
+    expect(orthoRay.direction.x).toBeCloseTo(0, 5);
+    expect(orthoRay.direction.y).toBeCloseTo(0, 5);
+    expect(orthoRay.direction.z).toBeCloseTo(-1, 5);
   });
 });

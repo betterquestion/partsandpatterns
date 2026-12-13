@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      NAGA_VERSION: "31.0.1"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,7 +38,15 @@ jobs:
             libegl-dev libwayland-dev libxkbcommon-dev libdecor-0-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev \
             mesa-vulkan-drivers xauth xvfb
-          cargo install naga-cli --locked --version 31.0.1
+      - name: Cache naga-cli
+        id: cache-naga
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/naga
+          key: naga-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.NAGA_VERSION }}
+      - name: Install naga-cli
+        if: steps.cache-naga.outputs.cache-hit != 'true'
+        run: cargo install naga-cli --locked --version "${NAGA_VERSION}"
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
@@ -47,7 +56,7 @@ jobs:
       - run: bun run test
       - run: bun run pack:linux
       - name: Install and run the release package
-        run: bash scripts/smoke-linux-package.sh out/*.tgz
+        run: bash scripts/smoke-linux-package.sh "out/partsandpatterns-${RELEASE_TAG#v}-linux-x64.tgz"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

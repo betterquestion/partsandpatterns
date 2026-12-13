@@ -5,6 +5,7 @@ export interface MeshData {
   readonly positions: Float32Array,
   readonly normals: Float32Array,
   readonly uvs: Float32Array,
+  readonly tangents?: Float32Array,
   readonly indices: Uint32Array,
   readonly vertexCount: number,
   readonly indexCount: number,
@@ -83,7 +84,8 @@ export function createMeshData(
   positions: Float32Array,
   normals: Float32Array,
   uvs: Float32Array,
-  indices: Uint32Array
+  indices: Uint32Array,
+  tangents?: Float32Array
 ): MeshData {
   const bounds = computeMeshBounds(positions);
   const cx = (bounds.min.x + bounds.max.x) * 0.5;
@@ -96,6 +98,7 @@ export function createMeshData(
     positions,
     normals,
     uvs,
+    ...(tangents ? { tangents } : {}),
     indices,
     vertexCount: Math.floor(positions.length / 3),
     indexCount: indices.length,
@@ -106,6 +109,7 @@ export function createMeshData(
 }
 
 /** Procedural unit cube centered at the origin with outward face normals and UVs. */
+/* oxlint-disable style/list-style */
 export function createCubeMesh(size = 1): MeshData {
   const h = size * 0.5;
   const positions = new Float32Array([
@@ -200,6 +204,7 @@ export function createQuadMesh(width = 1, height = 1): MeshData {
   const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
   return createMeshData(positions, normals, uvs, indices);
 }
+/* oxlint-enable style/list-style */
 
 /** Procedural RGBA8 checkerboard texture. */
 export function createCheckerboardTexture(

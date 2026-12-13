@@ -1,0 +1,507 @@
+import { describe, expect, it } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import ts from "typescript";
+import {
+  CliUsageError,
+  createAssetSignalWriter,
+  createBootstrapSource,
+  createSerializedRebuildQueue,
+  parseArgs,
+  resolveNativePluginPath,
+  validatePositiveInt,
+  writeFileAtomic
+} from "../src/cli/helpers.ts";
+import { assertNativeHostBuilt } from "../src/native/index.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
+const CLI_ENTRY = resolve(REPO_ROOT, "packages", "core", "src", "cli", "index.ts");
+const CORE_INDEX = resolve(REPO_ROOT, "packages", "core", "src", "index.ts");
+
+function makeTempWorkspace(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function listRunTempDirs(tmpRoot: string): string[] {
+  if(!existsSync(tmpRoot)) return [];
+  return readdirSync(tmpRoot).filter(name => name.startsWith("partsandpatterns-run-"));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+async function waitForOutput(
+  getOutput: () => string,
+  predicate: (out: string) => boolean,
+  timeoutMs: number
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while(Date.now() < deadline) {
+    if(predicate(getOutput())) return true;
+    await sleep(30);
+  }
+  return predicate(getOutput());
+}
+
+describe("CLI argument and path helpers", () => {
+  it("reports missing flag values instead of falling through to Unknown argument", () => {
+    const valueFlags = [
+      "--root",
+      "--entry",
+      "--assets",
+      "--save-dir",
+      "--title",
+      "--width",
+      "--height",
+      "--frames",
+      "--max-fps",
+      "--plugin"
+    ];
+    for(const flag of valueFlags) {
+      expect(() => parseArgs(["run", flag])).toThrow(CliUsageError);
+      expect(() => parseArgs(["run", flag])).toThrow(`Missing value for ${flag}`);
+    }
+  });
+
+  it("rejects non-numeric, negative, zero, and non-integer numeric CLI flags", () => {
+    const badCases: Array<[string, string]> = [
+      ["--width", "abc"],
+      ["--width", "-5"],
+      ["--width", "0"],
+      ["--width", "12.5"],
+      ["--height", ""],
+      ["--height", "-10"],
+      ["--frames", "0"],
+      ["--frames", "NaN"],
+      ["--max-fps", "Infinity"],
+      ["--max-fps", "-60"]
+    ];
+    for(const [flag, badVal] of badCases) {
+      expect(() => parseArgs(["run", flag, badVal])).toThrow(CliUsageError);
+      expect(() => parseArgs(["run", flag, badVal])).toThrow(`Invalid value for ${flag}`);
+    }
+
+    expect(() => validatePositiveInt(0, "width")).toThrow(CliUsageError);
+    expect(() => validatePositiveInt(-10, "height")).toThrow(CliUsageError);
+    expect(() => validatePositiveInt(Number.NaN, "width")).toThrow(CliUsageError);
+    expect(() => validatePositiveInt(12.5, "height")).toThrow(CliUsageError);
+    expect(validatePositiveInt(1280, "width")).toBe(1280);
+
+    const ok = parseArgs([
+      "dev",
+      "--width",
+      "800",
+      "--height",
+      "600",
+      "--frames",
+      "10",
+      "--max-fps",
+      "60",
+      "--no-vsync",
+      "--summary"
+    ]);
+    expect(ok.help).toBe(false);
+    if(!ok.help) {
+      expect(ok.args.command).toBe("dev");
+      expect(ok.args.watch).toBe(true);
+      expect(ok.args.width).toBe(800);
+      expect(ok.args.height).toBe(600);
+      expect(ok.args.frames).toBe(10);
+      expect(ok.args.maxFps).toBe(60);
+      expect(ok.args.vsync).toBe(false);
+      expect(ok.args.printSummary).toBe(true);
+    }
+  });
+
+  it("treats Windows drive and UNC paths as filesystem paths in resolveNativePluginPath", () => {
+    expect(resolveNativePluginPath("/project", "C:\\plugins\\physics.dll")).toBe("C:\\plugins\\physics.dll");
+    expect(resolveNativePluginPath("/project", "D:/plugins/physics.dll")).toBe("D:/plugins/physics.dll");
+    expect(resolveNativePluginPath("/project", "\\\\server\\share\\plugin.dll")).toBe("\\\\server\\share\\plugin.dll");
+    expect(resolveNativePluginPath("/project", "/opt/plugins/libfoo.so")).toBe("/opt/plugins/libfoo.so");
+    expect(resolveNativePluginPath("/project", "./libfoo.so")).toBe(resolve("/project", "./libfoo.so"));
+  });
+
+  it("safely quotes Windows backslashes, quotes, and newlines in generated bootstrap source", () => {
+    const evilEntry = "src\\sub\\\"evil\"\n+process.exit(99)+//.ts";
+    const src = createBootstrapSource({
+      entryAbs: "/tmp/project/src/main.ts",
+      entryRel: evilEntry,
+      appImport: "partsandpatterns/app",
+      diagImport: "partsandpatterns/diagnostics",
+      renderImport: "partsandpatterns/render",
+      printSummary: true
+    });
+    const sf = ts.createSourceFile("bootstrap.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const diagnostics = (sf as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics ?? [];
+    expect(diagnostics.length).toBe(0);
+    expect(src).toContain(JSON.stringify(
+      `Invalid partsandpatterns entrypoint (${evilEntry}): module must default-export a Game instance created with createGame().`
+    ));
+  });
+});
+
+describe("serialized atomic rebuilds and lossless asset signal writer", () => {
+  it("serializes overlapping rebuilds, coalesces bursts, writes atomically, and recovers from errors", async () => {
+    const dir = makeTempWorkspace("partsandpatterns-queue-test-");
+    try {
+      const target = join(dir, "reload.bundle.js");
+      let active = 0;
+      let maxActive = 0;
+      let buildCount = 0;
+      const errors: unknown[] = [];
+
+      const queue = createSerializedRebuildQueue({
+        targetPath: target,
+        debounceMs: 15,
+        runBuild: async tempOut => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          const id = ++buildCount;
+          try {
+            // Make build 1 slower than build 2 so an unserialized runner would overwrite build 2
+            await sleep(id === 1 ? 70 : 15);
+            if(id === 2) {
+              writeFileSync(tempOut, "// partial invalid output", "utf8");
+              throw new Error("simulated compile failure");
+            }
+            writeFileSync(tempOut, `// build-${id}`, "utf8");
+          } finally {
+            active--;
+          }
+        },
+        onError: err => {
+          errors.push(err);
+        }
+      });
+
+      // Trigger build 1 immediately, then burst multiple schedules while build 1 is running
+      queue.triggerNow();
+      await sleep(10);
+      queue.triggerNow();
+      queue.triggerNow();
+      queue.triggerNow();
+      await queue.waitForIdle();
+
+      expect(maxActive).toBe(1);
+      // Build 1 ran, burst coalesced into build 2 (which failed), target still holds build 1!
+      expect(buildCount).toBe(2);
+      expect(errors.length).toBe(1);
+      expect(readFileSync(target, "utf8")).toBe("// build-1");
+      expect(readdirSync(dir).filter(f => f.includes(".tmp"))).toEqual([]);
+
+      // Subsequent build 3 succeeds and atomically updates target
+      queue.schedule();
+      await sleep(30);
+      await queue.waitForIdle();
+      expect(buildCount).toBe(3);
+      expect(readFileSync(target, "utf8")).toBe("// build-3");
+      expect(readdirSync(dir).filter(f => f.includes(".tmp"))).toEqual([]);
+
+      await queue.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes lossless monotonically sequenced asset notifications atomically", () => {
+    const dir = makeTempWorkspace("partsandpatterns-asset-signal-test-");
+    try {
+      const signalPath = join(dir, "asset.signal");
+      const writer = createAssetSignalWriter(signalPath);
+
+      expect(writer.notify("textures\\hero.png")).toBe(1);
+      expect(writer.notify("sounds/jump.wav")).toBe(2);
+      expect(writer.notify("config/v1..bak.json")).toBe(3);
+      expect(writer.notify("../escape.txt")).toBeNull();
+      expect(writer.notify("a/../escape.txt")).toBeNull();
+      expect(writer.notify("bad\npath.txt")).toBeNull();
+      expect(writer.count).toBe(3);
+
+      const content = readFileSync(signalPath, "utf8");
+      expect(content).toBe("1\ttextures/hero.png\n2\tsounds/jump.wav\n3\tconfig/v1..bak.json\n");
+      expect(readdirSync(dir).filter(f => f.includes(".tmp"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("real CLI and native host lifecycle integration", () => {
+  it("cleans up temp dirs on normal run, compile failure, and SIGTERM", async () => {
+    const root = makeTempWorkspace("partsandpatterns-cli-int-");
+    const localTmp = join(root, "tmp");
+    const srcDir = join(root, "src");
+    mkdirSync(localTmp, { recursive: true });
+    mkdirSync(srcDir, { recursive: true });
+
+    const env = {
+      ...process.env,
+      TMPDIR: localTmp,
+      TEMP: localTmp,
+      TMP: localTmp,
+      SDL_VIDEODRIVER: "dummy",
+      SDL_AUDIODRIVER: "dummy"
+    };
+
+    try {
+      // 1. Normal run with --frames 3 --summary
+      writeFileSync(
+        join(srcDir, "main.ts"),
+        `import { createGame, system, Update } from ${JSON.stringify(CORE_INDEX)};
+export default createGame({ mode: "dev" }).addSystem(Update, system({}, () => {}).named("noop"));
+`,
+        "utf8"
+      );
+
+      const runOk = spawnSync(
+        process.execPath,
+        [CLI_ENTRY, "run", "--root", root, "--frames", "3", "--summary"],
+        { env, encoding: "utf8" }
+      );
+      expect(runOk.status).toBe(0);
+      expect(runOk.stdout).toContain("\"frames\":3");
+      expect(listRunTempDirs(localTmp)).toEqual([]);
+
+      // 2. Compile failure still cleans up temp dir
+      writeFileSync(join(srcDir, "main.ts"), "export default const broken = (((;\n", "utf8");
+      const runFail = spawnSync(
+        process.execPath,
+        [CLI_ENTRY, "run", "--root", root, "--frames", "2"],
+        { env, encoding: "utf8" }
+      );
+      expect(runFail.status).toBe(1);
+      expect(listRunTempDirs(localTmp)).toEqual([]);
+
+      // 3. SIGTERM during active run cleans up temp dir and exits cleanly
+      writeFileSync(
+        join(srcDir, "main.ts"),
+        `import { createGame, system, Update } from ${JSON.stringify(CORE_INDEX)};
+let printed = false;
+export default createGame({ mode: "dev" }).addSystem(Update, system({}, () => {
+  if(!printed) {
+    printed = true;
+    console.log("READY_FOR_SIGTERM");
+  }
+}).named("ready"));
+`,
+        "utf8"
+      );
+
+      const proc = spawn(
+        process.execPath,
+        [CLI_ENTRY, "run", "--root", root, "--max-fps", "60"],
+        { env, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", chunk => { stdout += String(chunk); });
+      proc.stderr.on("data", chunk => { stderr += String(chunk); });
+
+      const ready = await waitForOutput(() => stdout, out => out.includes("READY_FOR_SIGTERM"), 8000);
+      expect(ready).toBe(true);
+      expect(listRunTempDirs(localTmp).length).toBe(1);
+
+      proc.kill("SIGTERM");
+      const exitCode = await new Promise<number | null>(r => proc.on("exit", code => r(code)));
+      expect(exitCode).not.toBeNull();
+      expect(stderr).not.toContain("Unhandled");
+      expect(listRunTempDirs(localTmp)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it("re-reads replaced onFrame/onShutdown callbacks and delivers lossless asset bursts in native host", async () => {
+    const dir = makeTempWorkspace("partsandpatterns-host-live-");
+    try {
+      const hostBin = assertNativeHostBuilt();
+      const appPath = join(dir, "app.js");
+      const reloadPath = join(dir, "reload.bundle.js");
+      const signalPath = join(dir, "asset.signal");
+
+      writeFileSync(
+        appPath,
+        `
+let tick = 0;
+globalThis.__partsAndPatternsApp = {
+  onFrame() {
+    tick++;
+    if(tick === 1) console.log("HOST_INITIAL_FRAME");
+  },
+  onShutdown() {
+    console.log("HOST_OLD_SHUTDOWN");
+  },
+  onAssetChanged(p) {
+    console.log("ASSET:" + p);
+  }
+};
+`,
+        "utf8"
+      );
+
+      const proc = spawn(
+        hostBin,
+        [
+          "--app",
+          appPath,
+          "--reload-bundle",
+          reloadPath,
+          "--asset-signal",
+          signalPath,
+          "--max-fps",
+          "60"
+        ],
+        {
+          env: {
+            ...process.env,
+            SDL_VIDEODRIVER: "dummy",
+            SDL_AUDIODRIVER: "dummy"
+          },
+          stdio: ["ignore", "pipe", "pipe"]
+        }
+      );
+
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", chunk => { stdout += String(chunk); });
+      proc.stderr.on("data", chunk => { stderr += String(chunk); });
+
+      expect(await waitForOutput(() => stdout, out => out.includes("HOST_INITIAL_FRAME"), 5000)).toBe(true);
+
+      // Atomically write reload bundle that replaces both onFrame and onShutdown on __partsAndPatternsApp
+      writeFileAtomic(
+        reloadPath,
+        `
+let newFrameLogged = false;
+globalThis.__partsAndPatternsApp.onFrame = function() {
+  if(!newFrameLogged) {
+    newFrameLogged = true;
+    console.log("HOST_REPLACED_FRAME");
+  }
+};
+globalThis.__partsAndPatternsApp.onShutdown = function() {
+  console.log("HOST_REPLACED_SHUTDOWN");
+};
+`
+      );
+
+      expect(await waitForOutput(() => stdout, out => out.includes("HOST_REPLACED_FRAME"), 5000)).toBe(true);
+
+      // Send a burst of 3 sequenced asset notifications in rapid succession
+      const writer = createAssetSignalWriter(signalPath);
+      writer.notify("textures/a.png");
+      writer.notify("textures/b.png");
+      writer.notify("audio/c.wav");
+
+      expect(
+        await waitForOutput(
+          () => stdout,
+          out => (
+            out.includes("ASSET:textures/a.png") &&
+            out.includes("ASSET:textures/b.png") &&
+            out.includes("ASSET:audio/c.wav")
+          ),
+          5000
+        )
+      ).toBe(true);
+
+      // Request clean shutdown via SIGTERM (SDL translates SIGTERM -> SDL_EVENT_QUIT -> onShutdown)
+      proc.kill("SIGTERM");
+      const code = await new Promise<number | null>(r => proc.on("exit", c => r(c)));
+      expect(code).toBe(0);
+      expect(stderr).toBe("");
+      expect(stdout).toContain("HOST_REPLACED_SHUTDOWN");
+      expect(stdout).not.toContain("HOST_OLD_SHUTDOWN");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it("handles real dev watch mode hot-reload bursts, compile failures, asset updates, and SIGTERM cleanup", async () => {
+    const root = makeTempWorkspace("partsandpatterns-dev-live-");
+    const localTmp = join(root, "tmp");
+    const srcDir = join(root, "src");
+    const assetsDir = join(root, "assets");
+    mkdirSync(localTmp, { recursive: true });
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(assetsDir, { recursive: true });
+
+    const env = {
+      ...process.env,
+      TMPDIR: localTmp,
+      TEMP: localTmp,
+      TMP: localTmp,
+      SDL_VIDEODRIVER: "dummy",
+      SDL_AUDIODRIVER: "dummy"
+    };
+
+    try {
+      function makeEntry(tag: string): string {
+        return `import { createGame, system, Update } from "partsandpatterns";
+let seen = false;
+globalThis.__partsAndPatternsAssetReloadHandler = p => {
+  console.log("DEV_ASSET:" + p);
+};
+export default createGame({ mode: "dev" }).addSystem(
+  Update,
+  system({}, () => {
+    if(!seen) {
+      seen = true;
+      console.log(${JSON.stringify(`DEV_TICK:${tag}`)});
+    }
+  })
+);
+`;
+      }
+      writeFileSync(join(srcDir, "main.ts"), makeEntry("v1"), "utf8");
+      writeFileSync(join(assetsDir, "a.txt"), "a1", "utf8");
+
+      const proc = spawn(
+        process.execPath,
+        [CLI_ENTRY, "dev", "--root", root, "--max-fps", "60"],
+        { env, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", chunk => { stdout += String(chunk); });
+      proc.stderr.on("data", chunk => { stderr += String(chunk); });
+
+      expect(await waitForOutput(() => stdout, out => out.includes("DEV_TICK:v1"), 10000)).toBe(true);
+      expect(listRunTempDirs(localTmp).length).toBe(1);
+
+      // Burst of rapid source edits: v2 -> broken syntax -> v3
+      writeFileSync(join(srcDir, "main.ts"), makeEntry("v2"), "utf8");
+      await sleep(15);
+      writeFileSync(join(srcDir, "main.ts"), "export default (((syntax error", "utf8");
+      expect(await waitForOutput(() => stderr, out => out.includes("[partsandpatterns:hot-reload] Rebuild failed:"), 10000)).toBe(true);
+      writeFileSync(join(srcDir, "main.ts"), makeEntry("v3"), "utf8");
+
+      expect(await waitForOutput(() => stdout, out => out.includes("DEV_TICK:v3"), 10000)).toBe(true);
+
+      // Asset change burst
+      writeFileSync(join(assetsDir, "a.txt"), "a2", "utf8");
+      writeFileSync(join(assetsDir, "b.txt"), "b1", "utf8");
+
+      expect(
+        await waitForOutput(
+          () => stdout,
+          out => out.includes("DEV_ASSET:a.txt") && out.includes("DEV_ASSET:b.txt"),
+          10000
+        )
+      ).toBe(true);
+
+      // Clean shutdown via SIGTERM
+      proc.kill("SIGTERM");
+      const exitCode = await new Promise<number | null>(r => proc.on("exit", c => r(c)));
+      expect(exitCode).not.toBeNull();
+      expect(listRunTempDirs(localTmp)).toEqual([]);
+      // Ensure compile error was logged cleanly without crashing the dev server
+      expect(stderr).toContain("[partsandpatterns:hot-reload] Rebuild failed:");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+});

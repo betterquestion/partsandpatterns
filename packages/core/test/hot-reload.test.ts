@@ -1,7 +1,23 @@
 import { describe, expect, it } from "bun:test";
-import { createGame, ErrorHandler, fiber, Fibers, fiberSlot, mountNativeApp, Startup, system, Update } from "../src/app/index.ts";
+import {
+  createGame,
+  defineSystemSet,
+  ErrorHandler,
+  fiber,
+  Fibers,
+  fiberSlot,
+  inState,
+  mountNativeApp,
+  notInState,
+  Startup,
+  state,
+  system,
+  Update,
+  whenAll,
+  whenNot
+} from "../src/app/index.ts";
 import { AssetFeature, Assets, AssetServer, TextAsset } from "../src/assets/index.ts";
-import { createDevRuntimePreamble, devTransformUserSource } from "../src/cli/dev-hot-reload.ts";
+import { createDevRuntimePreamble, devTransformUserSource, isPathWithinDir } from "../src/cli/dev-hot-reload.ts";
 import { Commands, Component, defineResource, f32, i32, mut, query, type Entity } from "../src/ecs/index.ts";
 import { InputFeature, Keyboard, ScanCode } from "../src/input/index.ts";
 import { Quat } from "../src/math/index.ts";
@@ -268,5 +284,163 @@ const slot = fiberSlot({ onConflict: "replace" });
     hooks.onFrame(1 / 60, []);
 
     expect(game.world.requireResource(Assets(TextAsset)).get(handle)).toBe("v2-reloaded");
+  });
+
+  it("handles nested generics, type annotations, comments, regex/templates, and ignores local declarations in devTransformUserSource", () => {
+    const complex = `
+/* leading block comment */
+const MapRes: ResourceToken<Map<string, Array<{ id: number }>>> = defineResource<Map<string, Array<{ id: number }>>>("MapRes", () => new Map());
+export const PatternTag = Component.Struct("PatternTag", {
+  // comment with ) paren
+  speed: f32(1.0)
+});
+const RegexRes = defineResource<RegExp>("RegexRes", () => /\\)foo\\(/g);
+const TplRes = defineResource<string>("TplRes", () => \`hello \${(() => "world)")()}\`);
+const A = Component.Tag("A"), B = Component.Tag("B");
+const WrappedParen = (Component.Tag("WrappedParen"));
+const WrappedSatisfies = Component.Tag("WrappedSatisfies") satisfies unknown;
+const WrappedAs = defineResource<number>("WrappedAs", () => 1) as unknown;
+
+function helper() {
+const LocalRes = defineResource<number>("LocalRes", () => 1);
+  if(true) {
+const NestedTag = Component.Tag("NestedTag");
+    return [LocalRes, NestedTag];
+  }
+  return [LocalRes];
+}
+`;
+    const transformed = devTransformUserSource(complex, "src\\game.ts");
+    expect(transformed).toContain(
+      "const MapRes: ResourceToken<Map<string, Array<{ id: number }>>> = globalThis.__partsandpatternsDevBind(\"src/game.ts#MapRes\", () => defineResource<Map<string, Array<{ id: number }>>>(\"MapRes\", () => new Map()))"
+    );
+    expect(transformed).toContain(
+      "export const PatternTag = globalThis.__partsandpatternsDevBind(\"src/game.ts#PatternTag\", () => Component.Struct(\"PatternTag\", {"
+    );
+    expect(transformed).toContain(
+      "const RegexRes = globalThis.__partsandpatternsDevBind(\"src/game.ts#RegexRes\", () => defineResource<RegExp>(\"RegexRes\", () => /\\)foo\\(/g))"
+    );
+    expect(transformed).toContain(
+      "const TplRes = globalThis.__partsandpatternsDevBind(\"src/game.ts#TplRes\", () => defineResource<string>(\"TplRes\", () => `hello ${(() => \"world)\")()}`))"
+    );
+    expect(transformed).toContain(
+      "globalThis.__partsandpatternsDevBind(\"src/game.ts#A\", () => Component.Tag(\"A\"))"
+    );
+    expect(transformed).toContain(
+      "globalThis.__partsandpatternsDevBind(\"src/game.ts#B\", () => Component.Tag(\"B\"))"
+    );
+    expect(transformed).toContain(
+      "const WrappedParen = (globalThis.__partsandpatternsDevBind(\"src/game.ts#WrappedParen\", () => Component.Tag(\"WrappedParen\")));"
+    );
+    expect(transformed).toContain(
+      "const WrappedSatisfies = globalThis.__partsandpatternsDevBind(\"src/game.ts#WrappedSatisfies\", () => Component.Tag(\"WrappedSatisfies\")) satisfies unknown;"
+    );
+    expect(transformed).toContain(
+      "const WrappedAs = globalThis.__partsandpatternsDevBind(\"src/game.ts#WrappedAs\", () => defineResource<number>(\"WrappedAs\", () => 1)) as unknown;"
+    );
+    // Local declarations inside functions must NOT be wrapped even when starting at column 0
+    expect(transformed).not.toContain("src/game.ts#LocalRes");
+    expect(transformed).not.toContain("src/game.ts#NestedTag");
+  });
+
+  it("checks directory prefix boundaries accurately in isPathWithinDir", () => {
+    expect(isPathWithinDir("/proj/src/main.ts", "/proj")).toBe(true);
+    expect(isPathWithinDir("/proj/src/main.ts", "/proj/")).toBe(true);
+    expect(isPathWithinDir("/proj-other/src/main.ts", "/proj")).toBe(false);
+    expect(isPathWithinDir("C:\\proj\\src\\main.ts", "C:\\proj")).toBe(true);
+    expect(isPathWithinDir("C:\\proj-other\\src\\main.ts", "C:\\proj")).toBe(false);
+  });
+
+  it("hot-swaps unnamed systems stably without spurious full resets across shifting system IDs", () => {
+    // Allocate a few unrelated systems to advance nextSystemId
+    system({}, () => {});
+    const g1 = createGame({ mode: "dev" })
+      .insertResource(ScoreRes, { score: 0 })
+      .addSystem(
+        Update,
+        system({ score: mut(ScoreRes) }, ({ score }) => {
+          score.score += 1;
+        })
+      );
+    g1.start();
+    g1.frame(1 / 60);
+    expect(g1.world.requireResource(ScoreRes).score).toBe(1);
+
+    // Advance nextSystemId further before building the reloaded game
+    system({}, () => {});
+    system({}, () => {});
+
+    const g2 = createGame({ mode: "dev" })
+      .addSystem(
+        Update,
+        system({ score: mut(ScoreRes) }, ({ score }) => {
+          score.score += 10;
+        })
+      );
+
+    expect(g1.needsFullResetOnReload(g2)).toBe(false);
+    const res = g1.hotReloadSystems(g2);
+    expect(res.mode).toBe("hot-swap");
+    expect(res.swappedSystems).toBe(1);
+    g1.frame(1 / 60);
+    expect(g1.world.requireResource(ScoreRes).score).toBe(11);
+  });
+
+  it("detects system params, runIf conditions, and ordering changes in needsFullResetOnReload", () => {
+    const AppState = state<"Menu" | "Playing">("AppState", "Menu");
+    const SetA = defineSystemSet("SetA");
+    const SetB = defineSystemSet("SetB");
+
+    // 1. Params change (readonly -> mut, or added query term)
+    const p1 = createGame({ mode: "dev" })
+      .insertResource(ScoreRes, { score: 0 })
+      .addSystem(Update, system({ score: ScoreRes }, () => {}).named("S"));
+    const p2 = createGame({ mode: "dev" })
+      .addSystem(Update, system({ score: mut(ScoreRes) }, () => {}).named("S"));
+    expect(p1.needsFullResetOnReload(p2)).toBe(true);
+
+    const p3 = createGame({ mode: "dev" })
+      .addSystem(Update, system({ score: ScoreRes, c: query({ c: Counter }) }, () => {}).named("S"));
+    expect(p1.needsFullResetOnReload(p3)).toBe(true);
+
+    // 2. runIf condition change (including closure-based inState / notInState / combinators)
+    const c1 = createGame({ mode: "dev" })
+      .use(AppState)
+      .addSystem(Update, system({}, () => {}).named("S").runIf(inState(AppState, "Menu")));
+    const c2 = createGame({ mode: "dev" })
+      .use(AppState)
+      .addSystem(Update, system({}, () => {}).named("S").runIf(inState(AppState, "Playing")));
+    const c3 = createGame({ mode: "dev" })
+      .use(AppState)
+      .addSystem(Update, system({}, () => {}).named("S").runIf(inState(AppState, "Menu")));
+    const c4 = createGame({ mode: "dev" })
+      .use(AppState)
+      .addSystem(Update, system({}, () => {}).named("S").runIf(whenAll(notInState(AppState, "Playing"), whenNot(inState(AppState, "Playing")))));
+    expect(c1.needsFullResetOnReload(c2)).toBe(true);
+    expect(c1.needsFullResetOnReload(c3)).toBe(false);
+    expect(c1.needsFullResetOnReload(c4)).toBe(true);
+
+    // 3. Ordering (.before / .after / .inSet / configureSet) changes
+    const o1A = system({}, () => {}).named("A");
+    const o1B = system({}, () => {}).named("B").after(o1A);
+    const o1 = createGame({ mode: "dev" }).addSystem(Update, o1A).addSystem(Update, o1B);
+
+    const o2A = system({}, () => {}).named("A");
+    const o2B = system({}, () => {}).named("B").before(o2A);
+    const o2 = createGame({ mode: "dev" }).addSystem(Update, o2A).addSystem(Update, o2B);
+    expect(o1.needsFullResetOnReload(o2)).toBe(true);
+
+    const o3A = system({}, () => {}).named("A");
+    const o3B = system({}, () => {}).named("B").after(o3A);
+    const o3 = createGame({ mode: "dev" }).addSystem(Update, o3A).addSystem(Update, o3B);
+    expect(o1.needsFullResetOnReload(o3)).toBe(false);
+
+    const s1 = createGame({ mode: "dev" })
+      .configureSet(Update, SetA, { before: SetB })
+      .addSystem(Update, system({}, () => {}).named("A").inSet(SetA));
+    const s2 = createGame({ mode: "dev" })
+      .configureSet(Update, SetA, { after: SetB })
+      .addSystem(Update, system({}, () => {}).named("A").inSet(SetA));
+    expect(s1.needsFullResetOnReload(s2)).toBe(true);
   });
 });

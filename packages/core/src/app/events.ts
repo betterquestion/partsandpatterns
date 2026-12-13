@@ -42,6 +42,26 @@ export class Events<T = unknown> {
     return { items, nextCursor: cursor };
   }
 
+  _hasUnreadSince(lastSeq: number): boolean {
+    if(this.current.length > 0 && this.current[this.current.length - 1]!.seq > lastSeq) {
+      return true;
+    }
+    if(this.previous.length > 0 && this.previous[this.previous.length - 1]!.seq > lastSeq) {
+      return true;
+    }
+    return false;
+  }
+
+  _latestSeq(): number {
+    if(this.current.length > 0) {
+      return this.current[this.current.length - 1]!.seq;
+    }
+    if(this.previous.length > 0) {
+      return this.previous[this.previous.length - 1]!.seq;
+    }
+    return this.nextSeq - 1;
+  }
+
   swapBuffers(): void {
     this.previous = this.current;
     this.current = [];
@@ -84,8 +104,14 @@ export class EventReader<T = unknown> implements Iterable<T> {
   }
 
   isEmpty(): boolean {
-    const { items } = this.store._readSince(this.cursorSeq);
-    return items.length === 0;
+    return !this.store._hasUnreadSince(this.cursorSeq);
+  }
+
+  clear(): void {
+    const latest = this.store._latestSeq();
+    if(latest > this.cursorSeq) {
+      this.cursorSeq = latest;
+    }
   }
 
   [Symbol.iterator](): IterableIterator<T> {
