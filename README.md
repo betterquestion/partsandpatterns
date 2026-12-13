@@ -10,10 +10,10 @@ Install the `.tgz` asset from a [GitHub release](https://github.com/betterquesti
 
 | Document | Scope |
 | :--- | :--- |
-| [ecs-and-app.md](./ecs-and-app.md) | ECS storage, Required Components, Scheduling, States, Events, Time, Fibers, Error Handling |
-| [native-and-platform.md](./native-and-platform.md) | `quickjs-ng`, zero-copy native bulk systems, C↔TS ABI codegen, SDL3 ecosystem, `fetch`/HTTP, Hot-Reload |
-| [math-assets-input.md](./math-assets-input.md) | `partsandpatterns/math`, Unified 3D `Transform` hierarchy, `AssetServer`/`Handle<T>`, Multi-device Input & Action Mapping |
-| [rendering-and-subsystems.md](./rendering-and-subsystems.md) | ECS-driven Render Graph, WGSL shader pipeline, Audio, UI/Text, Physics, Animation, Scenes & Gizmos |
+| [ecs-and-app.md](./.docs/ecs-and-app.md) | ECS storage, Required Components, Scheduling, States, Events, Time, Fibers, Error Handling |
+| [native-and-platform.md](./.docs/native-and-platform.md) | `quickjs-ng`, zero-copy native bulk systems, C↔TS ABI codegen, SDL3 ecosystem, `fetch`/HTTP, Hot-Reload |
+| [math-assets-input.md](./.docs/math-assets-input.md) | `partsandpatterns/math`, Unified 3D `Transform` hierarchy, `AssetServer`/`Handle<T>`, Multi-device Input & Action Mapping |
+| [rendering-and-subsystems.md](./.docs/rendering-and-subsystems.md) | ECS-driven Render Graph, WGSL shader pipeline, Audio, UI/Text, Physics, Animation, Scenes & Gizmos |
 
 ---
 
@@ -24,62 +24,102 @@ Install the `.tgz` asset from a [GitHub release](https://github.com/betterquesti
 | **JS Runtime** | `quickjs-ng` (no JIT) | Console-legal (PS/Xbox/Switch/iOS prohibit `W^X` JIT), tiny binary, deterministic memory, native `Promise`/`async`/`await`. |
 | **Performance Model** | TS SoA ECS + Zero-Copy Native Bulk Systems | Gameplay logic runs in TypeScript; heavy per-entity bulk loops (transform propagation, culling, render extraction, physics, skinning) read/write the ECS's shared `ArrayBuffer` columns directly in C/C++. |
 | **Packaging** | Single `partsandpatterns/*` core + optional `@partsandpatterns/<extra>` | Subpath exports (`partsandpatterns/ecs`, `partsandpatterns/render`, etc.) keep core lockstep-versioned and tree-shakable; heavy native addons (e.g., `@partsandpatterns/physics-3d`) install independently. |
-| **Native Libraries** | SDL3 ecosystem + pure-C specialty libs | `SDL3`, `SDL3_shadercross`, `SDL3_image`, `SDL3_ttf`, `SDL3_mixer` keep OS/console porting unified; `libcurl`, `cgltf`, `Box2D v3`, `Box3D`, `Clay` fill non-SDL domains. |
-| **Shader Language** | **WGSL** (compiled at build/dev time) | Modern, WebGPU-aligned; compiled via `naga` → SPIR-V / MSL / DXIL / HLSL on the dev machine so every desktop, mobile, and console target receives native shader bytecode. |
+| **Native Libraries** | SDL3 + pure-C specialty libs (shipped) & planned extensions | Shipped host (`packages/native/CMakeLists.txt`): `quickjs-ng`, `SDL3`, `SDL3_image` (STB PNG/JPG/BMP/TGA), `cgltf`, and optional `libcurl`, plus in-tree `SDL_AudioStream` audio mixing and ECS UI/bitmap text. Shipped physics plugins: `Box2D v3` and `Box3D`. Planned: `SDL3_shadercross`, `SDL3_ttf`, `SDL3_mixer`, `Clay`. |
+| **Shader Language** | **WGSL** (compiled at build/dev time) | Modern, WebGPU-aligned; compiled via `naga` CLI → SPIR-V today (`packages/native/scripts/compile-shaders.ts`), with `SDL3_shadercross` planned for MSL / DXIL / HLSL targets. |
 | **Transforms** | Unified 3D `Transform` + `GlobalTransform` | 2D lives on the XY plane using Z for depth/layering; one hierarchy system (`ChildOf`) serves 2D, 3D, and cameras. |
 | **ECS Ergonomics** | `requires` (Required Components) + typed bundles | Prevents silent "missing sibling component" bugs and gives full IDE autocomplete for built-in options while staying 100% pure ECS underneath. |
 | **Targets** | Desktop-first (Linux, Windows, macOS), console-safe ABI | All OS/hardware/network access sits behind thin platform capabilities so console SDK adapters drop in cleanly later. |
+
+### Native Dependencies (Shipped vs. Planned)
+
+| Component | Status | Where / Notes |
+| :--- | :--- | :--- |
+| `quickjs-ng` (v0.9.0) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` |
+| `SDL3` (3.2.30) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (window, GPU, input, `SDL_AudioStream`) |
+| `SDL3_image` (3.2.6) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (built-in STB PNG/JPG/BMP/TGA decoders) |
+| `cgltf` (v1.9) | Shipped | Header-only glTF 2.0 / GLB parser fetched in `packages/native/CMakeLists.txt` |
+| `libcurl` | Shipped (optional) | Discovered via `find_package(CURL QUIET)` in `packages/native/CMakeLists.txt` for native HTTP |
+| `naga` CLI | Shipped (build tool) | Compiles WGSL shaders to embedded SPIR-V in `packages/native/scripts/compile-shaders.ts` |
+| `Box2D v3` (v3.1.1) | Shipped (addon) | Fetched & linked in `packages/physics-2d/CMakeLists.txt` (`@partsandpatterns/physics-2d`) |
+| `Box3D` (v0.1.0) | Shipped (addon) | Fetched & linked in `packages/physics-3d/CMakeLists.txt` (`@partsandpatterns/physics-3d`) |
+| `SDL3_shadercross` | Planned | Cross-compiling WGSL/SPIR-V shaders to MSL, DXIL, and HLSL beyond Vulkan SPIR-V |
+| `SDL3_ttf` | Planned | TrueType/OpenType text shaping (current UI uses an in-tree bitmap font renderer in `packages/core/src/ui/`) |
+| `SDL3_mixer` | Planned | Codec/streaming audio mixer (current audio uses an in-tree `SDL_AudioStream` mixer in `packages/native/src/audio_mixer.c`) |
+| `Clay` | Planned | Native C UI layout engine (current UI uses an in-tree TypeScript flexbox layout engine in `packages/core/src/ui/`) |
 
 ---
 
 ## Package & Module Topology
 
-Core ships as a single package (`partsandpatterns`, with subpath exports) while enforcing strict one-way internal module boundaries via linter import rules:
+Core ships as a single package (`partsandpatterns`, with subpath exports) while enforcing strict one-way internal module boundaries via `scripts/check-boundaries.ts` (`ALLOWED_DEPS`):
 
 ```mermaid
 flowchart TD
     math["partsandpatterns/math"]
     ecs["partsandpatterns/ecs"]
-    app["partsandpatterns/app"]
+    time["partsandpatterns/time"]
     platform["partsandpatterns/platform"]
-    assets["partsandpatterns/assets"]
+    native["partsandpatterns/native"]
+    cli["partsandpatterns/cli"]
+    app["partsandpatterns/app"]
     transform["partsandpatterns/transform"]
+    assets["partsandpatterns/assets"]
     input["partsandpatterns/input"]
     render["partsandpatterns/render"]
     audio["partsandpatterns/audio"]
     ui["partsandpatterns/ui"]
+    animation["partsandpatterns/animation"]
     diag["partsandpatterns/diagnostics"]
 
     ecs --> math
+    time --> ecs
+    platform --> ecs
+    native --> platform
+    cli --> native
     app --> ecs
+    app --> time
     app --> platform
-    assets --> app
     transform --> app
     transform --> math
+    assets --> app
+    assets --> platform
     input --> app
+    input --> math
     input --> platform
     render --> app
     render --> assets
     render --> transform
+    render --> platform
     audio --> app
     audio --> assets
     audio --> transform
+    audio --> platform
     ui --> app
     ui --> input
     ui --> render
+    ui --> transform
+    ui --> platform
+    animation --> app
+    animation --> time
+    animation --> assets
+    animation --> transform
+    animation --> render
     diag --> app
+    diag --> time
     diag --> render
 ```
 
+*(Note: `cli` provides the `partsandpatterns` CLI binary and the `partsandpatterns/config` subpath export. Transitive `ecs`/`math` edges permitted by `ALLOWED_DEPS` in `scripts/check-boundaries.ts` are omitted where implied by `app` for readability.)*
+
 ### Optional Addon Packages (`@partsandpatterns/*`)
 Heavy or specialized subsystems ship as separate packages depending only on `partsandpatterns` (and loading via the native plugin ABI when they include C/C++ libraries):
-- `@partsandpatterns/physics-2d` (Box2D v3)
-- `@partsandpatterns/physics-3d` (Box3D)
-- `@partsandpatterns/net` (ENet / GameNetworkingSockets)
-- `@partsandpatterns/editor` (Inspector, scene gizmos, profiler UI)
+- `@partsandpatterns/physics-2d` (Box2D v3) — shipped in `packages/physics-2d`
+- `@partsandpatterns/physics-3d` (Box3D) — shipped in `packages/physics-3d`
+- `@partsandpatterns/net` (ENet / GameNetworkingSockets) — planned
+- `@partsandpatterns/editor` (Inspector, scene gizmos, profiler UI) — planned
 
 ### Headless Invariant
-Everything above `partsandpatterns/platform` (`math`, `ecs`, `app`, `transform`, `assets`, `input`, and game logic) **must run headless in unit tests** with zero native binary, window, or GPU required.
+Everything outside the native host adapters (`platform/native-host.ts`, `native`, and `cli`) — including `math`, `ecs`, `time`, `app`, `transform`, `assets`, `input`, `render`, `audio`, `ui`, `animation`, `diagnostics`, and game logic — **must run headless in unit tests** with zero native binary, window, or GPU required.
 
 ---
 
@@ -87,59 +127,102 @@ Everything above `partsandpatterns/platform` (`math`, `ecs`, `app`, `transform`,
 
 1. **M1 — Kernel & Runtime Foundation:** Generational `ecs`, `app` schedules/states/events/errors, multi-clock `time`, preamble-free `fibers`, `math` + `transform` hierarchy.
 2. **M2 — Platform, Assets & Input:** Schema-generated C↔TS ABI, `quickjs-ng` host, `platform.fs` + `platform.http` (`fetch`), `AssetServer` + `Handle<T>`, Mouse/Keyboard/Gamepad/Text/ActionMap.
-3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** `naga` + `SDL3_shadercross` WGSL toolchain, Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
-4. **M4 — Audio, UI & Hot-Reload:** `SDL3_mixer` audio plugin, ECS UI tree + `Clay`/`Yoga` + `SDL3_ttf`, asset & system hot-reload in dev mode.
+3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** `naga` WGSL → SPIR-V toolchain (with `SDL3_shadercross` planned for additional backends), Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
+4. **M4 — Audio, UI & Hot-Reload:** In-tree `SDL_AudioStream` audio plugin (`SDL3_mixer` planned), ECS UI tree + in-tree layout/bitmap text (`Clay` / `SDL3_ttf` planned), asset & system hot-reload in dev mode.
 5. **M5 — Physics, Animation & Sample Games:** Native plugin ABI + `partsandpatterns.config.ts` loading, `@partsandpatterns/physics-2d` (Box2D v3) & `@partsandpatterns/physics-3d` (Box3D), `partsandpatterns/animation` (easing, Fiber tweens, 2D sprites, 3D glTF skeletal/keyframe), playable 2D & 3D sample games. *(Scenes & serialization deferred.)*
+
+---
+
+## Examples
+
+### Build Prerequisites (from a source checkout)
+
+1. Install workspace dependencies: `bun install`
+2. Build the native host: `bun run build:native`
+   - Requires **CMake 3.22+**, a **C11** compiler, the **`naga` CLI** (`cargo install naga-cli --locked`), and a **Vulkan driver** at runtime.
+3. Build the physics plugins (for examples using `@partsandpatterns/physics-2d` or `@partsandpatterns/physics-3d`): `bun run build:physics`
+   - Requires a **C11** compiler (Box2D v3) and a **C17** compiler (Box3D).
+   - Alternatively, run `bun run build` to build the native host, both physics plugins, and typecheck `partsandpatterns` in one command.
+
+### Committed Examples
+
+| Example | Command | Prerequisites | Highlights |
+| :--- | :--- | :--- | :--- |
+| [basic](./examples/basic) | `bun run example:basic` | `build:native` | 3D spinning cube hierarchy, PBR lighting/shadows, orbit camera, Fibers, gizmos |
+| [solar-system](./examples/solar-system) | `bun run example:solar-system` | `build:native` | Hierarchical `ChildOf` orbital transforms, time controls, orbital gizmos |
+| [sprites-2d](./examples/sprites-2d) | `bun run example:sprites-2d` | `build:native` | 2D `Camera2D` sprites, `ActionMap` input, fixed-timestep movement, Fibers |
+| [materials-gallery](./examples/materials-gallery) | `bun run example:materials-gallery` | `build:native` | PBR metallic/roughness sphere grid, `State` lighting moods (`OnEnter`), dynamic accent light |
+| [ui-audio](./examples/ui-audio) | `bun run example:ui-audio` | `build:native` | Interactive ECS UI layout/buttons/text and procedural + spatial audio |
+| [platformer-2d](./examples/platformer-2d) | `bun run example:platformer-2d` | `build:native`, `build:physics` | 2D platformer using `@partsandpatterns/physics-2d` (Box2D v3), sprite animations, audio |
+| [marble-3d](./examples/marble-3d) | `bun run example:marble-3d` | `build:native`, `build:physics` | 3D marble arena using `@partsandpatterns/physics-3d` (Box3D), 3D keyframe animation, spatial audio |
+| [match-3](./examples/match-3) | `bun run example:match-3` | `build:native` | 2D Match-3 puzzle game with bundled Kenney sprites, UI, easing animations, audio |
+| [rally-racer-3d](./examples/rally-racer-3d) | `bun run example:rally-racer-3d` | `build:native` | 3D rally racer with bundled Kenney GLB models, HUD UI, spatial audio |
+| [island-hopper-3d](./examples/island-hopper-3d) | `bun run example:island-hopper-3d` | `build:native`, `build:physics` | 3D platformer with bundled Kenney GLB models, `@partsandpatterns/physics-3d` (Box3D), Fibers, UI |
 
 ---
 
 ## North-Star Example
 
-This minimal game defines the target ergonomics for M1–M3:
+This minimal 3D game uses currently shipped public APIs *(a convenience `DefaultFeatures` bundle is tracked in [#27](https://github.com/betterquestion/partsandpatterns/issues/27))*:
 
 ```ts
-import { Component, createGame, DefaultFeatures, mut, query, Startup, system, Update } from "partsandpatterns";
-import { AssetServer } from "partsandpatterns/assets";
+import { createGame, Startup, system, Update } from "partsandpatterns/app";
+import { AssetFeature, AssetServer } from "partsandpatterns/assets";
+import { Commands, Component, mut, query } from "partsandpatterns/ecs";
 import { Color, Quat } from "partsandpatterns/math";
-import { camera3D, DirectionalLight, Mesh, Mesh3D, MeshMaterial, StandardMaterial } from "partsandpatterns/render";
+import {
+  camera3D,
+  createCubeMesh,
+  DirectionalLight,
+  Material,
+  Mesh,
+  Mesh3D,
+  MeshMaterial,
+  RenderFeature,
+  StandardMaterial
+} from "partsandpatterns/render";
 import { Time } from "partsandpatterns/time";
-import { Transform } from "partsandpatterns/transform";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
 
 const Spin = Component.Tag("Spin");
 
 const setup = system({ assets: AssetServer, commands: Commands }, ({ assets, commands }) => {
   commands.spawn(
-    ...camera3D({
+    camera3D({
       transform: Transform.fromXYZ(0, 3, 6).lookingAt(0, 0, 0),
       projection: { type: "perspective", fovY: 0.75 },
       bloom: { intensity: 0.25 },
-      tonemapping: "aces",
-    }),
+      tonemapping: "aces"
+    })
   );
 
   commands.spawn(
     DirectionalLight({ color: Color.srgb(1, 0.96, 0.9), illuminance: 10_000, shadows: true }),
-    Transform.lookingAt(-0.4, -1, -0.5),
+    Transform.lookingAt(-0.4, -1, -0.5)
   );
 
   commands.spawn(
     Spin,
-    Mesh3D({ mesh: assets.load(Mesh, "models/cube.glb#Mesh0") }),
-    MeshMaterial({ material: assets.add(StandardMaterial({ baseColor: Color.hex(0x3b82f6), roughness: 0.4 })) }),
+    Mesh3D({ mesh: assets.add(Mesh, createCubeMesh(1.4)) }),
+    MeshMaterial({
+      material: assets.add(Material, StandardMaterial({ baseColor: Color.hex(0x3b82f6), roughness: 0.4 }))
+    })
   );
 });
 
 const rotate = system(
   { time: Time, spinners: query({ transform: mut(Transform) }).where(Spin) },
   ({ time, spinners }) => {
-    for (const [, { transform }] of spinners) {
+    for(const [, { transform }] of spinners) {
       transform.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta));
     }
-  },
+  }
 );
 
 export default createGame()
-  .use(DefaultFeatures)
+  .use(AssetFeature)
+  .use(TransformFeature)
+  .use(RenderFeature)
   .addSystem(Startup, setup)
   .addSystem(Update, rotate);
 ```
