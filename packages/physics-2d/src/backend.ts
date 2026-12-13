@@ -28,6 +28,24 @@ export interface BodyCreateDesc2D {
   readonly maskBits: number
 }
 
+export interface BodyUpdateDesc2D {
+  readonly type: BodyType2D,
+  readonly fixedRotation: boolean,
+  readonly linearDamping: number,
+  readonly angularDamping: number,
+  readonly gravityScale: number,
+  readonly shapeKind: ShapeKind2D,
+  readonly p0: number,
+  readonly p1: number,
+  readonly friction: number,
+  readonly restitution: number,
+  readonly density: number,
+  readonly isSensor: boolean,
+  readonly categoryBits: number,
+  readonly maskBits: number,
+  readonly recreateShape: boolean
+}
+
 export interface SyncedBody2D {
   readonly handle: number,
   readonly x: number,
@@ -63,12 +81,21 @@ export interface RaycastHit2D {
 export interface Physics2DBackend {
   readonly kind: "box2d" | "headless",
   createBody(desc: BodyCreateDesc2D): number,
+  updateBody(handle: number, desc: BodyUpdateDesc2D): void,
   destroyBody(handle: number): void,
   setBodyState(handle: number, x: number, y: number, angle: number, vx: number, vy: number, angularVelocity: number): void,
   applyImpulse(handle: number, ix: number, iy: number): void,
   stepAndSync(dt: number, subSteps: number): StepResult2D,
-  raycast(ox: number, oy: number, dx: number, dy: number, maxDist: number, maskBits: number): RaycastHit2D | null,
-  overlapPoint(px: number, py: number, maskBits: number): Entity[],
+  raycast(
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    maxDist: number,
+    maskBits: number,
+    includeSensors?: boolean
+  ): RaycastHit2D | null,
+  overlapPoint(px: number, py: number, maskBits: number, includeSensors?: boolean): Entity[],
   destroy(): void
 }
 
@@ -81,6 +108,10 @@ const OP_APPLY_IMPULSE = 6;
 const OP_STEP_AND_SYNC = 7;
 const OP_RAYCAST = 8;
 const OP_OVERLAP_POINT = 9;
+const OP_UPDATE_BODY = 10;
+const OP_READ_PENDING_STEP = 11;
+
+const ERR_BUFFER_TOO_SMALL = -5;
 
 export class NativeBox2DBackend implements Physics2DBackend {
   readonly kind = "box2d" as const;
@@ -88,11 +119,20 @@ export class NativeBox2DBackend implements Physics2DBackend {
   private readonly worldId: number;
   private readonly cmdBuf = new ArrayBuffer(128);
   private readonly cmdView = new DataView(this.cmdBuf);
-  private readonly outBuf = new ArrayBuffer(256 * 1024);
-  private readonly outView = new DataView(this.outBuf);
+  private outBuf: ArrayBuffer;
+  private outView: DataView;
+  private destroyed = false;
 
-  constructor(addons: NativeHostAddonsBinding, gravityX: number, gravityY: number) {
+  constructor(
+    addons: NativeHostAddonsBinding,
+    gravityX: number,
+    gravityY: number,
+    initialOutBufBytes = 256 * 1024
+  ) {
     this.addons = addons;
+    const cap = Math.max(64, initialOutBufBytes);
+    this.outBuf = new ArrayBuffer(cap);
+    this.outView = new DataView(this.outBuf);
     this.cmdView.setFloat32(0, gravityX, true);
     this.cmdView.setFloat32(4, gravityY, true);
     const n = this.addons.invoke("physics2d", OP_CREATE_WORLD, new Uint8Array(this.cmdBuf, 0, 8), this.outBuf);
@@ -100,6 +140,18 @@ export class NativeBox2DBackend implements Physics2DBackend {
       throw new Error(`Box2D OP_CREATE_WORLD failed (code ${n})`);
     }
     this.worldId = this.outView.getUint32(0, true);
+  }
+
+  private growOutBuf(requiredBytes: number): void {
+    const nextCap = Math.max(requiredBytes, this.outBuf.byteLength * 2);
+    this.outBuf = new ArrayBuffer(nextCap);
+    this.outView = new DataView(this.outBuf);
+  }
+
+  private assertOk(opName: string, rc: number): void {
+    if(rc < 0) {
+      throw new Error(`Box2D ${opName} failed (code ${rc})`);
+    }
   }
 
   createBody(desc: BodyCreateDesc2D): number {
@@ -133,9 +185,32 @@ export class NativeBox2DBackend implements Physics2DBackend {
     return this.outView.getUint32(0, true);
   }
 
+  updateBody(handle: number, desc: BodyUpdateDesc2D): void {
+    const v = this.cmdView;
+    v.setUint32(0, handle, true);
+    v.setUint32(4, desc.type === "static" ? 0 : desc.type === "kinematic" ? 1 : 2, true);
+    v.setUint32(8, desc.fixedRotation ? 1 : 0, true);
+    v.setFloat32(12, desc.linearDamping, true);
+    v.setFloat32(16, desc.angularDamping, true);
+    v.setFloat32(20, desc.gravityScale, true);
+    v.setUint32(24, desc.shapeKind === "circle" ? 1 : desc.shapeKind === "capsule" ? 2 : 0, true);
+    v.setFloat32(28, desc.p0, true);
+    v.setFloat32(32, desc.p1, true);
+    v.setFloat32(36, desc.friction, true);
+    v.setFloat32(40, desc.restitution, true);
+    v.setFloat32(44, desc.density, true);
+    v.setUint32(48, desc.isSensor ? 1 : 0, true);
+    v.setUint32(52, desc.categoryBits >>> 0, true);
+    v.setUint32(56, desc.maskBits >>> 0, true);
+    v.setUint32(60, desc.recreateShape ? 1 : 0, true);
+    const rc = this.addons.invoke("physics2d", OP_UPDATE_BODY, new Uint8Array(this.cmdBuf, 0, 64), null);
+    this.assertOk("OP_UPDATE_BODY", rc);
+  }
+
   destroyBody(handle: number): void {
     this.cmdView.setUint32(0, handle, true);
-    this.addons.invoke("physics2d", OP_DESTROY_BODY, new Uint8Array(this.cmdBuf, 0, 4), null);
+    const rc = this.addons.invoke("physics2d", OP_DESTROY_BODY, new Uint8Array(this.cmdBuf, 0, 4), null);
+    this.assertOk("OP_DESTROY_BODY", rc);
   }
 
   setBodyState(
@@ -155,7 +230,8 @@ export class NativeBox2DBackend implements Physics2DBackend {
     v.setFloat32(16, vx, true);
     v.setFloat32(20, vy, true);
     v.setFloat32(24, angularVelocity, true);
-    this.addons.invoke("physics2d", OP_SET_BODY_STATE, new Uint8Array(this.cmdBuf, 0, 28), null);
+    const rc = this.addons.invoke("physics2d", OP_SET_BODY_STATE, new Uint8Array(this.cmdBuf, 0, 28), null);
+    this.assertOk("OP_SET_BODY_STATE", rc);
   }
 
   applyImpulse(handle: number, ix: number, iy: number): void {
@@ -163,7 +239,8 @@ export class NativeBox2DBackend implements Physics2DBackend {
     v.setUint32(0, handle, true);
     v.setFloat32(4, ix, true);
     v.setFloat32(8, iy, true);
-    this.addons.invoke("physics2d", OP_APPLY_IMPULSE, new Uint8Array(this.cmdBuf, 0, 12), null);
+    const rc = this.addons.invoke("physics2d", OP_APPLY_IMPULSE, new Uint8Array(this.cmdBuf, 0, 12), null);
+    this.assertOk("OP_APPLY_IMPULSE", rc);
   }
 
   stepAndSync(dt: number, subSteps: number): StepResult2D {
@@ -171,9 +248,15 @@ export class NativeBox2DBackend implements Physics2DBackend {
     v.setUint32(0, this.worldId, true);
     v.setFloat32(4, dt, true);
     v.setUint32(8, subSteps, true);
-    const n = this.addons.invoke("physics2d", OP_STEP_AND_SYNC, new Uint8Array(this.cmdBuf, 0, 12), this.outBuf);
+    let n = this.addons.invoke("physics2d", OP_STEP_AND_SYNC, new Uint8Array(this.cmdBuf, 0, 12), this.outBuf);
+    if(n === ERR_BUFFER_TOO_SMALL) {
+      const required = this.outView.getUint32(0, true);
+      this.growOutBuf(required);
+      v.setUint32(0, this.worldId, true);
+      n = this.addons.invoke("physics2d", OP_READ_PENDING_STEP, new Uint8Array(this.cmdBuf, 0, 4), this.outBuf);
+    }
     if(n < 20) {
-      return { bodies: [], contactBegins: [], contactEnds: [], sensorBegins: [], sensorEnds: [] };
+      throw new Error(`Box2D OP_STEP_AND_SYNC failed (code ${n})`);
     }
     const o = this.outView;
     const bodyCount = o.getUint32(0, true);
@@ -216,15 +299,29 @@ export class NativeBox2DBackend implements Physics2DBackend {
     return { bodies, contactBegins, contactEnds, sensorBegins, sensorEnds };
   }
 
-  raycast(ox: number, oy: number, dx: number, dy: number, maxDist: number, maskBits: number): RaycastHit2D | null {
+  raycast(
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    maxDist: number,
+    maskBits: number,
+    includeSensors = false
+  ): RaycastHit2D | null {
+    const len = Math.hypot(dx, dy);
+    if(len < 1e-8 || maxDist <= 0) return null;
+    const ndx = dx / len;
+    const ndy = dy / len;
     const v = this.cmdView;
     v.setUint32(0, this.worldId, true);
     v.setFloat32(4, ox, true);
     v.setFloat32(8, oy, true);
-    v.setFloat32(12, dx * maxDist, true);
-    v.setFloat32(16, dy * maxDist, true);
+    v.setFloat32(12, ndx * maxDist, true);
+    v.setFloat32(16, ndy * maxDist, true);
     v.setUint32(20, maskBits >>> 0, true);
+    v.setUint32(24, includeSensors ? 1 : 0, true);
     const n = this.addons.invoke("physics2d", OP_RAYCAST, new Uint8Array(this.cmdBuf, 0, 28), this.outBuf);
+    this.assertOk("OP_RAYCAST", n);
     if(n < 4 || this.outView.getUint32(0, true) === 0) return null;
     return {
       entity: this.outView.getFloat64(4, true) as unknown as Entity,
@@ -236,13 +333,20 @@ export class NativeBox2DBackend implements Physics2DBackend {
     };
   }
 
-  overlapPoint(px: number, py: number, maskBits: number): Entity[] {
+  overlapPoint(px: number, py: number, maskBits: number, includeSensors = false): Entity[] {
     const v = this.cmdView;
     v.setUint32(0, this.worldId, true);
     v.setFloat32(4, px, true);
     v.setFloat32(8, py, true);
     v.setUint32(12, maskBits >>> 0, true);
-    const n = this.addons.invoke("physics2d", OP_OVERLAP_POINT, new Uint8Array(this.cmdBuf, 0, 16), this.outBuf);
+    v.setUint32(16, includeSensors ? 1 : 0, true);
+    let n = this.addons.invoke("physics2d", OP_OVERLAP_POINT, new Uint8Array(this.cmdBuf, 0, 20), this.outBuf);
+    if(n === ERR_BUFFER_TOO_SMALL) {
+      const required = this.outView.getUint32(0, true);
+      this.growOutBuf(required);
+      n = this.addons.invoke("physics2d", OP_OVERLAP_POINT, new Uint8Array(this.cmdBuf, 0, 20), this.outBuf);
+    }
+    this.assertOk("OP_OVERLAP_POINT", n);
     if(n < 4) return [];
     const count = this.outView.getUint32(0, true);
     const hits: Entity[] = [];
@@ -253,8 +357,11 @@ export class NativeBox2DBackend implements Physics2DBackend {
   }
 
   destroy(): void {
+    if(this.destroyed) return;
+    this.destroyed = true;
     this.cmdView.setUint32(0, this.worldId, true);
-    this.addons.invoke("physics2d", OP_DESTROY_WORLD, new Uint8Array(this.cmdBuf, 0, 4), null);
+    const rc = this.addons.invoke("physics2d", OP_DESTROY_WORLD, new Uint8Array(this.cmdBuf, 0, 4), null);
+    this.assertOk("OP_DESTROY_WORLD", rc);
   }
 }
 
@@ -270,6 +377,7 @@ interface HeadlessBody2D {
   angularVelocity: number,
   fixedRotation: boolean,
   linearDamping: number,
+  angularDamping: number,
   gravityScale: number,
   hx: number,
   hy: number,
@@ -281,6 +389,16 @@ interface HeadlessBody2D {
   maskBits: number
 }
 
+function computeExtents2D(shapeKind: ShapeKind2D, p0: number, p1: number): { hx: number, hy: number } {
+  const hx = Math.max(0.001, p0);
+  const hy = shapeKind === "circle"
+    ? Math.max(0.001, p0)
+    : shapeKind === "capsule"
+      ? Math.max(0.001, p0 + p1)
+      : Math.max(0.001, p1);
+  return { hx, hy };
+}
+
 /** Deterministic pure-TS 2D physics backend for headless unit tests without the native host. */
 export class HeadlessPhysics2DBackend implements Physics2DBackend {
   readonly kind = "headless" as const;
@@ -288,22 +406,28 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
   private readonly gy: number;
   private readonly bodies = new Map<number, HeadlessBody2D>();
   private nextHandle = 1;
-  private prevContacts = new Set<string>();
-  private prevSensors = new Set<string>();
+  private prevContacts = new Map<string, EntityPair2D>();
+  private prevSensors = new Map<string, EntityPair2D>();
 
   constructor(gravityX: number, gravityY: number) {
     this.gx = gravityX;
     this.gy = gravityY;
   }
 
+  private allocateHandle(): number {
+    let handle = this.nextHandle;
+    do {
+      handle = (handle + 1) >>> 0;
+      if(handle === 0) handle = 1;
+    } while(this.bodies.has(handle));
+    const result = this.nextHandle === 0 ? 1 : this.nextHandle;
+    this.nextHandle = handle;
+    return result;
+  }
+
   createBody(desc: BodyCreateDesc2D): number {
-    const handle = this.nextHandle++;
-    const hx = desc.shapeKind === "circle" ? Math.max(0.001, desc.p0) : Math.max(0.001, desc.p0);
-    const hy = desc.shapeKind === "circle"
-      ? Math.max(0.001, desc.p0)
-      : desc.shapeKind === "capsule"
-        ? Math.max(0.001, desc.p0 + desc.p1)
-        : Math.max(0.001, desc.p1);
+    const handle = this.allocateHandle();
+    const { hx, hy } = computeExtents2D(desc.shapeKind, desc.p0, desc.p1);
     const area = 4 * hx * hy;
     const mass = desc.type === "dynamic" ? Math.max(0.01, area * Math.max(0.01, desc.density)) : 0;
     this.bodies.set(handle, {
@@ -318,6 +442,7 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
       angularVelocity: desc.angularVelocity,
       fixedRotation: desc.fixedRotation,
       linearDamping: desc.linearDamping,
+      angularDamping: desc.angularDamping,
       gravityScale: desc.gravityScale,
       hx,
       hy,
@@ -329,6 +454,27 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
       maskBits: desc.maskBits >>> 0
     });
     return handle;
+  }
+
+  updateBody(handle: number, desc: BodyUpdateDesc2D): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
+    const { hx, hy } = computeExtents2D(desc.shapeKind, desc.p0, desc.p1);
+    const area = 4 * hx * hy;
+    const mass = desc.type === "dynamic" ? Math.max(0.01, area * Math.max(0.01, desc.density)) : 0;
+    b.type = desc.type;
+    b.fixedRotation = desc.fixedRotation;
+    b.linearDamping = desc.linearDamping;
+    b.angularDamping = desc.angularDamping;
+    b.gravityScale = desc.gravityScale;
+    b.hx = hx;
+    b.hy = hy;
+    b.friction = desc.friction;
+    b.restitution = desc.restitution;
+    b.invMass = mass > 0 ? 1 / mass : 0;
+    b.isSensor = desc.isSensor;
+    b.categoryBits = desc.categoryBits >>> 0;
+    b.maskBits = desc.maskBits >>> 0;
   }
 
   destroyBody(handle: number): void {
@@ -361,84 +507,103 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     b.vy += iy * b.invMass;
   }
 
-  stepAndSync(dt: number, _subSteps: number): StepResult2D {
+  stepAndSync(dt: number, subSteps: number): StepResult2D {
     const list = [...this.bodies.values()];
-    for(const b of list) {
-      if(b.type === "dynamic") {
-        b.vx += this.gx * b.gravityScale * dt;
-        b.vy += this.gy * b.gravityScale * dt;
-        const damp = Math.max(0, 1 - b.linearDamping * dt);
-        b.vx *= damp;
-        b.vy *= damp;
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-        if(!b.fixedRotation) b.angle += b.angularVelocity * dt;
-      } else if(b.type === "kinematic") {
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-        b.angle += b.angularVelocity * dt;
+    const steps = Math.max(1, subSteps);
+    const stepDt = dt / steps;
+    const currContacts = new Map<string, EntityPair2D>();
+    const currSensors = new Map<string, EntityPair2D>();
+
+    for(let s = 0; s < steps; s++) {
+      for(const b of list) {
+        if(b.type === "dynamic") {
+          b.vx += this.gx * b.gravityScale * stepDt;
+          b.vy += this.gy * b.gravityScale * stepDt;
+          const damp = Math.max(0, 1 - b.linearDamping * stepDt);
+          b.vx *= damp;
+          b.vy *= damp;
+          const angDamp = Math.max(0, 1 - b.angularDamping * stepDt);
+          b.angularVelocity *= angDamp;
+          b.x += b.vx * stepDt;
+          b.y += b.vy * stepDt;
+          if(!b.fixedRotation) b.angle += b.angularVelocity * stepDt;
+        } else if(b.type === "kinematic") {
+          b.x += b.vx * stepDt;
+          b.y += b.vy * stepDt;
+          b.angle += b.angularVelocity * stepDt;
+        }
       }
-    }
 
-    const currContacts = new Set<string>();
-    const currSensors = new Set<string>();
-    const pairLookup = new Map<string, EntityPair2D>();
+      for(let i = 0; i < list.length; i++) {
+        const a = list[i]!;
+        for(let j = i + 1; j < list.length; j++) {
+          const b = list[j]!;
+          if(a.isSensor && b.isSensor) continue;
+          if(a.invMass === 0 && b.invMass === 0 && !a.isSensor && !b.isSensor) continue;
+          if((a.categoryBits & b.maskBits) === 0 || (b.categoryBits & a.maskBits) === 0) continue;
 
-    for(let i = 0; i < list.length; i++) {
-      const a = list[i]!;
-      for(let j = i + 1; j < list.length; j++) {
-        const b = list[j]!;
-        if(a.invMass === 0 && b.invMass === 0 && !a.isSensor && !b.isSensor) continue;
-        if((a.categoryBits & b.maskBits) === 0 || (b.categoryBits & a.maskBits) === 0) continue;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const ox = a.hx + b.hx - Math.abs(dx);
+          const oy = a.hy + b.hy - Math.abs(dy);
+          if(ox <= 0 || oy <= 0) continue;
 
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const ox = a.hx + b.hx - Math.abs(dx);
-        const oy = a.hy + b.hy - Math.abs(dy);
-        if(ox <= 0 || oy <= 0) continue;
+          if(a.isSensor || b.isSensor) {
+            const sensor = a.isSensor ? a : b;
+            const visitor = a.isSensor ? b : a;
+            const key = `${sensor.handle}:${visitor.handle}`;
+            currSensors.set(key, { a: sensor.entity, b: visitor.entity });
+            continue;
+          }
 
-        const key = a.handle < b.handle ? `${a.handle}:${b.handle}` : `${b.handle}:${a.handle}`;
-        if(a.isSensor || b.isSensor) {
-          const sensor = a.isSensor ? a : b;
-          const visitor = a.isSensor ? b : a;
-          currSensors.add(key);
-          pairLookup.set(key, { a: sensor.entity, b: visitor.entity });
-          continue;
-        }
+          const key = a.handle < b.handle ? `${a.handle}:${b.handle}` : `${b.handle}:${a.handle}`;
+          currContacts.set(key, { a: a.entity, b: b.entity });
 
-        currContacts.add(key);
-        pairLookup.set(key, { a: a.entity, b: b.entity });
+          const totalInvMass = a.invMass + b.invMass;
+          if(totalInvMass <= 0) continue;
 
-        const totalInvMass = a.invMass + b.invMass;
-        if(totalInvMass <= 0) continue;
+          let nx = 0;
+          let ny = 0;
+          let pen = 0;
+          if(ox < oy) {
+            nx = dx < 0 ? -1 : 1;
+            pen = ox;
+          } else {
+            ny = dy < 0 ? -1 : 1;
+            pen = oy;
+          }
 
-        let nx = 0;
-        let ny = 0;
-        let pen = 0;
-        if(ox < oy) {
-          nx = dx < 0 ? -1 : 1;
-          pen = ox;
-        } else {
-          ny = dy < 0 ? -1 : 1;
-          pen = oy;
-        }
+          const corr = pen / totalInvMass;
+          a.x -= nx * corr * a.invMass;
+          a.y -= ny * corr * a.invMass;
+          b.x += nx * corr * b.invMass;
+          b.y += ny * corr * b.invMass;
 
-        const corr = pen / totalInvMass;
-        a.x -= nx * corr * a.invMass;
-        a.y -= ny * corr * a.invMass;
-        b.x += nx * corr * b.invMass;
-        b.y += ny * corr * b.invMass;
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const vn = rvx * nx + rvy * ny;
+          if(vn < 0) {
+            const e = Math.max(a.restitution, b.restitution);
+            const jImp = (-(1 + e) * vn) / totalInvMass;
+            a.vx -= nx * jImp * a.invMass;
+            a.vy -= ny * jImp * a.invMass;
+            b.vx += nx * jImp * b.invMass;
+            b.vy += ny * jImp * b.invMass;
 
-        const rvx = b.vx - a.vx;
-        const rvy = b.vy - a.vy;
-        const vn = rvx * nx + rvy * ny;
-        if(vn < 0) {
-          const e = Math.max(a.restitution, b.restitution);
-          const jImp = (-(1 + e) * vn) / totalInvMass;
-          a.vx -= nx * jImp * a.invMass;
-          a.vy -= ny * jImp * a.invMass;
-          b.vx += nx * jImp * b.invMass;
-          b.vy += ny * jImp * b.invMass;
+            // Tangential Coulomb friction
+            const tx = -ny;
+            const ty = nx;
+            const vt = rvx * tx + rvy * ty;
+            if(Math.abs(vt) > 1e-6) {
+              const mu = Math.sqrt(Math.max(0, a.friction) * Math.max(0, b.friction));
+              const maxJt = mu * jImp;
+              const jt = Math.max(-maxJt, Math.min(maxJt, -vt / totalInvMass));
+              a.vx -= tx * jt * a.invMass;
+              a.vy -= ty * jt * a.invMass;
+              b.vx += tx * jt * b.invMass;
+              b.vy += ty * jt * b.invMass;
+            }
+          }
         }
       }
     }
@@ -448,27 +613,17 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     const sensorBegins: EntityPair2D[] = [];
     const sensorEnds: EntityPair2D[] = [];
 
-    for(const key of currContacts) {
-      if(!this.prevContacts.has(key)) contactBegins.push(pairLookup.get(key)!);
+    for(const [key, pair] of currContacts) {
+      if(!this.prevContacts.has(key)) contactBegins.push(pair);
     }
-    for(const key of this.prevContacts) {
-      if(!currContacts.has(key)) {
-        const [ha, hb] = key.split(":").map(Number);
-        const ba = this.bodies.get(ha!);
-        const bb = this.bodies.get(hb!);
-        if(ba && bb) contactEnds.push({ a: ba.entity, b: bb.entity });
-      }
+    for(const [key, pair] of this.prevContacts) {
+      if(!currContacts.has(key)) contactEnds.push(pair);
     }
-    for(const key of currSensors) {
-      if(!this.prevSensors.has(key)) sensorBegins.push(pairLookup.get(key)!);
+    for(const [key, pair] of currSensors) {
+      if(!this.prevSensors.has(key)) sensorBegins.push(pair);
     }
-    for(const key of this.prevSensors) {
-      if(!currSensors.has(key)) {
-        const [ha, hb] = key.split(":").map(Number);
-        const ba = this.bodies.get(ha!);
-        const bb = this.bodies.get(hb!);
-        if(ba && bb) sensorEnds.push({ a: ba.entity, b: bb.entity });
-      }
+    for(const [key, pair] of this.prevSensors) {
+      if(!currSensors.has(key)) sensorEnds.push(pair);
     }
 
     this.prevContacts = currContacts;
@@ -487,16 +642,24 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     return { bodies, contactBegins, contactEnds, sensorBegins, sensorEnds };
   }
 
-  raycast(ox: number, oy: number, dx: number, dy: number, maxDist: number, maskBits: number): RaycastHit2D | null {
+  raycast(
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    maxDist: number,
+    maskBits: number,
+    includeSensors = false
+  ): RaycastHit2D | null {
     const len = Math.hypot(dx, dy);
-    if(len < 1e-8) return null;
+    if(len < 1e-8 || maxDist <= 0) return null;
     const ndx = dx / len;
     const ndy = dy / len;
     let bestT = maxDist;
     let bestHit: RaycastHit2D | null = null;
 
     for(const b of this.bodies.values()) {
-      if(b.isSensor) continue;
+      if(!includeSensors && b.isSensor) continue;
       if((b.categoryBits & maskBits) === 0) continue;
       const minX = b.x - b.hx;
       const maxX = b.x + b.hx;
@@ -531,10 +694,10 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     return bestHit;
   }
 
-  overlapPoint(px: number, py: number, maskBits: number): Entity[] {
+  overlapPoint(px: number, py: number, maskBits: number, includeSensors = false): Entity[] {
     const hits: Entity[] = [];
     for(const b of this.bodies.values()) {
-      if(b.isSensor) continue;
+      if(!includeSensors && b.isSensor) continue;
       if((b.categoryBits & maskBits) === 0) continue;
       if(Math.abs(px - b.x) <= b.hx && Math.abs(py - b.y) <= b.hy) {
         hits.push(b.entity);
@@ -545,5 +708,7 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
 
   destroy(): void {
     this.bodies.clear();
+    this.prevContacts.clear();
+    this.prevSensors.clear();
   }
 }

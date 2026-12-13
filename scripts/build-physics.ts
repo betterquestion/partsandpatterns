@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildCmake, configureCmake } from "./native-build.ts";
 
@@ -11,6 +11,12 @@ export function createPhysicsBuild(packageDir: string, dimension: "2d" | "3d") {
   const libName = process.platform === "win32"
     ? `${target}.dll`
     : `lib${target}.${process.platform === "darwin" ? "dylib" : "so"}`;
+  const legacyLibNames = [
+    `libsdl_ts_physics${dimension}.so`,
+    `libsdl_ts_physics${dimension}.dylib`,
+    `libsdl_ts_physics${dimension}.dll`,
+    `sdl_ts_physics${dimension}.dll`
+  ];
 
   function configure() {
     return configureCmake(`${label} Configuring (${buildType})`, packageDir, buildDir, buildType);
@@ -25,6 +31,9 @@ export function createPhysicsBuild(packageDir: string, dimension: "2d" | "3d") {
     }
 
     mkdirSync(distDir, { recursive: true });
+    for(const legacy of legacyLibNames) {
+      rmSync(join(distDir, legacy), { force: true });
+    }
     const stagedLibrary = join(distDir, libName);
     copyFileSync(builtLibrary, stagedLibrary);
     console.log(`${label} Staged -> ${stagedLibrary}`);
