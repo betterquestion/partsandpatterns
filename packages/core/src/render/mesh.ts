@@ -9,6 +9,7 @@ export interface MeshData {
   readonly vertexCount: number,
   readonly indexCount: number,
   readonly bounds: Aabb3D,
+  readonly boundsCenter?: Vec3,
   readonly boundsRadius?: number
 }
 
@@ -23,6 +24,20 @@ export const Texture = defineAssetType<TextureData>("Texture");
 
 /** Packs MeshData into interleaved [px, py, pz, nx, ny, nz, u, v] (8 floats / 32 bytes per vertex). */
 export function packMeshVertices(mesh: MeshData): Float32Array {
+  if(!Number.isInteger(mesh.vertexCount) || mesh.vertexCount < 0) {
+    throw new RangeError(`packMeshVertices: invalid vertexCount (${mesh.vertexCount})`);
+  }
+  const minVec3 = mesh.vertexCount * 3;
+  const minVec2 = mesh.vertexCount * 2;
+  if(mesh.positions.length < minVec3) {
+    throw new RangeError(`packMeshVertices: positions length ${mesh.positions.length} < vertexCount * 3 (${minVec3})`);
+  }
+  if(mesh.normals.length < minVec3) {
+    throw new RangeError(`packMeshVertices: normals length ${mesh.normals.length} < vertexCount * 3 (${minVec3})`);
+  }
+  if(mesh.uvs.length < minVec2) {
+    throw new RangeError(`packMeshVertices: uvs length ${mesh.uvs.length} < vertexCount * 2 (${minVec2})`);
+  }
   const out = new Float32Array(mesh.vertexCount * 8);
   for(let i = 0; i < mesh.vertexCount; i++) {
     const p = i * 3;
@@ -71,6 +86,9 @@ export function createMeshData(
   indices: Uint32Array
 ): MeshData {
   const bounds = computeMeshBounds(positions);
+  const cx = (bounds.min.x + bounds.max.x) * 0.5;
+  const cy = (bounds.min.y + bounds.max.y) * 0.5;
+  const cz = (bounds.min.z + bounds.max.z) * 0.5;
   const hx = (bounds.max.x - bounds.min.x) * 0.5;
   const hy = (bounds.max.y - bounds.min.y) * 0.5;
   const hz = (bounds.max.z - bounds.min.z) * 0.5;
@@ -82,6 +100,7 @@ export function createMeshData(
     vertexCount: Math.floor(positions.length / 3),
     indexCount: indices.length,
     bounds,
+    boundsCenter: new Vec3(cx, cy, cz),
     boundsRadius: Math.sqrt(hx * hx + hy * hy + hz * hz)
   };
 }

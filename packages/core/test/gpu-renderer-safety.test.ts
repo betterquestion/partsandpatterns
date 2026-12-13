@@ -64,7 +64,7 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
 
     const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-wgsl-check-"));
     try {
-      const shaders = ["pbr.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl"];
+      const shaders = ["pbr.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl", "post.wgsl"];
       for(const file of shaders) {
         const wgslPath = join(nativeDir, "shaders", file);
         for(const entry of ["vs_main", "fs_main"]) {

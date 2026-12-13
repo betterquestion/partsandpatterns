@@ -1,22 +1,28 @@
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
-import { mut, query, type World } from "../ecs/index.ts";
-import { Color, Frustum, Mat4, Vec3 } from "../math/index.ts";
+import { mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
+import { Color, Frustum, Mat4, Vec2, Vec3, Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
 import { ChildOf, GlobalTransform, TransformFeature } from "../transform/index.ts";
 import {
   AmbientLight,
+  Bloom,
   Camera2D,
   Camera3D,
   CastShadows,
+  ColorGrading,
   DirectionalLight,
   InheritedVisibility,
   Mesh3D,
   MeshMaterial,
   PointLight,
   ReceiveShadows,
+  RenderLayers,
+  SpotLight,
   Sprite,
+  Tonemapping,
   Visibility,
+  type TonemappingMode,
   type VisibilityMode
 } from "./components.ts";
 import {
@@ -27,17 +33,24 @@ import {
   RenderGraphResource,
   RenderStats,
   UiOverlaySourceResource,
+  type ExtractedBloom,
   type ExtractedCamera,
+  type ExtractedCameraPass,
+  type ExtractedColorGrading,
   type ExtractedDirectionalLight,
   type ExtractedMeshDraw,
   type ExtractedPointLight,
+  type ExtractedSpotLight,
   type ExtractedSpriteDraw,
   type RenderFramePacket
 } from "./gpu.ts";
 import { Material, StandardMaterial } from "./material.ts";
-import { createMeshData, Mesh, Texture } from "./mesh.ts";
+import { createMeshData, Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
+const DEFAULT_ENTITY_LAYERS = 1;
+const DEFAULT_LIGHT_LAYERS = 0xffffffff;
+const MAX_VISIBILITY_DEPTH = 4096;
 
 export class RenderFeature extends Feature {
   static override readonly requires = [TransformFeature, AssetFeature];
@@ -112,9 +125,53 @@ export class RenderFeature extends Feature {
     game.insertResource(RenderGraphResource, graph);
 
     type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
-    const visScratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
+    const scratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
+    const visVisited = new Set<Entity>();
 
-    // Visibility propagation in PostUpdate
+    function readRenderLayers(entity: Entity, fallback: number): number {
+      if(game.world._locateEntity(entity, scratchLoc) && scratchLoc.arch) {
+        const cols = scratchLoc.arch.columns.get(RenderLayers.id);
+        if(cols) {
+          return ((cols.mask as Uint32Array)[scratchLoc.row]!) >>> 0;
+        }
+      }
+      return fallback;
+    }
+
+    function readCameraPostFx(entity: Entity, defaultTonemap: TonemappingMode): {
+      bloom: ExtractedBloom | undefined,
+      colorGrading: ExtractedColorGrading | undefined,
+      tonemapping: TonemappingMode
+    } {
+      let bloom: ExtractedBloom | undefined;
+      let colorGrading: ExtractedColorGrading | undefined;
+      let tonemapping: TonemappingMode = defaultTonemap;
+
+      if(game.world._locateEntity(entity, scratchLoc) && scratchLoc.arch) {
+        const row = scratchLoc.row;
+        const bloomCols = scratchLoc.arch.columns.get(Bloom.id);
+        if(bloomCols) {
+          bloom = {
+            intensity: (bloomCols.intensity as Float32Array)[row]!,
+            threshold: (bloomCols.threshold as Float32Array)[row]!
+          };
+        }
+        const gradingCols = scratchLoc.arch.columns.get(ColorGrading.id);
+        if(gradingCols) {
+          colorGrading = {
+            exposure: (gradingCols.exposure as Float32Array)[row]!,
+            saturation: (gradingCols.saturation as Float32Array)[row]!
+          };
+        }
+        const tmCols = scratchLoc.arch.columns.get(Tonemapping.id);
+        if(tmCols) {
+          tonemapping = (tmCols.mode as TonemappingMode[])[row]!;
+        }
+      }
+      return { bloom, colorGrading, tonemapping };
+    }
+
+    // Visibility propagation in PostUpdate (with cycle guard and explicit "visible" ancestor short-circuit)
     game.addSystem(
       PostUpdate,
       system(
@@ -130,18 +187,31 @@ export class RenderFeature extends Feature {
               if(!iv.visible) iv.visible = true;
               continue;
             }
-            // Inherited: walk up ChildOf chain using zero-alloc archetype lookup
+            // Inherited: walk up ChildOf chain with cycle guard; stop on explicit "visible" or "hidden"
+            visVisited.clear();
+            visVisited.add(entity);
             let visible = true;
             let curr = entity;
-            while(true) {
+            let depth = 0;
+            while(depth < MAX_VISIBILITY_DEPTH) {
+              depth++;
               const parents = game.world.targets(curr, ChildOf);
               if(parents.length === 0) break;
               const parent = parents[0]!;
-              if(game.world._locateEntity(parent, visScratchLoc) && visScratchLoc.arch) {
-                const pVisCols = visScratchLoc.arch.columns.get(Visibility.id);
-                if(pVisCols && (pVisCols.mode as VisibilityMode[])[visScratchLoc.row]! === "hidden") {
-                  visible = false;
-                  break;
+              if(visVisited.has(parent)) break;
+              visVisited.add(parent);
+              if(game.world._locateEntity(parent, scratchLoc) && scratchLoc.arch) {
+                const pVisCols = scratchLoc.arch.columns.get(Visibility.id);
+                if(pVisCols) {
+                  const pMode = (pVisCols.mode as VisibilityMode[])[scratchLoc.row]!;
+                  if(pMode === "hidden") {
+                    visible = false;
+                    break;
+                  }
+                  if(pMode === "visible") {
+                    visible = true;
+                    break;
+                  }
                 }
               }
               curr = parent;
@@ -152,12 +222,27 @@ export class RenderFeature extends Feature {
       ).named("RenderFeature::visibility")
     );
 
-    const scratchFrustum = new Frustum();
+    const pendingMeshUploads = new Set<Handle<MeshData>>();
+    const uploadedMeshes = new Set<Handle<MeshData>>();
+    const pendingTextureUploads = new Set<Handle<TextureData>>();
+    const uploadedTextures = new Set<Handle<TextureData>>();
+
+    const cameraFrustums: Frustum[] = [];
+    function getCameraFrustum(index: number): Frustum {
+      while(cameraFrustums.length <= index) {
+        cameraFrustums.push(new Frustum());
+      }
+      return cameraFrustums[index]!;
+    }
+
     interface MutableMeshDraw {
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
       modelMatrix: Mat4,
       worldPosition: Vec3,
+      worldBoundsCenter: Vec3,
+      worldBoundsRadius: number,
+      layers: number,
       castShadows: boolean,
       receiveShadows: boolean
     }
@@ -173,12 +258,20 @@ export class RenderFeature extends Feature {
         material: FALLBACK_MATERIAL,
         modelMatrix: new Mat4(),
         worldPosition: new Vec3(),
+        worldBoundsCenter: new Vec3(),
+        worldBoundsRadius: 0,
+        layers: DEFAULT_ENTITY_LAYERS,
         castShadows: false,
         receiveShadows: false
       };
       drawPool.push(entry);
       drawPoolUsed++;
       return entry;
+    }
+
+    interface CandidateSprite {
+      readonly draw: ExtractedSpriteDraw,
+      readonly layers: number
     }
 
     // Extract -> Prepare -> RenderGraph -> Present in Render schedule
@@ -201,7 +294,8 @@ export class RenderFeature extends Feature {
           meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility }),
           spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility }),
           dirLights: query({ l: DirectionalLight, gt: GlobalTransform }),
-          ptLights: query({ l: PointLight, gt: GlobalTransform })
+          ptLights: query({ l: PointLight, gt: GlobalTransform }),
+          spotLights: query({ l: SpotLight, gt: GlobalTransform })
         },
         ({
           platform,
@@ -219,50 +313,86 @@ export class RenderFeature extends Feature {
           meshEntities,
           spriteEntities,
           dirLights,
-          ptLights
+          ptLights,
+          spotLights
         }) => {
-          // 1. Prepare: upload dirty meshes & textures to GPU backend
+          // 1. Prepare: release deleted GPU assets & upload dirty/retried meshes & textures
+          for(const h of uploadedMeshes) {
+            if(!meshes.has(h)) {
+              backend.deleteMesh?.(h);
+              uploadedMeshes.delete(h);
+              pendingMeshUploads.delete(h);
+            }
+          }
+          for(const h of uploadedTextures) {
+            if(!textures.has(h)) {
+              backend.deleteTexture?.(h);
+              uploadedTextures.delete(h);
+              pendingTextureUploads.delete(h);
+            }
+          }
+
           const dirtyMeshes = meshes.dirtyHandles();
           for(let i = 0; i < dirtyMeshes.length; i++) {
-            const h = dirtyMeshes[i]!;
-            const data = meshes.get(h);
-            if(data) backend.uploadMesh(h, data);
+            pendingMeshUploads.add(dirtyMeshes[i]!);
           }
           meshes.clearDirty();
+          for(const h of pendingMeshUploads) {
+            const data = meshes.get(h);
+            if(!data) {
+              pendingMeshUploads.delete(h);
+              continue;
+            }
+            if(backend.uploadMesh(h, data)) {
+              pendingMeshUploads.delete(h);
+              uploadedMeshes.add(h);
+            }
+          }
 
           const dirtyTextures = textures.dirtyHandles();
           for(let i = 0; i < dirtyTextures.length; i++) {
-            const h = dirtyTextures[i]!;
-            const data = textures.get(h);
-            if(data) backend.uploadTexture(h, data);
+            pendingTextureUploads.add(dirtyTextures[i]!);
           }
           textures.clearDirty();
+          for(const h of pendingTextureUploads) {
+            const data = textures.get(h);
+            if(!data) {
+              pendingTextureUploads.delete(h);
+              continue;
+            }
+            if(backend.uploadTexture(h, data)) {
+              pendingTextureUploads.delete(h);
+              uploadedTextures.add(h);
+            }
+          }
           materials.clearDirty();
 
-          // 2. Extract cameras
+          // 2. Extract active cameras (3D + 2D), RenderLayers, and Post-FX components
           const aspect =
             platform.windowing.height > 0
               ? platform.windowing.width / platform.windowing.height
               : 16 / 9;
 
           const cameras: ExtractedCamera[] = [];
-          for(const [, { cam, gt }] of cameras3d) {
+          for(const [entity, { cam, gt }] of cameras3d) {
             if(!cam.active) continue;
             const worldMat = gt.matrix.toMat4();
             const viewMat = worldMat.invert() ?? Mat4.identity();
-            const projMat =
-              cam.projectionType === "orthographic"
-                ? Mat4.orthographic(
-                  -cam.orthoScale * aspect,
-                  cam.orthoScale * aspect,
-                  -cam.orthoScale,
-                  cam.orthoScale,
-                  cam.near,
-                  cam.far
-                )
-                : Mat4.perspective(cam.fovY, aspect, cam.near, cam.far);
+            const isOrtho = cam.projectionType === "orthographic";
+            const projMat = isOrtho
+              ? Mat4.orthographic(
+                -cam.orthoScale * aspect,
+                cam.orthoScale * aspect,
+                -cam.orthoScale,
+                cam.orthoScale,
+                cam.near,
+                cam.far
+              )
+              : Mat4.perspective(cam.fovY, aspect, cam.near, cam.far);
             const vp = projMat.multiply(viewMat);
             const pos = new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!);
+            const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
+            const postFx = readCameraPostFx(entity, "aces");
             cameras.push({
               kind: "3d",
               order: cam.order,
@@ -270,11 +400,20 @@ export class RenderFeature extends Feature {
               projectionMatrix: projMat,
               viewProjectionMatrix: vp,
               position: pos,
-              clearColor: cam.clearColor.toColor()
+              clearColor: cam.clearColor.toColor(),
+              layers,
+              near: cam.near,
+              far: cam.far,
+              fovY: isOrtho ? undefined : cam.fovY,
+              orthoScale: isOrtho ? cam.orthoScale : undefined,
+              aspect,
+              bloom: postFx.bloom,
+              colorGrading: postFx.colorGrading,
+              tonemapping: postFx.tonemapping
             });
           }
 
-          for(const [, { cam, gt }] of cameras2d) {
+          for(const [entity, { cam, gt }] of cameras2d) {
             if(!cam.active) continue;
             const worldMat = gt.matrix.toMat4();
             const viewMat = worldMat.invert() ?? Mat4.identity();
@@ -283,6 +422,8 @@ export class RenderFeature extends Feature {
             const projMat = Mat4.orthographic(-halfW, halfW, -halfH, halfH, cam.near, cam.far);
             const vp = projMat.multiply(viewMat);
             const pos = new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!);
+            const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
+            const postFx = readCameraPostFx(entity, "none");
             cameras.push({
               kind: "2d",
               order: cam.order,
@@ -290,20 +431,27 @@ export class RenderFeature extends Feature {
               projectionMatrix: projMat,
               viewProjectionMatrix: vp,
               position: pos,
-              clearColor: cam.clearColor.toColor()
+              clearColor: cam.clearColor.toColor(),
+              layers,
+              near: cam.near,
+              far: cam.far,
+              zoom: cam.zoom,
+              aspect,
+              bloom: postFx.bloom,
+              colorGrading: postFx.colorGrading,
+              tonemapping: postFx.tonemapping
             });
           }
 
           cameras.sort((a, b) => a.order - b.order);
 
-          const primaryFrustum = cameras[0]
-            ? Frustum.fromViewProjectionInto(cameras[0].viewProjectionMatrix, scratchFrustum)
-            : null;
+          for(let ci = 0; ci < cameras.length; ci++) {
+            Frustum.fromViewProjectionInto(cameras[ci]!.viewProjectionMatrix, getCameraFrustum(ci));
+          }
 
-          // 3. Extract visible meshes (with zero-alloc bounding-sphere frustum culling)
+          // 3. Extract visible mesh candidates with world-transformed AABB center & radius
           drawPoolUsed = 0;
-          const opaqueMeshes: ExtractedMeshDraw[] = [];
-          const transparentMeshes: ExtractedMeshDraw[] = [];
+          const candidateMeshes: MutableMeshDraw[] = [];
 
           for(const [entity, { m, mat, gt, vis }] of meshEntities) {
             if(!vis.visible) continue;
@@ -313,30 +461,39 @@ export class RenderFeature extends Feature {
 
             const rawBuf = gt.matrix.rawBuffer;
             const off = gt.matrix.rawOffset;
+            const m0 = rawBuf[off]!, m1 = rawBuf[off + 1]!, m2 = rawBuf[off + 2]!;
+            const m4 = rawBuf[off + 4]!, m5 = rawBuf[off + 5]!, m6 = rawBuf[off + 6]!;
+            const m8 = rawBuf[off + 8]!, m9 = rawBuf[off + 9]!, m10 = rawBuf[off + 10]!;
             const wx = rawBuf[off + 12]!;
             const wy = rawBuf[off + 13]!;
             const wz = rawBuf[off + 14]!;
 
-            if(primaryFrustum) {
-              let localRadius = meshData.boundsRadius;
-              if(localRadius === undefined) {
-                const hx = (meshData.bounds.max.x - meshData.bounds.min.x) * 0.5;
-                const hy = (meshData.bounds.max.y - meshData.bounds.min.y) * 0.5;
-                const hz = (meshData.bounds.max.z - meshData.bounds.min.z) * 0.5;
-                localRadius = Math.sqrt(hx * hx + hy * hy + hz * hz);
-              }
-              const m0 = rawBuf[off]!, m1 = rawBuf[off + 1]!, m2 = rawBuf[off + 2]!;
-              const m4 = rawBuf[off + 4]!, m5 = rawBuf[off + 5]!, m6 = rawBuf[off + 6]!;
-              const m8 = rawBuf[off + 8]!, m9 = rawBuf[off + 9]!, m10 = rawBuf[off + 10]!;
-              const sx2 = m0 * m0 + m1 * m1 + m2 * m2;
-              const sy2 = m4 * m4 + m5 * m5 + m6 * m6;
-              const sz2 = m8 * m8 + m9 * m9 + m10 * m10;
-              const maxScaleSq = sx2 > sy2 ? (sx2 > sz2 ? sx2 : sz2) : (sy2 > sz2 ? sy2 : sz2);
-              const radius = localRadius * Math.sqrt(maxScaleSq);
-              if(!primaryFrustum.intersectsSphereXYZ(wx, wy, wz, radius)) {
-                continue;
-              }
+            const cx = meshData.boundsCenter
+              ? meshData.boundsCenter.x
+              : (meshData.bounds.min.x + meshData.bounds.max.x) * 0.5;
+            const cy = meshData.boundsCenter
+              ? meshData.boundsCenter.y
+              : (meshData.bounds.min.y + meshData.bounds.max.y) * 0.5;
+            const cz = meshData.boundsCenter
+              ? meshData.boundsCenter.z
+              : (meshData.bounds.min.z + meshData.bounds.max.z) * 0.5;
+
+            const wcx = m0 * cx + m4 * cy + m8 * cz + wx;
+            const wcy = m1 * cx + m5 * cy + m9 * cz + wy;
+            const wcz = m2 * cx + m6 * cy + m10 * cz + wz;
+
+            let localRadius = meshData.boundsRadius;
+            if(localRadius === undefined) {
+              const hx = (meshData.bounds.max.x - meshData.bounds.min.x) * 0.5;
+              const hy = (meshData.bounds.max.y - meshData.bounds.min.y) * 0.5;
+              const hz = (meshData.bounds.max.z - meshData.bounds.min.z) * 0.5;
+              localRadius = Math.sqrt(hx * hx + hy * hy + hz * hz);
             }
+            const sx2 = m0 * m0 + m1 * m1 + m2 * m2;
+            const sy2 = m4 * m4 + m5 * m5 + m6 * m6;
+            const sz2 = m8 * m8 + m9 * m9 + m10 * m10;
+            const maxScaleSq = sx2 > sy2 ? (sx2 > sz2 ? sx2 : sz2) : (sy2 > sz2 ? sy2 : sz2);
+            const worldRadius = localRadius * Math.sqrt(maxScaleSq);
 
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
             const draw = allocMeshDraw();
@@ -345,80 +502,212 @@ export class RenderFeature extends Feature {
             const dst = draw.modelMatrix.data;
             for(let k = 0; k < 16; k++) dst[k] = rawBuf[off + k]!;
             draw.worldPosition.set(wx, wy, wz);
+            draw.worldBoundsCenter.set(wcx, wcy, wcz);
+            draw.worldBoundsRadius = worldRadius;
+            draw.layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
             draw.castShadows = game.world.has(entity, CastShadows);
             draw.receiveShadows = game.world.has(entity, ReceiveShadows);
-
-            if(material.alphaMode === "blend") {
-              transparentMeshes.push(draw);
-            } else {
-              opaqueMeshes.push(draw);
-            }
+            candidateMeshes.push(draw);
           }
 
-          // Group opaque draws by mesh & texture to minimize GPU buffer/texture rebinds
-          if(opaqueMeshes.length > 1) {
-            opaqueMeshes.sort((a, b) => {
-              const md = a.meshHandle - b.meshHandle;
-              if(md !== 0) return md;
-              return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
-            });
-          }
-
-          // Back-to-front sort for transparent meshes relative to primary camera
-          if(transparentMeshes.length > 1 && cameras[0]) {
-            const camPos = cameras[0].position;
-            transparentMeshes.sort(
-              (a, b) => b.worldPosition.distanceSq(camPos) - a.worldPosition.distanceSq(camPos)
-            );
-          }
-
-          // 4. Extract 2D sprites sorted by Z
-          const sprites: ExtractedSpriteDraw[] = [];
-          for(const [, { s, gt, vis }] of spriteEntities) {
+          // 4. Extract visible 2D sprite candidates with anchor, uvRect, flipX, flipY, and layers
+          const candidateSprites: CandidateSprite[] = [];
+          for(const [entity, { s, gt, vis }] of spriteEntities) {
             if(!vis.visible) continue;
             const modelMatrix = gt.matrix.toMat4();
-            sprites.push({
-              textureHandle: s.texture,
-              modelMatrix,
-              z: modelMatrix.data[14]!,
-              color: s.color.toColor(),
-              width: s.width,
-              height: s.height
+            const d = modelMatrix.data;
+            const anchor = new Vec2(s.anchor.x, s.anchor.y);
+            const uvRect = new Vec4(s.uvRect.x, s.uvRect.y, s.uvRect.z, s.uvRect.w);
+            const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
+
+            candidateSprites.push({
+              draw: {
+                textureHandle: s.texture,
+                modelMatrix,
+                z: d[14]!,
+                color: s.color.toColor(),
+                width: s.width,
+                height: s.height,
+                anchor,
+                uvRect,
+                flipX: s.flipX,
+                flipY: s.flipY,
+                layers
+              },
+              layers
             });
           }
-          sprites.sort((a, b) => a.z - b.z);
 
-          // 5. Extract lights
+          // 5. Build independent per-camera passes with per-camera frustum culling, RenderLayers, and sorting
+          const cameraPasses: ExtractedCameraPass[] = [];
+          const opaqueMeshes: ExtractedMeshDraw[] = [];
+          const transparentMeshes: ExtractedMeshDraw[] = [];
+          const sprites: ExtractedSpriteDraw[] = [];
+
+          if(cameras.length > 0) {
+            const seenMeshes = new Set<MutableMeshDraw>();
+            const seenSprites = new Set<ExtractedSpriteDraw>();
+
+            for(let ci = 0; ci < cameras.length; ci++) {
+              const cam = cameras[ci]!;
+              const camLayers = (cam.layers ?? DEFAULT_ENTITY_LAYERS) >>> 0;
+              const frustum = getCameraFrustum(ci);
+              const passOpaque: ExtractedMeshDraw[] = [];
+              const passTransparent: ExtractedMeshDraw[] = [];
+              const passShadowCasters: ExtractedMeshDraw[] = [];
+              const passSprites: ExtractedSpriteDraw[] = [];
+
+              for(let i = 0; i < candidateMeshes.length; i++) {
+                const draw = candidateMeshes[i]!;
+                if((draw.layers & camLayers) === 0) continue;
+                if(draw.castShadows) {
+                  passShadowCasters.push(draw);
+                }
+                const c = draw.worldBoundsCenter;
+                if(!frustum.intersectsSphereXYZ(c.x, c.y, c.z, draw.worldBoundsRadius)) {
+                  continue;
+                }
+                if(draw.material.alphaMode === "blend") {
+                  passTransparent.push(draw);
+                  if(!seenMeshes.has(draw)) {
+                    seenMeshes.add(draw);
+                    transparentMeshes.push(draw);
+                  }
+                } else {
+                  passOpaque.push(draw);
+                  if(!seenMeshes.has(draw)) {
+                    seenMeshes.add(draw);
+                    opaqueMeshes.push(draw);
+                  }
+                }
+              }
+
+              if(passOpaque.length > 1) {
+                passOpaque.sort((a, b) => {
+                  const md = a.meshHandle - b.meshHandle;
+                  if(md !== 0) return md;
+                  return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
+                });
+              }
+
+              if(passTransparent.length > 1) {
+                const camPos = cam.position;
+                passTransparent.sort((a, b) => {
+                  const ac = a.worldBoundsCenter ?? a.worldPosition;
+                  const bc = b.worldBoundsCenter ?? b.worldPosition;
+                  return bc.distanceSq(camPos) - ac.distanceSq(camPos);
+                });
+              }
+
+              for(let i = 0; i < candidateSprites.length; i++) {
+                const cand = candidateSprites[i]!;
+                if((cand.layers & camLayers) === 0) continue;
+                passSprites.push(cand.draw);
+                if(!seenSprites.has(cand.draw)) {
+                  seenSprites.add(cand.draw);
+                  sprites.push(cand.draw);
+                }
+              }
+              if(passSprites.length > 1) {
+                passSprites.sort((a, b) => a.z - b.z);
+              }
+
+              cameraPasses.push({
+                camera: cam,
+                opaqueMeshes: passOpaque,
+                transparentMeshes: passTransparent,
+                sprites: passSprites,
+                shadowCasters: passShadowCasters
+              });
+            }
+
+            // Keep top-level union lists sorted consistently for packet consumers
+            if(opaqueMeshes.length > 1) {
+              opaqueMeshes.sort((a, b) => {
+                const md = a.meshHandle - b.meshHandle;
+                if(md !== 0) return md;
+                return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
+              });
+            }
+            if(transparentMeshes.length > 1) {
+              const camPos = cameras[0]!.position;
+              transparentMeshes.sort((a, b) => {
+                const ac = a.worldBoundsCenter ?? a.worldPosition;
+                const bc = b.worldBoundsCenter ?? b.worldPosition;
+                return bc.distanceSq(camPos) - ac.distanceSq(camPos);
+              });
+            }
+            if(sprites.length > 1) {
+              sprites.sort((a, b) => a.z - b.z);
+            }
+          } else {
+            // No active cameras: retain unculled visible draws on top-level packet for headless inspection
+            for(let i = 0; i < candidateMeshes.length; i++) {
+              const draw = candidateMeshes[i]!;
+              if(draw.material.alphaMode === "blend") {
+                transparentMeshes.push(draw);
+              } else {
+                opaqueMeshes.push(draw);
+              }
+            }
+            for(let i = 0; i < candidateSprites.length; i++) {
+              sprites.push(candidateSprites[i]!.draw);
+            }
+            if(sprites.length > 1) sprites.sort((a, b) => a.z - b.z);
+          }
+
+          // 6. Extract lights (Directional, Point, Spot)
           const directionalLights: ExtractedDirectionalLight[] = [];
-          for(const [, { l, gt }] of dirLights) {
+          for(const [entity, { l, gt }] of dirLights) {
             const worldMat = gt.matrix.toMat4();
             const direction = worldMat.transformVector([0, 0, -1]).normalize();
             directionalLights.push({
               direction,
               color: l.color.toColor(),
               illuminance: l.illuminance,
-              shadows: l.shadows
+              shadows: l.shadows,
+              layers: readRenderLayers(entity, DEFAULT_LIGHT_LAYERS)
             });
           }
 
           const pointLights: ExtractedPointLight[] = [];
-          for(const [, { l, gt }] of ptLights) {
+          for(const [entity, { l, gt }] of ptLights) {
             const worldMat = gt.matrix.toMat4();
             pointLights.push({
               position: new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!),
               color: l.color.toColor(),
               intensity: l.intensity,
-              range: l.range
+              range: l.range,
+              layers: readRenderLayers(entity, DEFAULT_LIGHT_LAYERS)
+            });
+          }
+
+          const extractedSpotLights: ExtractedSpotLight[] = [];
+          for(const [entity, { l, gt }] of spotLights) {
+            const worldMat = gt.matrix.toMat4();
+            const direction = worldMat.transformVector([0, 0, -1]).normalize();
+            extractedSpotLights.push({
+              position: new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!),
+              direction,
+              color: l.color.toColor(),
+              intensity: l.intensity,
+              range: l.range,
+              innerAngle: l.innerAngle,
+              outerAngle: l.outerAngle,
+              shadows: l.shadows,
+              layers: readRenderLayers(entity, DEFAULT_LIGHT_LAYERS)
             });
           }
 
           const packet: RenderFramePacket = {
             cameras,
+            cameraPasses,
             opaqueMeshes,
             transparentMeshes,
             sprites,
             directionalLights,
             pointLights,
+            spotLights: extractedSpotLights,
             ambientColor: ambient.color instanceof Color ? ambient.color : Color.linear(0.15, 0.17, 0.22, 1),
             ambientBrightness: ambient.brightness,
             gizmoVertices: gizmoSource.drainVertices(),

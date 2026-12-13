@@ -30,6 +30,9 @@ typedef struct MockState {
   // Counters for draws & uploads
   int copy_pass_count;
   int render_pass_count;
+  SDL_GPULoadOp pass_load_ops[16];
+  SDL_GPUGraphicsPipeline *bound_pipelines[32];
+  int bound_pipeline_count;
   int draw_primitives_calls;
   uint32_t last_draw_prim_verts[8];
   uint32_t last_draw_prim_first[8];
@@ -63,10 +66,13 @@ static void reset_faults(void) {
 static void reset_frame_counters(void) {
   g_mock.copy_pass_count = 0;
   g_mock.render_pass_count = 0;
+  g_mock.bound_pipeline_count = 0;
   g_mock.draw_primitives_calls = 0;
   g_mock.draw_indexed_calls = 0;
   g_mock.canceled_cmds = 0;
   g_mock.submitted_cmds = 0;
+  memset(g_mock.pass_load_ops, 0, sizeof(g_mock.pass_load_ops));
+  memset(g_mock.bound_pipelines, 0, sizeof(g_mock.bound_pipelines));
   memset(g_mock.last_draw_prim_verts, 0, sizeof(g_mock.last_draw_prim_verts));
   memset(g_mock.last_draw_prim_first, 0, sizeof(g_mock.last_draw_prim_first));
 }
@@ -260,16 +266,22 @@ void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass) {
 }
 
 SDL_GPURenderPass *SDL_BeginGPURenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUColorTargetInfo *color_target_infos, uint32_t num_color_targets, const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info) {
-  (void)color_target_infos; (void)num_color_targets; (void)depth_stencil_target_info;
+  (void)depth_stencil_target_info;
   assert(command_buffer != NULL);
   if (consume_fail(&g_mock.fail_begin_render_pass_at)) return NULL;
   SDL_GPURenderPass *p = (SDL_GPURenderPass *)calloc(1, sizeof(SDL_GPURenderPass));
   p->id = ++g_mock.next_id;
+  if (g_mock.render_pass_count < 16 && color_target_infos != NULL && num_color_targets > 0) {
+    g_mock.pass_load_ops[g_mock.render_pass_count] = color_target_infos[0].load_op;
+  }
   g_mock.render_pass_count++;
   return p;
 }
 void SDL_BindGPUGraphicsPipeline(SDL_GPURenderPass *render_pass, SDL_GPUGraphicsPipeline *graphics_pipeline) {
   assert(render_pass != NULL && graphics_pipeline != NULL);
+  if (g_mock.bound_pipeline_count < 32) {
+    g_mock.bound_pipelines[g_mock.bound_pipeline_count++] = graphics_pipeline;
+  }
 }
 void SDL_PushGPUVertexUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length) {
   (void)slot_index;
@@ -552,12 +564,102 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   assert(g_mock.live_buffers == 0 && g_mock.live_textures == 0 && g_mock.live_transfer_buffers == 0 && g_mock.live_pipelines == 0 && g_mock.live_shaders == 0 && g_mock.live_cmds == 0);
 }
 
+static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
+  memset(&g_mock, 0, sizeof(g_mock));
+  assert(parts_and_patterns_gpu_init(win));
+
+  float verts[24] = { 0 };
+  uint32_t indices[3] = { 0, 1, 2 };
+  uint8_t px[16] = { 255 };
+  assert(parts_and_patterns_gpu_upload_mesh(100, verts, 24, indices, 3));
+  assert(parts_and_patterns_gpu_upload_texture(200, 2, 2, px));
+
+  // Deleting reserved texture 0 or unknown IDs must return false
+  assert(!parts_and_patterns_gpu_delete_texture(0));
+  assert(!parts_and_patterns_gpu_delete_texture(999));
+  assert(!parts_and_patterns_gpu_delete_mesh(999));
+
+  // Multi-camera frame with doubleSided + alphaMode blend + shadow-only + bloom post-FX
+  const float identity16[16] = {
+    1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
+  };
+  const float cam4[4] = { 0, 0, 5, 1 };
+  float lights208[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS];
+  memset(lights208, 0, sizeof(lights208));
+  lights208[12] = 1.0f;
+  lights208[13] = 1.0f;
+  lights208[14] = (float)PARTS_AND_PATTERNS_TONEMAP_ACES;
+  float mat16[PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS] = {
+    1, 1, 1, 1,  0, 0, 0, 0,  0.5f, 0, 0, 0,  0, 0, 1, 1
+  };
+
+  // Camera 0 (clear=true, direct): opaque single, opaque double, blend single, blend double, shadow-only
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, 0u);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND | PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY);
+
+  // Camera 1 (clear=false overlay, with Bloom active!)
+  assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 0, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_set_camera_post_fx(0.4f, 1.0f, 1.2f, 0.8f, PARTS_AND_PATTERNS_TONEMAP_REINHARD);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED);
+
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.submitted_cmds == 1);
+  // Camera 0: shadow pass (CLEAR) + main pass (CLEAR) = 2 passes
+  // Camera 1 (bloom): HDR pass (CLEAR) + extract + 4 blur + composite overlay (LOAD) = 7 passes
+  // Total = 9 passes
+  assert(g_mock.render_pass_count == 9);
+  assert(g_mock.pass_load_ops[1] == SDL_GPU_LOADOP_CLEAR);
+  assert(g_mock.pass_load_ops[8] == SDL_GPU_LOADOP_LOAD);
+  // Shadow casters: 3 draws (opaque single, opaque double, shadow-only); Main cam0: 4 draws; HDR cam1: 1 draw => 8 indexed draws
+  assert(g_mock.draw_indexed_calls == 8);
+  // Fullscreen bloom passes: extract + 4 blur + composite = 6 DrawGPUPrimitives calls (3 verts each)
+  assert(g_mock.draw_primitives_calls == 6);
+
+  // Verify pipeline selection happened for all 4 PBR swapchain variants + shadow double + post overlay
+  bool saw_opaque_cull = false, saw_opaque_dbl = false, saw_blend_cull = false, saw_blend_dbl = false, saw_shadow_dbl = false, saw_post_overlay = false;
+  for (int i = 0; i < g_mock.bound_pipeline_count; i++) {
+    if (g_mock.bound_pipelines[i] == g_gpu.pbr_pipeline) saw_opaque_cull = true;
+    if (g_mock.bound_pipelines[i] == g_gpu.pbr_opaque_double) saw_opaque_dbl = true;
+    if (g_mock.bound_pipelines[i] == g_gpu.pbr_blend_cull) saw_blend_cull = true;
+    if (g_mock.bound_pipelines[i] == g_gpu.pbr_blend_double) saw_blend_dbl = true;
+    if (g_mock.bound_pipelines[i] == g_gpu.shadow_pipeline_double) saw_shadow_dbl = true;
+    if (g_mock.bound_pipelines[i] == g_gpu.post_composite_overlay_pipeline) saw_post_overlay = true;
+  }
+  assert(saw_opaque_cull && saw_opaque_dbl && saw_blend_cull && saw_blend_dbl && saw_shadow_dbl && saw_post_overlay);
+
+  // Mid-frame deletion safety: deleting a mesh/texture queued for draw must clear pending pointers safely
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0u);
+  int bufs_before = g_mock.live_buffers;
+  int texs_before = g_mock.live_textures;
+  assert(parts_and_patterns_gpu_delete_mesh(100));
+  assert(parts_and_patterns_gpu_delete_texture(200));
+  assert(g_mock.live_buffers == bufs_before - 2);
+  assert(g_mock.live_textures == texs_before - 1);
+  // Deleting again returns false
+  assert(!parts_and_patterns_gpu_delete_mesh(100));
+  assert(!parts_and_patterns_gpu_delete_texture(200));
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.submitted_cmds == 1);
+  assert(g_mock.draw_indexed_calls == 0); // deleted mesh safely skipped
+
+  parts_and_patterns_gpu_shutdown();
+  assert(g_mock.live_buffers == 0 && g_mock.live_textures == 0 && g_mock.live_transfer_buffers == 0 && g_mock.live_pipelines == 0 && g_mock.live_shaders == 0 && g_mock.live_cmds == 0);
+}
+
 int main(void) {
   SDL_Window win = { .id = 1 };
   test_checked_arithmetic();
   test_white_texture_protection_and_texture_faults(&win);
   test_mesh_upload_faults_and_atomic_replacement(&win);
   test_gizmo_append_ui_stride_and_pass_faults(&win);
+  test_delete_multicam_pipelines_and_post_fx(&win);
   printf("ALL GPU RENDERER SAFETY TESTS PASSED\n");
   return 0;
 }
