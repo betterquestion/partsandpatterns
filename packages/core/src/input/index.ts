@@ -22,6 +22,13 @@ export {
   TextInputState,
   Touches,
   TouchesState,
+  type ReadonlyGamepadDevice,
+  type ReadonlyGamepadsState,
+  type ReadonlyKeyboardState,
+  type ReadonlyMouseState,
+  type ReadonlyTextInputState,
+  type ReadonlyTouchFinger,
+  type ReadonlyTouchesState,
   type RumbleRequest,
   type TouchFinger
 } from "./devices.ts";
@@ -39,4 +46,4 @@ export {
   type DigitalBinding,
   type DirectionalKeys
 } from "./actions.ts";
-export { InputFeature } from "./feature.ts";
+export { InputFeature, normalizeScanCode } from "./feature.ts";
