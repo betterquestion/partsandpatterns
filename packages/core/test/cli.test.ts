@@ -468,7 +468,7 @@ export default createGame({ mode: "dev" }).addSystem(
       writeFileSync(join(srcDir, "main.ts"), makeEntry("v2"), "utf8");
       await sleep(15);
       writeFileSync(join(srcDir, "main.ts"), "export default (((syntax error", "utf8");
-      await sleep(140);
+      expect(await waitForOutput(() => stderr, out => out.includes("[partsandpatterns:hot-reload] Rebuild failed:"), 10000)).toBe(true);
       writeFileSync(join(srcDir, "main.ts"), makeEntry("v3"), "utf8");
 
       expect(await waitForOutput(() => stdout, out => out.includes("DEV_TICK:v3"), 10000)).toBe(true);
