@@ -51,9 +51,7 @@ export class RenderFeature extends Feature {
     assets.registerLoader(Texture, async (path, fs) => {
       const { filePath } = parseAssetPath(path);
       const bytes = await fs.readAssetBytes(filePath);
-      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
-        image?: { decode(data: Uint8Array): { width: number, height: number, pixels: Uint8Array } }
-      }) | undefined;
+      const host = getNativeHostGlobal();
       if(!host?.image) {
         throw new Error(`Texture decoding for "${path}" requires the native SDL3_image host`);
       }
@@ -69,16 +67,7 @@ export class RenderFeature extends Feature {
         if(m) meshIndex = Number(m[1]);
       }
       const bytes = await fs.readAssetBytes(filePath);
-      const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
-        gltf?: {
-          parseMesh(data: Uint8Array, index?: number): {
-            positions: Float32Array,
-            normals: Float32Array,
-            uvs: Float32Array,
-            indices: Uint32Array
-          }
-        }
-      }) | undefined;
+      const host = getNativeHostGlobal();
       if(!host?.gltf) {
         throw new Error(`glTF/GLB mesh loading for "${path}" requires the native cgltf host`);
       }

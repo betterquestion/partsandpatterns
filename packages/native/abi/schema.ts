@@ -61,6 +61,7 @@ export const ABI_SCHEMA = {
         { name: "Lifecycle", value: 1 },
         { name: "WindowResized", value: 2 },
         { name: "WindowCloseRequested", value: 3 },
+        { name: "WindowFocus", value: 4 },
         { name: "KeyDown", value: 10 },
         { name: "KeyUp", value: 11 },
         { name: "MouseMove", value: 12 },
@@ -73,6 +74,7 @@ export const ABI_SCHEMA = {
         { name: "GamepadButtonUp", value: 23 },
         { name: "GamepadAxis", value: 24 },
         { name: "TextInput", value: 30 },
+        { name: "TextComposition", value: 31 },
         { name: "TouchDown", value: 40 },
         { name: "TouchMove", value: 41 },
         { name: "TouchUp", value: 42 }
