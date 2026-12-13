@@ -142,6 +142,7 @@ export class RenderFeature extends Feature {
     );
 
     const scratchFrustum = new Frustum();
+    const scratchModelMat = new Mat4();
     interface MutableMeshDraw {
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
@@ -300,11 +301,11 @@ export class RenderFeature extends Feature {
             const meshData = meshes.get(meshHandle);
             if(!meshData) continue;
 
-            const rawBuf = gt.matrix.rawBuffer;
-            const off = gt.matrix.rawOffset;
-            const wx = rawBuf[off + 12]!;
-            const wy = rawBuf[off + 13]!;
-            const wz = rawBuf[off + 14]!;
+            gt.matrix.toMat4(scratchModelMat);
+            const rawBuf = scratchModelMat.data;
+            const wx = rawBuf[12]!;
+            const wy = rawBuf[13]!;
+            const wz = rawBuf[14]!;
 
             if(primaryFrustum) {
               let localRadius = meshData.boundsRadius;
@@ -314,9 +315,9 @@ export class RenderFeature extends Feature {
                 const hz = (meshData.bounds.max.z - meshData.bounds.min.z) * 0.5;
                 localRadius = Math.sqrt(hx * hx + hy * hy + hz * hz);
               }
-              const m0 = rawBuf[off]!, m1 = rawBuf[off + 1]!, m2 = rawBuf[off + 2]!;
-              const m4 = rawBuf[off + 4]!, m5 = rawBuf[off + 5]!, m6 = rawBuf[off + 6]!;
-              const m8 = rawBuf[off + 8]!, m9 = rawBuf[off + 9]!, m10 = rawBuf[off + 10]!;
+              const m0 = rawBuf[0]!, m1 = rawBuf[1]!, m2 = rawBuf[2]!;
+              const m4 = rawBuf[4]!, m5 = rawBuf[5]!, m6 = rawBuf[6]!;
+              const m8 = rawBuf[8]!, m9 = rawBuf[9]!, m10 = rawBuf[10]!;
               const sx2 = m0 * m0 + m1 * m1 + m2 * m2;
               const sy2 = m4 * m4 + m5 * m5 + m6 * m6;
               const sz2 = m8 * m8 + m9 * m9 + m10 * m10;
@@ -331,8 +332,7 @@ export class RenderFeature extends Feature {
             const draw = allocMeshDraw();
             draw.meshHandle = meshHandle;
             draw.material = material;
-            const dst = draw.modelMatrix.data;
-            for(let k = 0; k < 16; k++) dst[k] = rawBuf[off + k]!;
+            draw.modelMatrix.data.set(rawBuf);
             draw.worldPosition.set(wx, wy, wz);
             draw.castShadows = game.world.has(entity, CastShadows);
             draw.receiveShadows = game.world.has(entity, ReceiveShadows);

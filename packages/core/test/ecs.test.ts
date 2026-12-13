@@ -10,6 +10,7 @@ import {
   entityIndex,
   f32,
   managed,
+  mat4,
   mut,
   not,
   optional,
@@ -19,7 +20,8 @@ import {
   vec3,
   World
 } from "../src/ecs/index.ts";
-import { Color, Quat } from "../src/math/index.ts";
+import { Color, Mat4, Quat } from "../src/math/index.ts";
+import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
 
 describe("partsandpatterns/ecs", () => {
   it("supports generational entity IDs with free-list recycling and stale-handle rejection", () => {
@@ -216,5 +218,383 @@ describe("partsandpatterns/ecs", () => {
     commands.flush();
     expect(world.get(e3, Pos)?.x).toBe(30);
     expect(world.get(e3, Vel)?.vx).toBe(6);
+  });
+
+  it("evaluates not(changed(C)) and mixed/nested row filters accurately across archetypes", () => {
+    const A = Component.Struct("FilterA", { v: f32(0) });
+    const B = Component.Tag("FilterB");
+    const C = Component.Struct("FilterC", { v: f32(0) });
+    const D = Component.Tag("FilterD");
+
+    const world = new World();
+    const eChangedWithB = world.spawn(A({ v: 1 }), B, C({ v: 10 }));
+    const eUnchangedWithB = world.spawn(A({ v: 2 }), B, C({ v: 20 }));
+    const eChangedNoB = world.spawn(A({ v: 3 }), C({ v: 30 }));
+    const eUnchangedNoB = world.spawn(A({ v: 4 }), C({ v: 40 }));
+    const eNoCWithD = world.spawn(A({ v: 5 }), D);
+    const eNoCWithB = world.spawn(A({ v: 6 }), B);
+
+    const qNotChangedC = world.query(query({ a: A }).where(not(changed(C))));
+    const qDoubleNotChangedC = world.query(query({ a: A }).where(not(not(changed(C)))));
+    const qNotAndBChangedC = world.query(query({ a: A }).where(not(and(B, changed(C)))));
+    const qNotOrBChangedC = world.query(query({ a: A }).where(not(or(B, changed(C)))));
+    const qMixed = world.query(query({ a: A }).where(and(not(B), or(changed(C), D))));
+
+    const baseTick = world.changeTick;
+    qNotChangedC._setLastRunTick(baseTick);
+    qDoubleNotChangedC._setLastRunTick(baseTick);
+    qNotAndBChangedC._setLastRunTick(baseTick);
+    qNotOrBChangedC._setLastRunTick(baseTick);
+    qMixed._setLastRunTick(baseTick);
+
+    world.advanceTick();
+    world.get(eChangedWithB, C)!.v = 11;
+    world.get(eChangedNoB, C)!.v = 31;
+
+    // not(changed(C)): includes unchanged rows with C AND rows without C
+    expect(qNotChangedC.entities().sort()).toEqual(
+      [eUnchangedWithB, eUnchangedNoB, eNoCWithD, eNoCWithB].sort()
+    );
+
+    // not(not(changed(C))): equivalent to changed(C)
+    expect(qDoubleNotChangedC.entities().sort()).toEqual(
+      [eChangedWithB, eChangedNoB].sort()
+    );
+
+    // not(and(B, changed(C))): excludes only entities that have B AND changed C
+    expect(qNotAndBChangedC.entities().sort()).toEqual(
+      [eUnchangedWithB, eChangedNoB, eUnchangedNoB, eNoCWithD, eNoCWithB].sort()
+    );
+
+    // not(or(B, changed(C))): excludes all entities with B and all entities with changed C
+    expect(qNotOrBChangedC.entities().sort()).toEqual(
+      [eUnchangedNoB, eNoCWithD].sort()
+    );
+
+    // and(not(B), or(changed(C), D)): entities without B that either changed C or have D
+    expect(qMixed.entities().sort()).toEqual(
+      [eChangedNoB, eNoCWithD].sort()
+    );
+  });
+
+  it("rejects Query.chunks() when row-level filters are active", () => {
+    const Pos = Component.Struct("ChunkPos", { x: f32(0) });
+    const Tag = Component.Tag("ChunkTag");
+    const world = new World();
+    world.spawn(Pos({ x: 1 }), Tag);
+
+    const structuralQuery = world.query(query({ p: Pos }).where(Tag));
+    expect([...structuralQuery.chunks()].length).toBe(1);
+
+    const changedQuery = world.query(query({ p: Pos }).where(changed(Pos)));
+    expect(() => changedQuery.chunks()).toThrow(/row-level filters/);
+
+    const negatedChangedQuery = world.query(query({ p: Pos }).where(not(changed(Pos))));
+    expect(() => negatedChangedQuery.chunks()).toThrow(/row-level filters/);
+
+    const mixedChangedQuery = world.query(query({ p: Pos }).where(or(Tag, changed(Pos))));
+    expect(() => mixedChangedQuery.chunks()).toThrow(/row-level filters/);
+  });
+
+  it("prevents Mat4View mutability and change-detection leaks", () => {
+    const MatComp = Component.Struct("MatComp", { m: mat4() });
+    const world = new World();
+    const e = world.spawn(MatComp());
+
+    const changedQ = world.query(query({ c: MatComp }).where(changed(MatComp)));
+    changedQ._setLastRunTick(world.changeTick);
+    world.advanceTick();
+
+    // Read-only query view: data is a detached copy, no rawBuffer/rawOffset, write methods throw
+    const roQuery = world.query(query({ c: MatComp }));
+    for(const [, { c }] of roQuery) {
+      const snapshot = c.m.data;
+      snapshot[0] = 999;
+      expect(c.m.at(0)).toBe(1);
+      expect("rawBuffer" in c.m).toBe(false);
+      expect("rawOffset" in c.m).toBe(false);
+      expect(() => (c.m as unknown as { setIdentity(): void }).setIdentity()).toThrow(/read-only/);
+      expect(() => (c.m as unknown as { set(i: number, v: number): void }).set(0, 5)).toThrow(/read-only/);
+      expect(() => (c.m as unknown as { copy(m: Mat4): void }).copy(Mat4.identity())).toThrow(/read-only/);
+    }
+    expect(changedQ.count()).toBe(0);
+
+    // Mutable query view: mutating detached .data copy does NOT mutate ECS or bypass change detection
+    const mutQuery = world.query(query({ c: mut(MatComp) }));
+    for(const [, { c }] of mutQuery) {
+      const copy = c.m.data;
+      copy[12] = 42;
+      expect(c.m.at(12)).toBe(0);
+      // Fractional, NaN, and out-of-range indices throw without triggering change detection
+      expect(() => c.m.at(1.5)).toThrow(RangeError);
+      expect(() => c.m.at(Number.NaN)).toThrow(RangeError);
+      expect(() => c.m.at(-1)).toThrow(RangeError);
+      expect(() => c.m.at(16)).toThrow(RangeError);
+      expect(() => c.m.set(1.5, 3)).toThrow(RangeError);
+      expect(() => c.m.set(Number.NaN, 3)).toThrow(RangeError);
+      expect(() => c.m.set(-1, 3)).toThrow(RangeError);
+      expect(() => c.m.set(16, 3)).toThrow(RangeError);
+    }
+    expect(changedQ.count()).toBe(0);
+
+    // Mutating through Mat4View write methods updates ECS storage and marks changed
+    for(const [, { c }] of mutQuery) {
+      c.m.set(12, 7);
+      expect(c.m.at(12)).toBe(7);
+      expect(c.m.data[12]).toBe(7);
+    }
+    expect(changedQ.count()).toBe(1);
+
+    changedQ._setLastRunTick(world.changeTick);
+    world.advanceTick();
+
+    const custom = new Float32Array(16);
+    custom[0] = 2;
+    custom[5] = 3;
+    custom[10] = 4;
+    custom[15] = 1;
+    world.get(e, MatComp)!.m.setData(custom);
+    expect(world.get(e, MatComp)!.m.at(5)).toBe(3);
+    expect(changedQ.count()).toBe(1);
+  });
+
+  it("keeps Commands.spawn() entities invisible until flush() and handles reservation failure paths", () => {
+    const Comp = Component.Struct("DeferredComp", { v: f32(0) });
+    const Other = Component.Tag("DeferredOther");
+    const CycA: ReturnType<typeof Component.Tag> = Component.Tag("DeferredCycA", {
+      requires: [() => CycB()]
+    });
+    const CycB: ReturnType<typeof Component.Tag> = Component.Tag("DeferredCycB", {
+      requires: [() => CycA()]
+    });
+    const Rel = Component.Relation("DeferredRel", { onTargetDespawn: "cascade" });
+
+    const world = new World();
+    const commands = new Commands(world);
+
+    const allQuery = world.query(query());
+    const withoutCompQuery = world.query(query().where(not(Comp)));
+
+    const deferred = commands.spawn(Comp({ v: 10 }));
+    const deferredChild = commands.spawn(Comp({ v: 20 }), Rel(deferred));
+    commands.add(deferred, Other);
+
+    // Before flush: not alive, not counted, not queryable, cannot be mutated directly
+    expect(world.alive(deferred)).toBe(false);
+    expect(world.alive(deferredChild)).toBe(false);
+    expect(world.entityCount).toBe(0);
+    expect(allQuery.count()).toBe(0);
+    expect(withoutCompQuery.count()).toBe(0);
+    expect(world.has(deferred, Comp)).toBe(false);
+    expect(world.get(deferred, Comp)).toBeUndefined();
+    expect(() => world.add(deferred, Other)).toThrow(/dead entity/);
+
+    // Direct world.spawn() while entities are reserved does not collide with reserved slots
+    const direct = world.spawn();
+    expect(entityIndex(direct)).not.toBe(entityIndex(deferred));
+    expect(entityIndex(direct)).not.toBe(entityIndex(deferredChild));
+    expect(world.entityCount).toBe(1);
+
+    // Flush commits both entities, relations, and follow-up commands
+    commands.flush();
+    expect(world.alive(deferred)).toBe(true);
+    expect(world.alive(deferredChild)).toBe(true);
+    expect(world.entityCount).toBe(3);
+    expect(world.get(deferred, Comp)?.v).toBe(10);
+    expect(world.has(deferred, Other)).toBe(true);
+    expect(world.hasRelation(deferredChild, Rel, deferred)).toBe(true);
+
+    // Failure path 1: direct world.spawn() rollback on circular requires
+    const countBefore = world.entityCount;
+    expect(() => world.spawn(CycA)).toThrow(/Circular component requirement/);
+    expect(world.entityCount).toBe(countBefore);
+
+    // Failure path 2: direct world.spawn() rollback on invalid relation target
+    const deadTarget = world.spawn();
+    world.despawn(deadTarget);
+    expect(() => world.spawn(Comp({ v: 99 }), Rel(deadTarget))).toThrow(/dead entity/);
+    expect(world.entityCount).toBe(countBefore);
+    expect(world.query(query({ c: Comp })).count()).toBe(2);
+
+    // Failure path 3: Commands.flush() throwing releases both failing and subsequent reserved entities
+    const badReserved = commands.spawn(CycA);
+    const trailingReserved = commands.spawn(Comp({ v: 30 }));
+    const badIdx = entityIndex(badReserved);
+    const trailingIdx = entityIndex(trailingReserved);
+    const badGen = entityGeneration(badReserved);
+    const trailingGen = entityGeneration(trailingReserved);
+
+    expect(() => commands.flush()).toThrow(/Circular component requirement/);
+    expect(world.alive(badReserved)).toBe(false);
+    expect(world.alive(trailingReserved)).toBe(false);
+    expect(world.entityCount).toBe(countBefore);
+
+    // Freed slots are recycled with bumped generations and stale handles remain dead
+    const recycledA = world.spawn();
+    const recycledB = world.spawn();
+    const recycledIndices = [entityIndex(recycledA), entityIndex(recycledB)].sort((a, b) => a - b);
+    expect(recycledIndices).toEqual([badIdx, trailingIdx].sort((a, b) => a - b));
+    if(entityIndex(recycledA) === badIdx) {
+      expect(entityGeneration(recycledA)).toBe(badGen + 1);
+      expect(entityGeneration(recycledB)).toBe(trailingGen + 1);
+    } else {
+      expect(entityGeneration(recycledA)).toBe(trailingGen + 1);
+      expect(entityGeneration(recycledB)).toBe(badGen + 1);
+    }
+    expect(world.alive(badReserved)).toBe(false);
+    expect(world.alive(trailingReserved)).toBe(false);
+
+    // Calling _commitReservedEntity on an already-committed or dead handle is a safe no-op
+    world._commitReservedEntity(deferred, [Comp({ v: 999 })]);
+    expect(world.get(deferred, Comp)?.v).toBe(10);
+  });
+
+  it("supports nested iteration on the same Query without corrupting outer cursors", () => {
+    const Pos = Component.Struct("NestedPos", { pos: vec3(0, 0, 0) });
+    const world = new World();
+    const e1 = world.spawn(Pos({ pos: [1, 10, 100] }));
+    const e2 = world.spawn(Pos({ pos: [2, 20, 200] }));
+    const e3 = world.spawn(Pos({ pos: [3, 30, 300] }));
+
+    const q = world.query(query({ p: Pos }));
+    const pairs: Array<[number, number, number, number]> = [];
+
+    for(const [outerE, outerRow] of q) {
+      for(const [innerE, innerRow] of q) {
+        pairs.push([outerE, innerE, outerRow.p.pos.x, innerRow.p.pos.x]);
+      }
+      // Verify outer cursor is still intact after inner loop completes
+      expect(outerRow.p.pos.y).toBe(outerRow.p.pos.x * 10);
+    }
+
+    expect(pairs.length).toBe(9);
+    expect(pairs[0]).toEqual([e1, e1, 1, 1]);
+    expect(pairs[1]).toEqual([e1, e2, 1, 2]);
+    expect(pairs[2]).toEqual([e1, e3, 1, 3]);
+    expect(pairs[4]).toEqual([e2, e2, 2, 2]);
+    expect(pairs[8]).toEqual([e3, e3, 3, 3]);
+
+    // Early break and exception in inner loop still preserve outer cursor
+    const seenOuter: number[] = [];
+    for(const [outerE, outerRow] of q) {
+      const expectedX = outerRow.p.pos.x;
+      for(const [, innerRow] of q) {
+        if(innerRow.p.pos.x === 2) break;
+      }
+      expect(outerRow.p.pos.x).toBe(expectedX);
+      expect(q.first()![1].p.pos.x).toBe(1);
+      expect(outerRow.p.pos.x).toBe(expectedX);
+      seenOuter.push(outerE);
+    }
+    expect(seenOuter).toEqual([e1, e2, e3]);
+  });
+
+  it("supports configurable acyclic relations, preserves ChildOf cycle prevention, and cleans up empty relation Sets", () => {
+    const AlliedWith = Component.Relation("AlliedWith");
+    const StrictDep = Component.Relation("StrictDep", { acyclic: true, onTargetDespawn: "remove" });
+    const CyclicCascade = Component.Relation("CyclicCascade", { acyclic: false, onTargetDespawn: "cascade" });
+
+    expect(TransformChildOf.acyclic).toBe(true);
+    expect(AlliedWith.acyclic).toBe(false);
+    expect(StrictDep.acyclic).toBe(true);
+    expect(CyclicCascade.acyclic).toBe(false);
+
+    const world = new World();
+    const a = world.spawn();
+    const b = world.spawn();
+    const c = world.spawn();
+
+    // Cyclic relations work for non-acyclic relations (including mutual edges and self-loops)
+    world.addRelation(a, AlliedWith, b);
+    world.addRelation(b, AlliedWith, a);
+    world.addRelation(a, AlliedWith, a);
+    expect(world.hasRelation(a, AlliedWith, b)).toBe(true);
+    expect(world.hasRelation(b, AlliedWith, a)).toBe(true);
+    expect(world.hasRelation(a, AlliedWith, a)).toBe(true);
+
+    // Transform ChildOf and explicit acyclic relations still reject cycles and self-loops
+    world.addRelation(b, TransformChildOf, a);
+    world.addRelation(c, TransformChildOf, b);
+    expect(() => world.addRelation(a, TransformChildOf, c)).toThrow(/Cycle detected/);
+    expect(() => world.addRelation(a, TransformChildOf, a)).toThrow(/Self-referential/);
+
+    world.addRelation(b, StrictDep, a);
+    expect(() => world.addRelation(a, StrictDep, b)).toThrow(/Cycle detected/);
+    expect(() => world.addRelation(a, StrictDep, a)).toThrow(/Self-referential/);
+
+    // Removing the last edge cleans up empty Set entries in outgoing/incoming maps
+    world.removeRelation(a, AlliedWith, b);
+    world.removeRelation(a, AlliedWith, a);
+    world.removeRelation(b, AlliedWith, a);
+
+    const internal = world as unknown as {
+      outgoingRelations: Map<number, Map<number, Set<number>>>,
+      incomingRelations: Map<number, Map<number, Set<number>>>
+    };
+    expect(internal.outgoingRelations.get(AlliedWith.id)?.size).toBe(0);
+    expect(internal.incomingRelations.get(AlliedWith.id)?.size).toBe(0);
+
+    // Despawning cleans up empty Set entries on remaining entities too
+    world.addRelation(a, AlliedWith, b);
+    world.despawn(b);
+    expect(internal.outgoingRelations.get(AlliedWith.id)?.size).toBe(0);
+    expect(internal.incomingRelations.get(AlliedWith.id)?.size).toBe(0);
+
+    // Cyclic cascade despawn terminates cleanly without infinite recursion
+    const x = world.spawn();
+    const y = world.spawn();
+    world.addRelation(x, CyclicCascade, y);
+    world.addRelation(y, CyclicCascade, x);
+    world.despawn(x);
+    expect(world.alive(x)).toBe(false);
+    expect(world.alive(y)).toBe(false);
+  });
+
+  it("handles 32-bit changeTick wrap-around boundaries accurately", () => {
+    const Val = Component.Struct("WrapVal", { x: f32(0) });
+    const world = new World();
+
+    world._setChangeTick(0xFFFFFFFE);
+    const eOld = world.spawn(Val({ x: 1 }));
+    expect(world.advanceTick()).toBe(0xFFFFFFFF);
+    const eAtMax = world.spawn(Val({ x: 2 }));
+
+    // Fresh query created near u32 max sees all existing entities as changed
+    const freshQ = world.query(query({ v: Val }).where(changed(Val)));
+    expect(freshQ.entities().sort()).toEqual([eOld, eAtMax].sort());
+
+    const changedQ = world.query(query({ v: Val }).where(changed(Val)));
+    const unchangedQ = world.query(query({ v: Val }).where(not(changed(Val))));
+    changedQ._setLastRunTick(0xFFFFFFFF);
+    unchangedQ._setLastRunTick(0xFFFFFFFF);
+
+    expect(changedQ.count()).toBe(0);
+    expect(unchangedQ.entities().sort()).toEqual([eOld, eAtMax].sort());
+
+    // Advance across 0xFFFFFFFF -> 0 wrap boundary
+    expect(world.advanceTick()).toBe(0);
+    world.get(eOld, Val)!.x = 10;
+
+    expect(changedQ.entities()).toEqual([eOld]);
+    expect(unchangedQ.entities()).toEqual([eAtMax]);
+
+    // Advance 0 -> 1 after setting lastRunTick to 0
+    changedQ._setLastRunTick(0);
+    unchangedQ._setLastRunTick(0);
+    expect(changedQ.count()).toBe(0);
+    expect(unchangedQ.entities().sort()).toEqual([eOld, eAtMax].sort());
+
+    expect(world.advanceTick()).toBe(1);
+    world.get(eAtMax, Val)!.x = 20;
+    expect(changedQ.entities()).toEqual([eAtMax]);
+    expect(unchangedQ.entities()).toEqual([eOld]);
+
+    // Half-space boundary: 0x7FFFFFFF ticks ahead is changed, 0x80000000 is behind
+    changedQ._setLastRunTick(0);
+    world._setChangeTick(0x7FFFFFFF);
+    world.get(eOld, Val)!.x = 30;
+    world._setChangeTick(0x80000000);
+    world.get(eAtMax, Val)!.x = 40;
+    expect(changedQ.entities()).toEqual([eOld]);
   });
 });

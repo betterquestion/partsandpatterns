@@ -48,28 +48,38 @@ export class Commands {
     const ops = this.queue.splice(0, this.queue.length);
     for(let i = 0; i < ops.length; i++) {
       const op = ops[i]!;
-      switch(op.kind) {
-        case "spawn":
-          this.world._commitReservedEntity(op.entity, op.components);
-          break;
-        case "despawn":
-          this.world.despawn(op.entity);
-          break;
-        case "add":
-          if(this.world.alive(op.entity)) {
-            this.world.add(op.entity, ...op.components);
+      try {
+        switch(op.kind) {
+          case "spawn":
+            this.world._commitReservedEntity(op.entity, op.components);
+            break;
+          case "despawn":
+            this.world.despawn(op.entity);
+            break;
+          case "add":
+            if(this.world.alive(op.entity)) {
+              this.world.add(op.entity, ...op.components);
+            }
+            break;
+          case "remove":
+            if(this.world.alive(op.entity)) {
+              this.world.remove(op.entity, ...op.components);
+            }
+            break;
+          case "removeRelation":
+            if(this.world.alive(op.entity)) {
+              this.world.removeRelation(op.entity, op.relation, op.target);
+            }
+            break;
+        }
+      } catch (err) {
+        for(let j = i + 1; j < ops.length; j++) {
+          const rem = ops[j]!;
+          if(rem.kind === "spawn") {
+            this.world._releaseReservedEntity(rem.entity);
           }
-          break;
-        case "remove":
-          if(this.world.alive(op.entity)) {
-            this.world.remove(op.entity, ...op.components);
-          }
-          break;
-        case "removeRelation":
-          if(this.world.alive(op.entity)) {
-            this.world.removeRelation(op.entity, op.relation, op.target);
-          }
-          break;
+        }
+        throw err;
       }
     }
   }

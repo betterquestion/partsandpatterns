@@ -12,7 +12,16 @@ import {
   vec4,
   type ComponentInput
 } from "../ecs/index.ts";
-import { Color } from "../math/index.ts";
+import {
+  Color,
+  Mat4,
+  Ray,
+  Vec2,
+  Vec3,
+  type QuatLike,
+  type Vec2Like,
+  type Vec3Like
+} from "../math/index.ts";
 import { GlobalTransform, Transform, type TransformInstance } from "../transform/index.ts";
 import type { StandardMaterialData } from "./material.ts";
 import type { MeshData, TextureData } from "./mesh.ts";
@@ -39,7 +48,49 @@ export const RenderLayers = Component.Struct("RenderLayers", {
 
 export type ProjectionType = "perspective" | "orthographic";
 
-export const Camera3D = Component.Struct(
+export interface ViewportSize {
+  readonly width: number,
+  readonly height: number
+}
+
+export interface Camera2DProjectionInput {
+  readonly zoom: number,
+  readonly near?: number,
+  readonly far?: number
+}
+
+export interface Camera3DProjectionInput {
+  readonly projectionType: ProjectionType,
+  readonly fovY: number,
+  readonly near: number,
+  readonly far: number,
+  readonly orthoScale: number
+}
+
+export type CameraTransformInput =
+  | Mat4
+  | { readonly matrix: { toMat4(): Mat4 } | Mat4 }
+  | { readonly position: Vec3Like, readonly rotation: QuatLike, readonly scale: Vec3Like };
+
+function resolveCameraWorldMatrix(transform: CameraTransformInput): Mat4 {
+  if(transform instanceof Mat4) {
+    return transform;
+  }
+  if("matrix" in transform) {
+    return transform.matrix instanceof Mat4 ? transform.matrix : transform.matrix.toMat4();
+  }
+  return Mat4.fromTRS(transform.position, transform.rotation, transform.scale);
+}
+
+function readScreenX(point: Vec2Like): number {
+  return Array.isArray(point) ? point[0] : (point as { readonly x: number }).x;
+}
+
+function readScreenY(point: Vec2Like): number {
+  return Array.isArray(point) ? point[1] : (point as { readonly y: number }).y;
+}
+
+const BaseCamera3D = Component.Struct(
   "Camera3D",
   {
     projectionType: managed<ProjectionType>(() => "perspective"),
@@ -56,7 +107,46 @@ export const Camera3D = Component.Struct(
   }
 );
 
-export const Camera2D = Component.Struct(
+export const Camera3D = Object.assign(BaseCamera3D, {
+  /** Convert logical screen coordinates (top-left origin) into a world-space picking ray. */
+  screenToRay(
+    camera: Camera3DProjectionInput,
+    transform: CameraTransformInput,
+    screenPoint: Vec2Like,
+    viewport: ViewportSize
+  ): Ray {
+    const width = viewport.width > 0 ? viewport.width : 1;
+    const height = viewport.height > 0 ? viewport.height : 1;
+    const aspect = width / height;
+    const ndcX = (readScreenX(screenPoint) / width) * 2 - 1;
+    const ndcY = 1 - (readScreenY(screenPoint) / height) * 2;
+    const worldMat = resolveCameraWorldMatrix(transform);
+    const viewMat = worldMat.invert() ?? Mat4.identity();
+    const projMat =
+      camera.projectionType === "orthographic"
+        ? Mat4.orthographic(
+          -camera.orthoScale * aspect,
+          camera.orthoScale * aspect,
+          -camera.orthoScale,
+          camera.orthoScale,
+          camera.near,
+          camera.far
+        )
+        : Mat4.perspective(camera.fovY, aspect, camera.near, camera.far);
+    const invVP = projMat.multiply(viewMat).invert();
+    const cameraPos = new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!);
+    if(!invVP) {
+      return new Ray(cameraPos, worldMat.transformVector([0, 0, -1]));
+    }
+    const nearPoint = invVP.transformPoint([ndcX, ndcY, 0]);
+    const farPoint = invVP.transformPoint([ndcX, ndcY, 1]);
+    const direction = farPoint.sub(nearPoint);
+    const origin = camera.projectionType === "orthographic" ? nearPoint : cameraPos;
+    return new Ray(origin, direction);
+  }
+});
+
+const BaseCamera2D = Component.Struct(
   "Camera2D",
   {
     zoom: f32(1),
@@ -70,6 +160,25 @@ export const Camera2D = Component.Struct(
     requires: [() => Transform(), () => GlobalTransform(), () => Visibility()]
   }
 );
+
+export const Camera2D = Object.assign(BaseCamera2D, {
+  /** Convert logical screen coordinates (top-left origin) into 2D world coordinates. */
+  screenToWorld(
+    camera: Camera2DProjectionInput,
+    transform: CameraTransformInput,
+    screenPoint: Vec2Like,
+    viewport: ViewportSize
+  ): Vec2 {
+    const width = viewport.width > 0 ? viewport.width : 1;
+    const height = viewport.height > 0 ? viewport.height : 1;
+    const zoom = Math.max(0.001, camera.zoom);
+    const localX = (readScreenX(screenPoint) - width * 0.5) / zoom;
+    const localY = (height * 0.5 - readScreenY(screenPoint)) / zoom;
+    const worldMat = resolveCameraWorldMatrix(transform);
+    const worldPoint = worldMat.transformPoint([localX, localY, 0]);
+    return new Vec2(worldPoint.x, worldPoint.y);
+  }
+});
 
 export const Bloom = Component.Struct(
   "Bloom",

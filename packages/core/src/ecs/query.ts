@@ -125,49 +125,78 @@ function collectChangedFilters(filter: QueryFilter, out: AnyComponentDef[]): voi
   }
 }
 
-function matchesArchetypeFilter(arch: Archetype, filter: QueryFilter): boolean {
+type TriState = "true" | "false" | "maybe";
+
+function evaluateArchetypeFilter(arch: Archetype, filter: QueryFilter): TriState {
   switch(filter.__kind) {
     case "struct":
     case "tag":
-      return arch.has(filter.id);
+      return arch.has(filter.id) ? "true" : "false";
     case "changed":
-      return arch.has(filter.component.id);
-    case "and":
+      return arch.has(filter.component.id) ? "maybe" : "false";
+    case "and": {
+      let hasMaybe = false;
       for(const f of filter.filters) {
-        if(!matchesArchetypeFilter(arch, f)) return false;
+        const res = evaluateArchetypeFilter(arch, f);
+        if(res === "false") return "false";
+        if(res === "maybe") hasMaybe = true;
       }
-      return true;
-    case "or":
+      return hasMaybe ? "maybe" : "true";
+    }
+    case "or": {
+      let hasMaybe = false;
       for(const f of filter.filters) {
-        if(matchesArchetypeFilter(arch, f)) return true;
+        const res = evaluateArchetypeFilter(arch, f);
+        if(res === "true") return "true";
+        if(res === "maybe") hasMaybe = true;
       }
-      return false;
-    case "not":
-      return !matchesArchetypeFilter(arch, filter.filter);
+      return hasMaybe ? "maybe" : "false";
+    }
+    case "not": {
+      const res = evaluateArchetypeFilter(arch, filter.filter);
+      if(res === "true") return "false";
+      if(res === "false") return "true";
+      return "maybe";
+    }
   }
 }
 
-function matchesRowFilter(arch: Archetype, row: number, filter: QueryFilter, lastRunTick: number): boolean {
+function matchesArchetypeFilter(arch: Archetype, filter: QueryFilter): boolean {
+  return evaluateArchetypeFilter(arch, filter) !== "false";
+}
+
+function isTickChangedSince(tick: number, lastRunTick: number, hasRun: boolean): boolean {
+  if(!hasRun) return true;
+  return (((tick >>> 0) - (lastRunTick >>> 0)) | 0) > 0;
+}
+
+function matchesRowFilter(
+  arch: Archetype,
+  row: number,
+  filter: QueryFilter,
+  lastRunTick: number,
+  hasRun: boolean
+): boolean {
   switch(filter.__kind) {
     case "struct":
     case "tag":
       return arch.has(filter.id);
     case "changed": {
       const ticks = arch.changedTicks.get(filter.component.id);
-      return ticks !== undefined && ticks[row]! > lastRunTick;
+      return ticks !== undefined && isTickChangedSince(ticks[row]!, lastRunTick, hasRun);
     }
     case "and":
       for(const f of filter.filters) {
-        if(!matchesRowFilter(arch, row, f, lastRunTick)) return false;
+        if(!matchesRowFilter(arch, row, f, lastRunTick, hasRun)) return false;
       }
       return true;
     case "or":
       for(const f of filter.filters) {
-        if(matchesRowFilter(arch, row, f, lastRunTick)) return true;
+        if(matchesRowFilter(arch, row, f, lastRunTick, hasRun)) return true;
       }
       return false;
     case "not":
-      return !matchesRowFilter(arch, row, filter.filter, lastRunTick);
+      return !matchesRowFilter(arch, row, filter.filter, lastRunTick, hasRun);
   }
 }
 
@@ -273,26 +302,46 @@ function bindRowCursors(
   }
 }
 
+interface CursorFrame<S extends QueryShape> {
+  readonly cursors: { row: Record<string, unknown>, slots: CursorSlot[] },
+  readonly tuple: [Entity, QueryRow<S>]
+}
+
 export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entity, QueryRow<S>]> {
   readonly descriptor: QueryDescriptor<S>;
   private readonly world: World;
   private cachedArchetypeVersion = -1;
   private matchingArchetypes: Archetype[] = [];
   private lastRunTick = 0;
+  private hasRun = false;
 
-  private readonly primaryCursors: { row: Record<string, unknown>, slots: CursorSlot[] };
-  private readonly primaryTuple: [Entity, QueryRow<S>];
+  private readonly cursorPool: Array<CursorFrame<S>> = [];
 
   constructor(world: World, descriptor: QueryDescriptor<S>) {
     this.world = world;
     this.descriptor = descriptor;
-    this.primaryCursors = createRowCursors(descriptor.parsedTerms);
-    this.primaryTuple = [0 as Entity, this.primaryCursors.row as QueryRow<S>];
+    const cursors = createRowCursors(descriptor.parsedTerms);
+    const tuple: [Entity, QueryRow<S>] = [0 as Entity, cursors.row as QueryRow<S>];
+    this.cursorPool.push({ cursors, tuple });
+  }
+
+  private acquireCursorFrame(): CursorFrame<S> {
+    if(this.cursorPool.length > 0) {
+      return this.cursorPool.pop()!;
+    }
+    const cursors = createRowCursors(this.descriptor.parsedTerms);
+    const tuple: [Entity, QueryRow<S>] = [0 as Entity, cursors.row as QueryRow<S>];
+    return { cursors, tuple };
+  }
+
+  private releaseCursorFrame(frame: CursorFrame<S>): void {
+    this.cursorPool.push(frame);
   }
 
   /** Used by the scheduler to advance this query's change-detection baseline after a system runs. */
   _setLastRunTick(tick: number): void {
-    this.lastRunTick = tick;
+    this.lastRunTick = tick >>> 0;
+    this.hasRun = true;
   }
 
   private getMatchingArchetypes(): readonly Archetype[] {
@@ -325,47 +374,58 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
   private matchesRow(arch: Archetype, row: number): boolean {
     if(!this.descriptor.hasRowFilters) return true;
     for(const filter of this.descriptor.filters) {
-      if(!matchesRowFilter(arch, row, filter, this.lastRunTick)) return false;
+      if(!matchesRowFilter(arch, row, filter, this.lastRunTick, this.hasRun)) return false;
     }
     return true;
   }
 
   * [Symbol.iterator](): IterableIterator<[Entity, QueryRow<S>]> {
     const archetypes = this.getMatchingArchetypes();
-    const { row: rowObj, slots } = this.primaryCursors;
-    const tuple = this.primaryTuple;
+    const frame = this.acquireCursorFrame();
+    const { row: rowObj, slots } = frame.cursors;
+    const tuple = frame.tuple;
 
-    for(let a = 0; a < archetypes.length; a++) {
-      const arch = archetypes[a]!;
-      const count = arch.count;
-      for(let r = 0; r < count; r++) {
-        if(!this.matchesRow(arch, r)) continue;
-        tuple[0] = arch.entities[r] as Entity;
-        bindRowCursors(slots, rowObj, arch, r, this.world);
-        yield tuple;
+    try {
+      for(let a = 0; a < archetypes.length; a++) {
+        const arch = archetypes[a]!;
+        const count = arch.count;
+        for(let r = 0; r < count; r++) {
+          if(!this.matchesRow(arch, r)) continue;
+          tuple[0] = arch.entities[r] as Entity;
+          bindRowCursors(slots, rowObj, arch, r, this.world);
+          yield tuple;
+        }
       }
+    } finally {
+      this.releaseCursorFrame(frame);
     }
   }
 
-  * chunks(): IterableIterator<QueryChunk> {
-    const archetypes = this.getMatchingArchetypes();
-    for(let a = 0; a < archetypes.length; a++) {
-      const arch = archetypes[a]!;
-      if(arch.count === 0) continue;
-      const columns: Record<string, Record<string, ColumnStorage> | undefined> = {};
-      for(const term of this.descriptor.parsedTerms) {
-        if(term.def.__kind === "struct" && arch.has(term.def.id)) {
-          columns[term.key] = arch.columns.get(term.def.id);
-        } else {
-          columns[term.key] = undefined;
-        }
-      }
-      yield {
-        count: arch.count,
-        entities: arch.entities.subarray(0, arch.count),
-        columns
-      };
+  chunks(): IterableIterator<QueryChunk> {
+    if(this.descriptor.hasRowFilters) {
+      throw new Error("Query.chunks() does not support row-level filters such as changed(...). Iterate the Query directly instead.");
     }
+    const archetypes = this.getMatchingArchetypes();
+    const parsedTerms = this.descriptor.parsedTerms;
+    return (function* () {
+      for(let a = 0; a < archetypes.length; a++) {
+        const arch = archetypes[a]!;
+        if(arch.count === 0) continue;
+        const columns: Record<string, Record<string, ColumnStorage> | undefined> = {};
+        for(const term of parsedTerms) {
+          if(term.def.__kind === "struct" && arch.has(term.def.id)) {
+            columns[term.key] = arch.columns.get(term.def.id);
+          } else {
+            columns[term.key] = undefined;
+          }
+        }
+        yield {
+          count: arch.count,
+          entities: arch.entities.subarray(0, arch.count),
+          columns
+        };
+      }
+    })();
   }
 
   first(): [Entity, QueryRow<S>] | undefined {
@@ -400,9 +460,14 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
       throw new Error("Query.single() expected exactly 1 matching entity, found 0");
     }
 
-    bindRowCursors(this.primaryCursors.slots, this.primaryCursors.row, matchedArch, matchedRow, this.world);
-    this.primaryTuple[0] = entity;
-    return this.primaryTuple;
+    const frame = this.acquireCursorFrame();
+    try {
+      bindRowCursors(frame.cursors.slots, frame.cursors.row, matchedArch, matchedRow, this.world);
+      frame.tuple[0] = entity;
+      return frame.tuple;
+    } finally {
+      this.releaseCursorFrame(frame);
+    }
   }
 
   count(): number {

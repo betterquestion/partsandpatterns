@@ -138,6 +138,7 @@ function topologicalSortSystems(
   setConfigs?: ReadonlyMap<number, StoredSetConfig>
 ): { sorted: Array<SystemDef<any>>, reachability: Map<number, Set<number>> } {
   const byId = new Map<number, SystemDef<any>>();
+  const byAncestor = new Map<number, Array<SystemDef<any>>>();
   const bySet = new Map<number, Array<SystemDef<any>>>();
   const edges = new Map<number, Set<number>>();
   const inDegree = new Map<number, number>();
@@ -146,6 +147,14 @@ function topologicalSortSystems(
     byId.set(sys.id, sys);
     edges.set(sys.id, new Set());
     inDegree.set(sys.id, 0);
+    for(const ancestorId of sys.ancestorIds) {
+      let derived = byAncestor.get(ancestorId);
+      if(!derived) {
+        derived = [];
+        byAncestor.set(ancestorId, derived);
+      }
+      derived.push(sys);
+    }
     for(const set of sys.sets) {
       let members = bySet.get(set.id);
       if(!members) {
@@ -154,6 +163,12 @@ function topologicalSortSystems(
       }
       members.push(sys);
     }
+  }
+
+  function resolveSystemTarget(target: SystemDef<any>): ReadonlyArray<SystemDef<any>> {
+    const exact = byId.get(target.id);
+    if(exact) return [exact];
+    return byAncestor.get(target.id) ?? [];
   }
 
   // Build set-to-set graph & transitive reachability so empty intermediate sets still preserve ordering
@@ -231,7 +246,7 @@ function topologicalSortSystems(
   for(const sys of systems) {
     for(const target of sys.beforeTargets) {
       if(target.__kind === "system") {
-        if(byId.has(target.id)) addEdge(sys.id, target.id);
+        for(const resolved of resolveSystemTarget(target)) addEdge(sys.id, resolved.id);
       } else {
         for(const m of bySet.get(target.id) ?? []) addEdge(sys.id, m.id);
         for(const reachSetId of setReachForward.get(target.id) ?? []) {
@@ -241,7 +256,7 @@ function topologicalSortSystems(
     }
     for(const target of sys.afterTargets) {
       if(target.__kind === "system") {
-        if(byId.has(target.id)) addEdge(target.id, sys.id);
+        for(const resolved of resolveSystemTarget(target)) addEdge(resolved.id, sys.id);
       } else {
         for(const m of bySet.get(target.id) ?? []) addEdge(m.id, sys.id);
         for(const backSetId of setReachBackward.get(target.id) ?? []) {
@@ -257,13 +272,17 @@ function topologicalSortSystems(
       const members = bySet.get(cfg.set.id) ?? [];
       if(members.length === 0) continue;
       for(const target of cfg.beforeTargets) {
-        if(target.__kind === "system" && byId.has(target.id)) {
-          for(const m of members) addEdge(m.id, target.id);
+        if(target.__kind === "system") {
+          for(const resolved of resolveSystemTarget(target)) {
+            for(const m of members) addEdge(m.id, resolved.id);
+          }
         }
       }
       for(const target of cfg.afterTargets) {
-        if(target.__kind === "system" && byId.has(target.id)) {
-          for(const m of members) addEdge(target.id, m.id);
+        if(target.__kind === "system") {
+          for(const resolved of resolveSystemTarget(target)) {
+            for(const m of members) addEdge(resolved.id, m.id);
+          }
         }
       }
     }
@@ -338,8 +357,9 @@ export class Game {
   private readonly rawSchedules = new Map<ScheduleKey, Array<SystemDef<any>>>();
   private readonly scheduleSetConfigs = new Map<ScheduleKey, Map<number, StoredSetConfig>>();
   private readonly compiledSchedules = new Map<ScheduleKey, CompiledSystem[]>();
-  private readonly registeredEvents = new Map<number, Events<any>>();
+  private readonly registeredEvents = new Set<Events<any>>();
   private readonly registeredStates: Array<StateDef<any>> = [];
+  private readonly registeredStateSet = new Set<StateDef<any>>();
   private readonly registeredFeatures = new Set<FeatureClass>();
   private readonly pendingFeaturePrerequisites: Array<{ feature: FeatureClass, requires: readonly FeatureClass[] }> = [];
   private readonly featureSystemIds = new Set<number>();
@@ -467,6 +487,10 @@ export class Game {
   use(item: Feature | ZeroArgFeatureClass | StateDef<any>): this {
     this.assertNotStarted("register features or states");
     if(isStateDef(item)) {
+      if(this.registeredStateSet.has(item)) {
+        return this;
+      }
+      this.registeredStateSet.add(item);
       this.registeredStates.push(item);
       this.world.insertResource(item.currentToken, new State(item.initial));
       this.world.insertResource(item.nextToken, new NextState());
@@ -506,9 +530,12 @@ export class Game {
   }
 
   addEvent<T>(token: EventToken<T>): this {
-    if(!this.registeredEvents.has(token.id)) {
+    const existing = this.world.getResource(token.resourceToken);
+    if(existing instanceof Events) {
+      this.registeredEvents.add(existing);
+    } else {
       const store = new Events<T>();
-      this.registeredEvents.set(token.id, store);
+      this.registeredEvents.add(store);
       this.world.insertResource(token.resourceToken, store);
     }
     return this;
@@ -516,13 +543,15 @@ export class Game {
 
   addSystem(schedule: ScheduleKey, sys: SystemDef<any>): this {
     this.assertNotStarted(`add system "${sys.name}"`);
-    if(this.buildingFeatureDepth > 0) {
-      this.featureSystemIds.add(sys.id);
-    }
     let list = this.rawSchedules.get(schedule);
     if(!list) {
       list = [];
       this.rawSchedules.set(schedule, list);
+    } else if(list.some(existing => existing.id === sys.id)) {
+      throw new Error(`Duplicate system "${sys.name}" registered in schedule "${schedule}"`);
+    }
+    if(this.buildingFeatureDepth > 0) {
+      this.featureSystemIds.add(sys.id);
     }
     list.push(sys);
     return this;
@@ -586,12 +615,17 @@ export class Game {
               const instance = resToken.defaultFactory();
               this.world.insertResource(resToken, instance);
               if(instance instanceof Events) {
-                this.registeredEvents.set(resToken.id, instance);
+                this.registeredEvents.add(instance);
               }
             } else {
               throw new Error(
                 `Startup validation failed: system "${sys.name}" in schedule "${schedule}" requires missing resource "${resToken.name}"`
               );
+            }
+          } else {
+            const existing = this.world.getResource(resToken);
+            if(existing instanceof Events) {
+              this.registeredEvents.add(existing);
             }
           }
         }
@@ -617,8 +651,18 @@ export class Game {
 
     // 4. Run startup schedules
     this.runSchedule(PreStartup);
+    if(this.pausedOnError) return this;
     this.runSchedule(Startup);
+    if(this.pausedOnError) return this;
     this.runSchedule(PostStartup);
+    if(this.pausedOnError) return this;
+
+    // 5. Run initial OnEnter schedules for registered states
+    for(let i = 0; i < this.registeredStates.length; i++) {
+      const def = this.registeredStates[i]!;
+      this.runSchedule(OnEnter(def, def.initial));
+      if(this.pausedOnError) return this;
+    }
 
     return this;
   }
@@ -631,7 +675,8 @@ export class Game {
       return;
     }
 
-    const clamped = Math.min(Math.max(0, elapsedSeconds), this.maxFrameDelta);
+    const safeDelta = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? elapsedSeconds : 0;
+    const clamped = Math.min(safeDelta, this.maxFrameDelta);
     const real = this.world.requireResource(RealTime);
     const virtual = this.world.requireResource(Time);
     const fixed = this.world.requireResource(FixedTime);
@@ -684,7 +729,7 @@ export class Game {
     if(this.pausedOnError) return;
 
     // Swap double-buffered event queues at the end of Last
-    for(const store of this.registeredEvents.values()) {
+    for(const store of this.registeredEvents) {
       store.swapBuffers();
     }
   }

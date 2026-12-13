@@ -6,6 +6,7 @@ import {
   RenderBackendResource,
   RenderFeature,
   UiOverlaySourceResource,
+  type RenderBackend,
   type TextureData,
   type UiOverlaySource,
   type UiQuadBatch
@@ -24,6 +25,7 @@ import {
   UiNode,
   UiText,
   type UiEdges,
+  type UiOverflow,
   type UiTextAlign
 } from "./components.ts";
 import {
@@ -31,7 +33,8 @@ import {
   emitUiTextQuadsRGBA,
   getBuiltinFontAtlas,
   measureUiText,
-  pushUiQuadRGBA
+  pushUiQuadRGBA,
+  type UiClipRect
 } from "./font.ts";
 import { computeUiTreeLayout } from "./layout.ts";
 
@@ -61,7 +64,13 @@ export {
   type UiTextAlign,
   type UiVal
 } from "./components.ts";
-export { BUILTIN_FONT_TEX_ID, getBuiltinFontAtlas, measureUiText } from "./font.ts";
+export {
+  BUILTIN_FONT_TEX_ID,
+  getBuiltinFontAtlas,
+  layoutUiTextLines,
+  measureUiText,
+  type UiClipRect
+} from "./font.ts";
 export { computeUiTreeLayout } from "./layout.ts";
 
 export interface UiFocusStateData {
@@ -111,6 +120,11 @@ interface CachedUiEntity {
   ly: number,
   lw: number,
   lh: number,
+  clipX: number,
+  clipY: number,
+  clipW: number,
+  clipH: number,
+  selfClip: boolean,
   visible: boolean,
   padL: number,
   padT: number,
@@ -134,6 +148,7 @@ interface CachedUiEntity {
   text: string,
   fontSize: number,
   textAlign: UiTextAlign,
+  textWrap: boolean,
   textR: number,
   textG: number,
   textB: number,
@@ -143,6 +158,27 @@ interface CachedUiEntity {
   imgVerts: number[] | null,
   overlaySolidVerts: number[] | null,
   textVerts: number[] | null
+}
+
+interface LayoutSnap {
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  clipX: number,
+  clipY: number,
+  clipWidth: number,
+  clipHeight: number,
+  visible: boolean,
+  focusable: boolean
+}
+
+function intersectUiClip(a: UiClipRect, x: number, y: number, w: number, h: number): UiClipRect {
+  const x0 = Math.max(a.x, x);
+  const y0 = Math.max(a.y, y);
+  const x1 = Math.min(a.x + a.width, x + w);
+  const y1 = Math.min(a.y + a.height, y + h);
+  return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
 }
 
 function pointInLayout(
@@ -177,7 +213,14 @@ export class UiFeature extends Feature {
     const batchBuffer = new UiBatchBuffer();
     game.insertResource(UiOverlaySourceResource, batchBuffer);
 
-    let fontUploaded = false;
+    let uploadedBackend: RenderBackend | null = null;
+
+    // Reusable hit-testing scratch structures (avoids per-frame allocations)
+    const byEntity = new Map<Entity, LayoutSnap>();
+    const snapPool: LayoutSnap[] = [];
+    const ordered: Entity[] = [];
+    const orderedSet = new Set<Entity>();
+    const focusables: Entity[] = [];
 
     // Layout and geometry cache state (per-game closure)
     type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
@@ -230,42 +273,70 @@ export class UiFeature extends Feature {
           const leftJustPressed = mouse.justPressed(MouseButton.Left);
           const leftJustReleased = mouse.justReleased(MouseButton.Left);
 
-          // Gather interactable entities in paint order (copy layout snapshot; query cursors are reused across iterations)
-          interface LayoutSnap {
-            x: number,
-            y: number,
-            width: number,
-            height: number,
-            clipX: number,
-            clipY: number,
-            clipWidth: number,
-            clipHeight: number,
-            visible: boolean,
-            focusable: boolean
-          }
-          const byEntity = new Map<Entity, LayoutSnap>();
+          // Gather interactable entities in paint order (reuse scratch snaps; query cursors are reused across iterations)
+          byEntity.clear();
+          let poolIdx = 0;
           for(const [entity, { inter, layout }] of interactables) {
-            byEntity.set(entity, {
-              x: layout.x,
-              y: layout.y,
-              width: layout.width,
-              height: layout.height,
-              clipX: layout.clipX,
-              clipY: layout.clipY,
-              clipWidth: layout.clipWidth,
-              clipHeight: layout.clipHeight,
-              visible: layout.visible,
-              focusable: inter.focusable
-            });
+            let snap = snapPool[poolIdx];
+            if(!snap) {
+              snap = {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                clipX: 0,
+                clipY: 0,
+                clipWidth: 0,
+                clipHeight: 0,
+                visible: false,
+                focusable: false
+              };
+              snapPool.push(snap);
+            }
+            poolIdx++;
+            snap.x = layout.x;
+            snap.y = layout.y;
+            snap.width = layout.width;
+            snap.height = layout.height;
+            snap.clipX = layout.clipX;
+            snap.clipY = layout.clipY;
+            snap.clipWidth = layout.clipWidth;
+            snap.clipHeight = layout.clipHeight;
+            snap.visible = layout.visible;
+            snap.focusable = inter.focusable;
+            byEntity.set(entity, snap);
           }
 
-          const ordered: Entity[] = [];
+          // Invalidate stale focus/press references (despawned, hidden, or no longer focusable)
+          if(focusState.focused !== null) {
+            const focusedSnap = byEntity.get(focusState.focused);
+            if(!focusedSnap || !focusedSnap.visible || !focusedSnap.focusable) {
+              const prev = focusState.focused;
+              focusState.focused = null;
+              onFocus.send({ previous: prev, current: null });
+            }
+          }
+          if(focusState.pressed !== null) {
+            const pressedSnap = byEntity.get(focusState.pressed);
+            if(!pressedSnap || !pressedSnap.visible) {
+              focusState.pressed = null;
+            }
+          }
+
+          ordered.length = 0;
+          orderedSet.clear();
           for(let i = 0; i < focusState.paintOrder.length; i++) {
             const e = focusState.paintOrder[i]!;
-            if(byEntity.has(e)) ordered.push(e);
+            if(byEntity.has(e) && !orderedSet.has(e)) {
+              ordered.push(e);
+              orderedSet.add(e);
+            }
           }
           for(const e of byEntity.keys()) {
-            if(!ordered.includes(e)) ordered.push(e);
+            if(!orderedSet.has(e)) {
+              ordered.push(e);
+              orderedSet.add(e);
+            }
           }
 
           // Topmost hit-test (reverse paint order)
@@ -309,6 +380,10 @@ export class UiFeature extends Feature {
                 focusState.focused = hit;
                 onFocus.send({ previous: prev, current: hit });
               }
+            } else if(focusState.focused !== null) {
+              const prev = focusState.focused;
+              focusState.focused = null;
+              onFocus.send({ previous: prev, current: null });
             }
           }
 
@@ -322,7 +397,7 @@ export class UiFeature extends Feature {
           }
 
           // Keyboard Tab / Shift+Tab focus cycling + Enter/Space activation
-          const focusables: Entity[] = [];
+          focusables.length = 0;
           for(let i = 0; i < ordered.length; i++) {
             const e = ordered[i]!;
             const snap = byEntity.get(e)!;
@@ -345,7 +420,7 @@ export class UiFeature extends Feature {
 
           if(focusState.focused !== null && (kb.justPressed(ScanCode.Enter) || kb.justPressed(ScanCode.Space))) {
             const snap = byEntity.get(focusState.focused);
-            if(snap && snap.visible) {
+            if(snap && snap.visible && snap.focusable) {
               onClick.send({
                 entity: focusState.focused,
                 x: snap.x + snap.width * 0.5,
@@ -434,6 +509,11 @@ export class UiFeature extends Feature {
                 ly: Number.NaN,
                 lw: -1,
                 lh: -1,
+                clipX: Number.NaN,
+                clipY: Number.NaN,
+                clipW: -1,
+                clipH: -1,
+                selfClip: false,
                 visible: false,
                 padL: 0,
                 padT: 0,
@@ -457,6 +537,7 @@ export class UiFeature extends Feature {
                 text: "",
                 fontSize: 0,
                 textAlign: "left",
+                textWrap: false,
                 textR: 0,
                 textG: 0,
                 textB: 0,
@@ -482,12 +563,19 @@ export class UiFeature extends Feature {
               const textCols = arch.columns.get(UiText.id)!;
               const txt = (textCols.text as string[])[row]!;
               const fontSize = (textCols.fontSize as Float32Array)[row]!;
-              if(txt !== entry.text || fontSize !== entry.fontSize || entry.measuredW < 0) {
-                const m = txt.length > 0 ? measureUiText(txt, fontSize) : { width: 0, height: 0 };
-                if(m.width !== entry.measuredW || m.height !== entry.measuredH) {
-                  entry.measuredW = m.width;
-                  entry.measuredH = m.height;
+              const wrap = (textCols.wrap as Uint8Array)[row]! !== 0;
+              if(txt !== entry.text || fontSize !== entry.fontSize || wrap !== entry.textWrap || entry.measuredW < 0) {
+                if(wrap || entry.textWrap) {
+                  entry.measuredW = -1;
+                  entry.measuredH = -1;
                   layoutDirty = true;
+                } else {
+                  const m = txt.length > 0 ? measureUiText(txt, fontSize) : { width: 0, height: 0 };
+                  if(m.width !== entry.measuredW || m.height !== entry.measuredH) {
+                    entry.measuredW = m.width;
+                    entry.measuredH = m.height;
+                    layoutDirty = true;
+                  }
                 }
               }
             }
@@ -509,9 +597,10 @@ export class UiFeature extends Feature {
 
           focusState.paintOrder = cachedPaintOrder;
 
-          if(!fontUploaded) {
-            backend.uploadTexture(BUILTIN_FONT_TEX_ID as Handle<TextureData>, getBuiltinFontAtlas());
-            fontUploaded = true;
+          const activeBackend = game.world.getResource(RenderBackendResource) ?? backend;
+          if(uploadedBackend !== activeBackend) {
+            activeBackend.uploadTexture(BUILTIN_FONT_TEX_ID as Handle<TextureData>, getBuiltinFontAtlas());
+            uploadedBackend = activeBackend;
           }
 
           // Check per-entity visual changes and rebuild only dirty entity geometry
@@ -532,17 +621,26 @@ export class UiFeature extends Feature {
             const ly = (layoutCols.y as Float32Array)[row]!;
             const lw = (layoutCols.width as Float32Array)[row]!;
             const lh = (layoutCols.height as Float32Array)[row]!;
+            const clipX = (layoutCols.clipX as Float32Array)[row]!;
+            const clipY = (layoutCols.clipY as Float32Array)[row]!;
+            const clipW = (layoutCols.clipWidth as Float32Array)[row]!;
+            const clipH = (layoutCols.clipHeight as Float32Array)[row]!;
 
             const layoutChanged = visible !== entry.visible ||
-              lx !== entry.lx || ly !== entry.ly || lw !== entry.lw || lh !== entry.lh;
+              lx !== entry.lx || ly !== entry.ly || lw !== entry.lw || lh !== entry.lh ||
+              clipX !== entry.clipX || clipY !== entry.clipY || clipW !== entry.clipW || clipH !== entry.clipH;
 
-            if(!visible || lw <= 0 || lh <= 0) {
+            if(!visible || lw <= 0 || lh <= 0 || clipW <= 0 || clipH <= 0) {
               if(layoutChanged) {
                 entry.visible = visible;
                 entry.lx = lx;
                 entry.ly = ly;
                 entry.lw = lw;
                 entry.lh = lh;
+                entry.clipX = clipX;
+                entry.clipY = clipY;
+                entry.clipW = clipW;
+                entry.clipH = clipH;
                 entry.bgVerts = null;
                 entry.imgVerts = null;
                 entry.overlaySolidVerts = null;
@@ -551,6 +649,8 @@ export class UiFeature extends Feature {
               }
               continue;
             }
+
+            const nodeClip: UiClipRect = { x: clipX, y: clipY, width: clipW, height: clipH };
 
             // Read BackgroundColor
             const bgCols = arch.columns.get(BackgroundColor.id);
@@ -572,8 +672,8 @@ export class UiFeature extends Feature {
               entry.bgA = bgA;
               if(bgA > 0) {
                 const v: number[] = [];
-                pushUiQuadRGBA(v, lx, ly, lw, lh, 0, 0, 1, 1, bgR, bgG, bgB, bgA);
-                entry.bgVerts = v;
+                pushUiQuadRGBA(v, lx, ly, lw, lh, 0, 0, 1, 1, bgR, bgG, bgB, bgA, nodeClip);
+                entry.bgVerts = v.length > 0 ? v : null;
               } else {
                 entry.bgVerts = null;
               }
@@ -603,8 +703,8 @@ export class UiFeature extends Feature {
               entry.imgA = imgA;
               if(imgTex !== 0) {
                 const v: number[] = [];
-                pushUiQuadRGBA(v, lx, ly, lw, lh, 0, 0, 1, 1, imgR, imgG, imgB, imgA);
-                entry.imgVerts = v;
+                pushUiQuadRGBA(v, lx, ly, lw, lh, 0, 0, 1, 1, imgR, imgG, imgB, imgA, nodeClip);
+                entry.imgVerts = v.length > 0 ? v : null;
               } else {
                 entry.imgVerts = null;
               }
@@ -639,36 +739,39 @@ export class UiFeature extends Feature {
                 const v: number[] = [];
                 if(borderW > 0 && borderA > 0) {
                   const bw = borderW;
-                  pushUiQuadRGBA(v, lx, ly, lw, bw, 0, 0, 1, 1, borderR, borderG, borderB, borderA);
-                  pushUiQuadRGBA(v, lx, ly + lh - bw, lw, bw, 0, 0, 1, 1, borderR, borderG, borderB, borderA);
-                  pushUiQuadRGBA(v, lx, ly + bw, bw, Math.max(0, lh - bw * 2), 0, 0, 1, 1, borderR, borderG, borderB, borderA);
-                  pushUiQuadRGBA(v, lx + lw - bw, ly + bw, bw, Math.max(0, lh - bw * 2), 0, 0, 1, 1, borderR, borderG, borderB, borderA);
+                  pushUiQuadRGBA(v, lx, ly, lw, bw, 0, 0, 1, 1, borderR, borderG, borderB, borderA, nodeClip);
+                  pushUiQuadRGBA(v, lx, ly + lh - bw, lw, bw, 0, 0, 1, 1, borderR, borderG, borderB, borderA, nodeClip);
+                  pushUiQuadRGBA(v, lx, ly + bw, bw, Math.max(0, lh - bw * 2), 0, 0, 1, 1, borderR, borderG, borderB, borderA, nodeClip);
+                  pushUiQuadRGBA(v, lx + lw - bw, ly + bw, bw, Math.max(0, lh - bw * 2), 0, 0, 1, 1, borderR, borderG, borderB, borderA, nodeClip);
                 }
                 if(focused) {
                   const fw = 2;
-                  pushUiQuadRGBA(v, lx - fw, ly - fw, lw + fw * 2, fw, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A);
-                  pushUiQuadRGBA(v, lx - fw, ly + lh, lw + fw * 2, fw, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A);
-                  pushUiQuadRGBA(v, lx - fw, ly, fw, lh, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A);
-                  pushUiQuadRGBA(v, lx + lw, ly, fw, lh, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A);
+                  pushUiQuadRGBA(v, lx - fw, ly - fw, lw + fw * 2, fw, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A, nodeClip);
+                  pushUiQuadRGBA(v, lx - fw, ly + lh, lw + fw * 2, fw, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A, nodeClip);
+                  pushUiQuadRGBA(v, lx - fw, ly, fw, lh, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A, nodeClip);
+                  pushUiQuadRGBA(v, lx + lw, ly, fw, lh, 0, 0, 1, 1, FOCUS_R, FOCUS_G, FOCUS_B, FOCUS_A, nodeClip);
                 }
-                entry.overlaySolidVerts = v;
+                entry.overlaySolidVerts = v.length > 0 ? v : null;
               } else {
                 entry.overlaySolidVerts = null;
               }
               batchesDirty = true;
             }
 
-            // Read UiText + UiNode padding
+            // Read UiText + UiNode padding / overflow
             const textCols = arch.columns.get(UiText.id);
             let txt = "";
             let fontSize = 0;
             let textAlign: UiTextAlign = "left";
+            let textWrap = false;
+            let selfClip = false;
             let textR = 0, textG = 0, textB = 0, textA = 0;
             let padL = 0, padT = 0, padR = 0, padB = 0;
             if(textCols) {
               txt = (textCols.text as string[])[row]!;
               fontSize = (textCols.fontSize as Float32Array)[row]!;
               textAlign = (textCols.align as UiTextAlign[])[row]!;
+              textWrap = (textCols.wrap as Uint8Array)[row]! !== 0;
               const cBuf = textCols.color as Float32Array;
               const off = row * 4;
               textR = cBuf[off]!;
@@ -682,16 +785,20 @@ export class UiFeature extends Feature {
                 padT = pad.top;
                 padR = pad.right;
                 padB = pad.bottom;
+                selfClip = (nodeCols.overflow as UiOverflow[])[row]! === "clip";
               }
             }
             const textChanged = layoutChanged ||
               txt !== entry.text || fontSize !== entry.fontSize || textAlign !== entry.textAlign ||
+              textWrap !== entry.textWrap || selfClip !== entry.selfClip ||
               textR !== entry.textR || textG !== entry.textG || textB !== entry.textB || textA !== entry.textA ||
               padL !== entry.padL || padT !== entry.padT || padR !== entry.padR || padB !== entry.padB;
             if(textChanged) {
               entry.text = txt;
               entry.fontSize = fontSize;
               entry.textAlign = textAlign;
+              entry.textWrap = textWrap;
+              entry.selfClip = selfClip;
               entry.textR = textR;
               entry.textG = textG;
               entry.textB = textB;
@@ -702,6 +809,7 @@ export class UiFeature extends Feature {
               entry.padB = padB;
               if(txt.length > 0 && textA > 0) {
                 const v: number[] = [];
+                const textClip = selfClip ? intersectUiClip(nodeClip, lx, ly, lw, lh) : nodeClip;
                 emitUiTextQuadsRGBA(
                   v,
                   txt,
@@ -714,7 +822,9 @@ export class UiFeature extends Feature {
                   textR,
                   textG,
                   textB,
-                  textA
+                  textA,
+                  textWrap,
+                  textClip
                 );
                 entry.textVerts = v.length > 0 ? v : null;
               } else {
@@ -729,6 +839,10 @@ export class UiFeature extends Feature {
               entry.ly = ly;
               entry.lw = lw;
               entry.lh = lh;
+              entry.clipX = clipX;
+              entry.clipY = clipY;
+              entry.clipW = clipW;
+              entry.clipH = clipH;
             }
           }
 
@@ -766,7 +880,9 @@ export class UiFeature extends Feature {
 
             for(let i = 0; i < paintOrder.length; i++) {
               const entry = entityCache.get(paintOrder[i]!);
-              if(!entry || !entry.visible || entry.lw <= 0 || entry.lh <= 0) continue;
+              if(!entry || !entry.visible || entry.lw <= 0 || entry.lh <= 0 || entry.clipW <= 0 || entry.clipH <= 0) {
+                continue;
+              }
               appendVerts(0, entry.bgVerts);
               appendVerts(entry.imgTex, entry.imgVerts);
               appendVerts(0, entry.overlaySolidVerts);
