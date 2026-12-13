@@ -1,6 +1,7 @@
 import { emit, FixedLast, Last, Feature, PreUpdate, system, type Game } from "../app/index.ts";
+import { mut } from "../ecs/index.ts";
 import { PlatformResource } from "../platform/index.ts";
-import type { ScanCodeValue } from "./codes.ts";
+import { ScanCode, type ScanCodeValue } from "./codes.ts";
 import {
   GamepadConnectedEvent,
   GamepadDisconnectedEvent,
@@ -17,19 +18,98 @@ import {
 } from "./devices.ts";
 
 const SDL_SCANCODE_MAP: Record<string, ScanCodeValue> = {
-  Up: "ArrowUp",
-  Down: "ArrowDown",
-  Left: "ArrowLeft",
-  Right: "ArrowRight",
-  Return: "Enter",
-  "Left Shift": "ShiftLeft",
-  "Right Shift": "ShiftRight",
-  "Left Ctrl": "ControlLeft",
-  "Right Ctrl": "ControlRight",
-  "Left Alt": "AltLeft",
-  "Right Alt": "AltRight",
-  "Left GUI": "MetaLeft",
-  "Right GUI": "MetaRight"
+  // Navigation
+  Up: ScanCode.ArrowUp,
+  Down: ScanCode.ArrowDown,
+  Left: ScanCode.ArrowLeft,
+  Right: ScanCode.ArrowRight,
+  Insert: ScanCode.Insert,
+  Delete: ScanCode.Delete,
+  Home: ScanCode.Home,
+  End: ScanCode.End,
+  PageUp: ScanCode.PageUp,
+  PageDown: ScanCode.PageDown,
+
+  // Control & whitespace
+  Return: ScanCode.Enter,
+  Escape: ScanCode.Escape,
+  Backspace: ScanCode.Backspace,
+  Tab: ScanCode.Tab,
+  Space: ScanCode.Space,
+
+  // Punctuation & brackets (SDL_keymap.c SDL_scancode_names)
+  "-": ScanCode.Minus,
+  "=": ScanCode.Equal,
+  "[": ScanCode.BracketLeft,
+  "]": ScanCode.BracketRight,
+  "\\": ScanCode.Backslash,
+  "#": ScanCode.IntlHash,
+  ";": ScanCode.Semicolon,
+  "'": ScanCode.Quote,
+  "`": ScanCode.Backquote,
+  ",": ScanCode.Comma,
+  ".": ScanCode.Period,
+  "/": ScanCode.Slash,
+  NonUSBackslash: ScanCode.IntlBackslash,
+
+  // Locks & system
+  CapsLock: ScanCode.CapsLock,
+  Numlock: ScanCode.NumLock,
+  ScrollLock: ScanCode.ScrollLock,
+  PrintScreen: ScanCode.PrintScreen,
+  Pause: ScanCode.Pause,
+  Application: ScanCode.ContextMenu,
+  Menu: ScanCode.ContextMenu,
+
+  // Function keys
+  F1: ScanCode.F1,
+  F2: ScanCode.F2,
+  F3: ScanCode.F3,
+  F4: ScanCode.F4,
+  F5: ScanCode.F5,
+  F6: ScanCode.F6,
+  F7: ScanCode.F7,
+  F8: ScanCode.F8,
+  F9: ScanCode.F9,
+  F10: ScanCode.F10,
+  F11: ScanCode.F11,
+  F12: ScanCode.F12,
+
+  // Keypad / Numpad
+  "Keypad 0": ScanCode.Numpad0,
+  "Keypad 1": ScanCode.Numpad1,
+  "Keypad 2": ScanCode.Numpad2,
+  "Keypad 3": ScanCode.Numpad3,
+  "Keypad 4": ScanCode.Numpad4,
+  "Keypad 5": ScanCode.Numpad5,
+  "Keypad 6": ScanCode.Numpad6,
+  "Keypad 7": ScanCode.Numpad7,
+  "Keypad 8": ScanCode.Numpad8,
+  "Keypad 9": ScanCode.Numpad9,
+  "Keypad /": ScanCode.NumpadDivide,
+  "Keypad *": ScanCode.NumpadMultiply,
+  "Keypad -": ScanCode.NumpadSubtract,
+  "Keypad +": ScanCode.NumpadAdd,
+  "Keypad Enter": ScanCode.NumpadEnter,
+  "Keypad .": ScanCode.NumpadDecimal,
+  "Keypad =": ScanCode.NumpadEqual,
+  "Keypad ,": ScanCode.NumpadComma,
+
+  // Modifiers (including SDL3 macOS/Windows SDL_SetScancodeName overrides)
+  "Left Shift": ScanCode.ShiftLeft,
+  "Right Shift": ScanCode.ShiftRight,
+  "Left Ctrl": ScanCode.ControlLeft,
+  "Right Ctrl": ScanCode.ControlRight,
+  "Left Alt": ScanCode.AltLeft,
+  "Right Alt": ScanCode.AltRight,
+  "Left Option": ScanCode.AltLeft,
+  "Right Option": ScanCode.AltRight,
+  "Left GUI": ScanCode.MetaLeft,
+  "Right GUI": ScanCode.MetaRight,
+  "Left Command": ScanCode.MetaLeft,
+  "Right Command": ScanCode.MetaRight,
+  "Left Windows": ScanCode.MetaLeft,
+  "Right Windows": ScanCode.MetaRight
 };
 
 /** Normalizes SDL3 `SDL_GetScancodeName` strings (e.g. `"W"`, `"Up"`, `"Return"`) to Web-standard `ScanCode` values. */
@@ -73,11 +153,11 @@ export class InputFeature extends Feature {
       system(
         {
           platform: PlatformResource,
-          kb: Keyboard,
-          ms: Mouse,
-          gps: Gamepads,
-          txt: TextInput,
-          tch: Touches,
+          kb: mut(Keyboard),
+          ms: mut(Mouse),
+          gps: mut(Gamepads),
+          txt: mut(TextInput),
+          tch: mut(Touches),
           connected: emit(GamepadConnectedEvent),
           disconnected: emit(GamepadDisconnectedEvent)
         },
@@ -145,7 +225,7 @@ export class InputFeature extends Feature {
     // FixedLast: consume fixed-tick buffered edges so fast taps fire once on the first fixed tick
     game.addSystem(
       FixedLast,
-      system({ kb: Keyboard, ms: Mouse, gps: Gamepads }, ({ kb, ms, gps }) => {
+      system({ kb: mut(Keyboard), ms: mut(Mouse), gps: mut(Gamepads) }, ({ kb, ms, gps }) => {
         kb._clearFixedEdges();
         ms._clearFixedEdges();
         gps._clearFixedEdges();
@@ -156,7 +236,7 @@ export class InputFeature extends Feature {
     game.addSystem(
       Last,
       system(
-        { kb: Keyboard, ms: Mouse, gps: Gamepads, txt: TextInput, tch: Touches },
+        { kb: mut(Keyboard), ms: mut(Mouse), gps: mut(Gamepads), txt: mut(TextInput), tch: mut(Touches) },
         ({ kb, ms, gps, txt, tch }) => {
           kb._clearFrameEdges();
           ms._clearFrameEdges();
