@@ -84,8 +84,9 @@ describe("partsandpatterns/audio", () => {
     game.frame(1 / 60);
 
     expect(backend.uploadedClips.has(clip)).toBe(true);
-    const voice = backend.voices.get(emitter);
+    const voice = [...backend.voices.values()][0];
     expect(voice).toBeDefined();
+    const voiceId = voice!.voiceId;
     expect(voice!.pan).toBeCloseTo(1, 2);
     expect(voice!.volume).toBeGreaterThan(0);
     expect(voice!.volume).toBeLessThan(0.8);
@@ -93,7 +94,7 @@ describe("partsandpatterns/audio", () => {
     // Muting sfx bus drops effective volume to 0
     buses.setMuted(AudioBus.Sfx, true);
     game.frame(1 / 60);
-    expect(backend.voices.get(emitter)!.volume).toBe(0);
+    expect(backend.voices.get(voiceId)!.volume).toBe(0);
 
     // Custom AudioBus works and raw strings are rejected at compile time
     const VoiceBus = new AudioBus("voice");
@@ -115,9 +116,266 @@ describe("partsandpatterns/audio", () => {
     expect(backend.paused).toBe(false);
 
     // Finishing a "despawn" voice despawns the entity
-    backend.finishVoice(emitter);
+    backend.finishVoice(voiceId);
     game.frame(1 / 60);
     expect(game.world.alive(emitter)).toBe(false);
-    expect(backend.voices.has(emitter)).toBe(false);
+    expect(backend.voices.has(voiceId)).toBe(false);
+  });
+
+  it("allocates unique uint32 voice IDs so recycled 52-bit entities never kill new voices", () => {
+    // Wrap HeadlessAudioBackend with uint32 truncation (matching native JS_ToUint32)
+    const inner = new HeadlessAudioBackend();
+    const truncatingBackend = {
+      name: "truncating-headless",
+      uploadClip(h: Parameters<HeadlessAudioBackend["uploadClip"]>[0], c: Parameters<HeadlessAudioBackend["uploadClip"]>[1]) {
+        inner.uploadClip(h, c);
+      },
+      playVoice(voiceId: number, clipHandle: Parameters<HeadlessAudioBackend["playVoice"]>[1], volume: number, pitch: number, pan: number, loop: boolean) {
+        return inner.playVoice(voiceId >>> 0, clipHandle, volume, pitch, pan, loop);
+      },
+      updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean) {
+        inner.updateVoice(voiceId >>> 0, volume, pitch, pan, loop);
+      },
+      pauseVoice(voiceId: number) {
+        inner.pauseVoice(voiceId >>> 0);
+      },
+      resumeVoice(voiceId: number) {
+        inner.resumeVoice(voiceId >>> 0);
+      },
+      isVoicePlaying(voiceId: number) {
+        return inner.isVoicePlaying(voiceId >>> 0);
+      },
+      stopVoice(voiceId: number) {
+        inner.stopVoice(voiceId >>> 0);
+      },
+      setPaused(paused: boolean) {
+        inner.setPaused(paused);
+      }
+    };
+
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, truncatingBackend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const clip = assets.add(AudioClip, createToneClip(440, 0.5));
+
+    const first = game.world.spawn(AudioPlayer({ clip, mode: "loop" }));
+    game.frame(1 / 60);
+    expect(inner.voices.size).toBe(1);
+    const firstVoiceId = [...inner.voices.keys()][0]!;
+
+    // Despawn and immediately respawn in the same frame so the 32-bit entity index is recycled
+    game.world.despawn(first);
+    const recycled = game.world.spawn(AudioPlayer({ clip, mode: "loop" }));
+    expect(recycled).not.toBe(first);
+    expect((recycled >>> 0)).toBe((first >>> 0));
+
+    game.frame(1 / 60);
+
+    expect(inner.voices.size).toBe(1);
+    expect(inner.voices.has(firstVoiceId)).toBe(false);
+    const recycledVoice = [...inner.voices.values()][0]!;
+    expect(recycledVoice.voiceId).not.toBe(firstVoiceId);
+    expect(recycledVoice.voiceId).toBeGreaterThan(0);
+    expect(recycledVoice.voiceId).toBeLessThanOrEqual(0xffffffff);
+    expect(recycledVoice.playing).toBe(true);
+  });
+
+  it("pauses and resumes voices without destroying or restarting them", () => {
+    const backend = new HeadlessAudioBackend();
+    let playCalls = 0;
+    let stopCalls = 0;
+    let pauseCalls = 0;
+    let resumeCalls = 0;
+    const origPlay = backend.playVoice.bind(backend);
+    const origStop = backend.stopVoice.bind(backend);
+    const origPause = backend.pauseVoice.bind(backend);
+    const origResume = backend.resumeVoice.bind(backend);
+    backend.playVoice = (...args) => {
+      playCalls++;
+      return origPlay(...args);
+    };
+    backend.stopVoice = id => {
+      stopCalls++;
+      origStop(id);
+    };
+    backend.pauseVoice = id => {
+      pauseCalls++;
+      origPause(id);
+    };
+    backend.resumeVoice = id => {
+      resumeCalls++;
+      return origResume(id);
+    };
+
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, backend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const clip = assets.add(AudioClip, createToneClip(440, 0.5));
+    const entity = game.world.spawn(AudioPlayer({ clip, mode: "once" }));
+
+    game.frame(1 / 60);
+    expect(playCalls).toBe(1);
+    const voiceId = [...backend.voices.keys()][0]!;
+
+    // Pause: should call pauseVoice, NOT stopVoice
+    game.world.get(entity, AudioPlayer)!.paused = true;
+    game.frame(1 / 60);
+    expect(pauseCalls).toBe(1);
+    expect(stopCalls).toBe(0);
+    expect(backend.voices.get(voiceId)?.paused).toBe(true);
+
+    // Stay paused on subsequent frames without redundant pause calls
+    game.frame(1 / 60);
+    expect(pauseCalls).toBe(1);
+    expect(stopCalls).toBe(0);
+
+    // Resume: if backend.resumeVoice fails, keep paused state and retry on the next frame
+    let failNextResume = true;
+    backend.resumeVoice = id => {
+      resumeCalls++;
+      if(failNextResume) {
+        failNextResume = false;
+        return false;
+      }
+      return origResume(id);
+    };
+    game.world.get(entity, AudioPlayer)!.paused = false;
+    game.frame(1 / 60);
+    expect(resumeCalls).toBe(1);
+    expect(backend.voices.get(voiceId)?.paused).toBe(true);
+
+    // Next frame retries resumeVoice on the same voiceId and succeeds without restarting
+    game.frame(1 / 60);
+    expect(resumeCalls).toBe(2);
+    expect(playCalls).toBe(1);
+    expect(backend.voices.get(voiceId)?.paused).toBe(false);
+    expect(backend.voices.get(voiceId)?.playing).toBe(true);
+  });
+
+  it("cleans up voices on missing clip or failed playVoice and propagates loop mode changes", () => {
+    const backend = new HeadlessAudioBackend();
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, backend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const clipA = assets.add(AudioClip, createToneClip(440, 0.5));
+    const clipB = assets.add(AudioClip, createToneClip(660, 0.5));
+    const entity = game.world.spawn(AudioPlayer({ clip: clipA, mode: "loop" }));
+
+    game.frame(1 / 60);
+    expect(backend.voices.size).toBe(1);
+    const voiceA = [...backend.voices.values()][0]!;
+    expect(voiceA.loop).toBe(true);
+
+    // Toggle mode from "loop" -> "once" while active
+    const player = game.world.get(entity, AudioPlayer)!;
+    player.mode = "once";
+    game.frame(1 / 60);
+    expect(backend.voices.get(voiceA.voiceId)?.loop).toBe(false);
+
+    // Switch to an unloaded/missing clip handle -> stops previous voice cleanly
+    player.clip = 999999 as typeof clipA;
+    game.frame(1 / 60);
+    expect(backend.voices.size).toBe(0);
+
+    // Restart with clipA
+    player.clip = clipA;
+    game.frame(1 / 60);
+    expect(backend.voices.size).toBe(1);
+    const secondVoiceId = [...backend.voices.keys()][0]!;
+
+    // Switch to clipB when playVoice fails -> stops old voice and does not retain stale entry
+    const origPlay = backend.playVoice.bind(backend);
+    backend.playVoice = () => false;
+    player.clip = clipB;
+    game.frame(1 / 60);
+    expect(backend.voices.has(secondVoiceId)).toBe(false);
+    expect(backend.voices.size).toBe(0);
+
+    // Restore playVoice -> clipB starts cleanly
+    backend.playVoice = origPlay;
+    game.frame(1 / 60);
+    expect(backend.voices.size).toBe(1);
+    expect([...backend.voices.values()][0]!.clipHandle).toBe(clipB);
+  });
+
+  it("attenuates spatial audio continuously to 0 at maxDistance without a pop", () => {
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const nearMax = computeSpatialMix(identity, 19.99, 0, 0, 1, 20, 1);
+    const atMax = computeSpatialMix(identity, 20.0, 0, 0, 1, 20, 1);
+    expect(nearMax.attenuation).toBeGreaterThan(0);
+    expect(nearMax.attenuation).toBeLessThan(0.001);
+    expect(atMax.attenuation).toBe(0);
+  });
+
+  it("keeps procedural clip envelopes continuous when attack + release exceeds duration", () => {
+    const tone = createToneClip(0, 0.1, { sampleRate: 1000, waveform: "square", gain: 1.0, attack: 0.08, release: 0.08 });
+    // Square wave at phase 0 is +1.0, so samples equal the envelope directly
+    let maxStep = 0;
+    for(let i = 1; i < tone.samples.length; i++) {
+      maxStep = Math.max(maxStep, Math.abs(tone.samples[i]! - tone.samples[i - 1]!));
+    }
+    expect(tone.samples[0]).toBe(0);
+    expect(maxStep).toBeLessThan(0.02);
+
+    const chord = createChordClip([0, 0], 0.1, { sampleRate: 1000, waveform: "square", gain: 1.0, attack: 0.08, release: 0.08 });
+    let maxChordStep = 0;
+    for(let i = 1; i < chord.samples.length; i++) {
+      maxChordStep = Math.max(maxChordStep, Math.abs(chord.samples[i]! - chord.samples[i - 1]!));
+    }
+    expect(chord.samples[0]).toBe(0);
+    expect(maxChordStep).toBeLessThan(0.02);
+  });
+
+  it("requires Transform and GlobalTransform on AudioListener and guards non-finite bus volumes", () => {
+    const backend = new HeadlessAudioBackend();
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, backend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const buses = game.world.requireResource(AudioBuses);
+    const clip = assets.add(AudioClip, createToneClip(440, 0.5));
+
+    // Spawn AudioListener WITHOUT explicit Transform/GlobalTransform
+    const listener = game.world.spawn(AudioListener());
+    expect(game.world.has(listener, Transform)).toBe(true);
+
+    // Non-finite bus volumes must be ignored rather than propagating NaN
+    buses.setVolume(AudioBus.Sfx, 0.75);
+    buses.setVolume(AudioBus.Sfx, Number.NaN);
+    buses.setVolume(AudioBus.Sfx, Number.POSITIVE_INFINITY);
+    buses.setVolume(AudioBus.Sfx, Number.NEGATIVE_INFINITY);
+    expect(buses.getVolume(AudioBus.Sfx)).toBeCloseTo(0.75, 5);
+    expect(buses.effectiveVolume(AudioBus.Sfx)).toBeCloseTo(0.75, 5);
+
+    game.world.spawn(
+      AudioPlayer({ clip, mode: "loop", volume: 1.0, bus: AudioBus.Sfx }),
+      SpatialAudio({ minDistance: 1, maxDistance: 20, rolloff: 1 }),
+      Transform.fromXYZ(5, 0, 0)
+    );
+    game.frame(1 / 60);
+
+    const voice = [...backend.voices.values()][0]!;
+    expect(voice.pan).toBeCloseTo(1, 2);
+    expect(Number.isFinite(voice.volume)).toBe(true);
+    expect(voice.volume).toBeGreaterThan(0);
   });
 });

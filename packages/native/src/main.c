@@ -1409,8 +1409,28 @@ static JSValue js_audio_update_voice(JSContext *ctx, JSValueConst this_val, int 
   if (JS_ToFloat64(ctx, &volume, argv[1]) != 0) return JS_EXCEPTION;
   if (JS_ToFloat64(ctx, &pitch, argv[2]) != 0) return JS_EXCEPTION;
   if (JS_ToFloat64(ctx, &pan, argv[3]) != 0) return JS_EXCEPTION;
-  parts_and_patterns_audio_update_voice(voice_id, (float)volume, (float)pitch, (float)pan);
+  bool has_loop = argc >= 5 && !JS_IsUndefined(argv[4]);
+  bool loop = false;
+  if (has_loop && !js_to_bool_checked(ctx, argv[4], &loop)) return JS_EXCEPTION;
+  parts_and_patterns_audio_update_voice(voice_id, (float)volume, (float)pitch, (float)pan, has_loop, loop);
   return JS_UNDEFINED;
+}
+
+static JSValue js_audio_pause_voice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_UNDEFINED;
+  uint32_t voice_id = 0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  parts_and_patterns_audio_pause_voice(voice_id);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_audio_resume_voice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_NewBool(ctx, false);
+  uint32_t voice_id = 0;
+  JS_ToUint32(ctx, &voice_id, argv[0]);
+  return JS_NewBool(ctx, parts_and_patterns_audio_resume_voice(voice_id));
 }
 
 static JSValue js_audio_is_playing(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1437,6 +1457,40 @@ static JSValue js_audio_set_paused(JSContext *ctx, JSValueConst this_val, int ar
   if (!js_to_bool_checked(ctx, argv[0], &paused)) return JS_EXCEPTION;
   parts_and_patterns_audio_set_paused(paused);
   return JS_UNDEFINED;
+}
+
+static JSValue js_audio_get_voice_diagnostics(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_NULL;
+  uint32_t voice_id = 0;
+  if (JS_ToUint32(ctx, &voice_id, argv[0]) != 0) return JS_EXCEPTION;
+  PartsAndPatternsAudioVoiceDiagnostics diag;
+  if (!parts_and_patterns_audio_get_voice_diagnostics(voice_id, &diag)) {
+    return JS_NULL;
+  }
+  JSValue obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, obj, "active", JS_NewBool(ctx, diag.active));
+  JS_SetPropertyStr(ctx, obj, "paused", JS_NewBool(ctx, diag.paused));
+  JS_SetPropertyStr(ctx, obj, "loop", JS_NewBool(ctx, diag.loop));
+  JS_SetPropertyStr(ctx, obj, "sourceExhausted", JS_NewBool(ctx, diag.source_exhausted));
+  JS_SetPropertyStr(ctx, obj, "clipId", JS_NewUint32(ctx, diag.clip_id));
+  JS_SetPropertyStr(ctx, obj, "frameCursor", JS_NewFloat64(ctx, (double)diag.frame_cursor));
+  JS_SetPropertyStr(ctx, obj, "totalFrames", JS_NewFloat64(ctx, (double)diag.total_frames));
+  JS_SetPropertyStr(ctx, obj, "totalFramesRendered", JS_NewFloat64(ctx, (double)diag.total_frames_rendered));
+  JS_SetPropertyStr(ctx, obj, "chunkRenders", JS_NewFloat64(ctx, (double)diag.chunk_renders));
+  JS_SetPropertyStr(ctx, obj, "volume", JS_NewFloat64(ctx, diag.volume));
+  JS_SetPropertyStr(ctx, obj, "pitch", JS_NewFloat64(ctx, diag.pitch));
+  JS_SetPropertyStr(ctx, obj, "pan", JS_NewFloat64(ctx, diag.pan));
+  JS_SetPropertyStr(ctx, obj, "lastPeakL", JS_NewFloat64(ctx, diag.last_peak_l));
+  JS_SetPropertyStr(ctx, obj, "lastPeakR", JS_NewFloat64(ctx, diag.last_peak_r));
+  JS_SetPropertyStr(ctx, obj, "lastRmsL", JS_NewFloat64(ctx, diag.last_rms_l));
+  JS_SetPropertyStr(ctx, obj, "lastRmsR", JS_NewFloat64(ctx, diag.last_rms_r));
+  return obj;
+}
+
+static JSValue js_audio_get_active_voice_count(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  return JS_NewInt32(ctx, parts_and_patterns_audio_get_active_voice_count());
 }
 
 static uint8_t *get_byte_buffer_view(
@@ -1637,10 +1691,14 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, audio_obj, "uploadClip", JS_NewCFunction(ctx, js_audio_upload_clip, "uploadClip", 4));
   JS_SetPropertyStr(ctx, audio_obj, "decodeWav", JS_NewCFunction(ctx, js_audio_decode_wav, "decodeWav", 1));
   JS_SetPropertyStr(ctx, audio_obj, "play", JS_NewCFunction(ctx, js_audio_play, "play", 6));
-  JS_SetPropertyStr(ctx, audio_obj, "updateVoice", JS_NewCFunction(ctx, js_audio_update_voice, "updateVoice", 4));
+  JS_SetPropertyStr(ctx, audio_obj, "updateVoice", JS_NewCFunction(ctx, js_audio_update_voice, "updateVoice", 5));
+  JS_SetPropertyStr(ctx, audio_obj, "pauseVoice", JS_NewCFunction(ctx, js_audio_pause_voice, "pauseVoice", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "resumeVoice", JS_NewCFunction(ctx, js_audio_resume_voice, "resumeVoice", 1));
   JS_SetPropertyStr(ctx, audio_obj, "isPlaying", JS_NewCFunction(ctx, js_audio_is_playing, "isPlaying", 1));
   JS_SetPropertyStr(ctx, audio_obj, "stop", JS_NewCFunction(ctx, js_audio_stop, "stop", 1));
   JS_SetPropertyStr(ctx, audio_obj, "setPaused", JS_NewCFunction(ctx, js_audio_set_paused, "setPaused", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "getVoiceDiagnostics", JS_NewCFunction(ctx, js_audio_get_voice_diagnostics, "getVoiceDiagnostics", 1));
+  JS_SetPropertyStr(ctx, audio_obj, "getActiveVoiceCount", JS_NewCFunction(ctx, js_audio_get_active_voice_count, "getActiveVoiceCount", 0));
   JS_SetPropertyStr(ctx, host_obj, "audio", audio_obj);
 
   JSValue addons_obj = JS_NewObject(ctx);
