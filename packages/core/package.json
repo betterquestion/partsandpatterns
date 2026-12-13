@@ -2,6 +2,7 @@
   "name": "partsandpatterns",
   "version": "0.1.0-alpha.2",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "partsandpatterns": "./src/cli/index.ts"

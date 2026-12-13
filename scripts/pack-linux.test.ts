@@ -1,15 +1,78 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { copyRootLicenseIfPresent } from "./pack-linux.ts";
+import { join, resolve } from "node:path";
 
+const repoRoot = resolve(import.meta.dir, "..");
 const tempDirs: string[] = [];
 
 function createTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "partsandpatterns-pack-test-"));
   tempDirs.push(dir);
   return dir;
+}
+
+function createFixtureRepo(options: { includeLicense?: boolean } = {}): {
+  dir: string,
+  archivePath: string
+} {
+  const { includeLicense = true } = options;
+  const dir = createTempDir();
+
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  mkdirSync(join(dir, "packages/core/src/cli"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/src"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/dist"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/build/_deps/quickjs_ng-src"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/build/_deps/sdl3-src"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/build/_deps/sdl3_image-src/src"), { recursive: true });
+  mkdirSync(join(dir, "packages/native/build/_deps/cgltf-src"), { recursive: true });
+
+  cpSync(join(repoRoot, "scripts/pack-linux.ts"), join(dir, "scripts/pack-linux.ts"));
+  cpSync(join(repoRoot, "packages/core/package.json"), join(dir, "packages/core/package.json"));
+  cpSync(join(repoRoot, "packages/native/src/index.ts"), join(dir, "packages/native/src/index.ts"));
+  if(includeLicense) {
+    cpSync(join(repoRoot, "LICENSE"), join(dir, "LICENSE"));
+  }
+
+  writeFileSync(join(dir, "packages/core/src/cli/index.ts"), "export {};\n", "utf8");
+  const fakeHost = join(dir, "packages/native/dist/partsandpatterns-host");
+  writeFileSync(fakeHost, "#!/bin/sh\nexit 0\n", "utf8");
+  chmodSync(fakeHost, 0o755);
+  writeFileSync(join(dir, "packages/native/dist/artifact.json"), JSON.stringify({
+    name: "partsandpatterns-host",
+    binary: "partsandpatterns-host",
+    platform: "linux",
+    arch: "x64",
+    buildType: "Release",
+    builtAt: "2026-01-01T00:00:00.000Z"
+  }, null, 2) + "\n", "utf8");
+
+  writeFileSync(join(dir, "packages/native/build/_deps/quickjs_ng-src/LICENSE"), "QuickJS-NG License\n", "utf8");
+  writeFileSync(join(dir, "packages/native/build/_deps/sdl3-src/LICENSE.txt"), "SDL3 License\n", "utf8");
+  writeFileSync(join(dir, "packages/native/build/_deps/sdl3_image-src/LICENSE.txt"), "SDL_image License\n", "utf8");
+  writeFileSync(join(dir, "packages/native/build/_deps/cgltf-src/LICENSE"), "cgltf License\n", "utf8");
+  writeFileSync(
+    join(dir, "packages/native/build/_deps/sdl3_image-src/src/stb_image.h"),
+    "/*\nThis software is available under 2 licenses -- choose whichever you prefer.\nMIT or Public Domain.\n*/\n",
+    "utf8"
+  );
+
+  const corePkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8")) as {
+    name: string,
+    version: string
+  };
+  const archivePath = join(dir, "out", `${corePkg.name}-${corePkg.version}-linux-x64.tgz`);
+  return { dir, archivePath };
+}
+
+function readTarEntry(archivePath: string, entryPath: string): Buffer {
+  const result = Bun.spawnSync(["tar", "-xOf", archivePath, entryPath], {
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  expect(result.exitCode).toBe(0);
+  return Buffer.from(result.stdout);
 }
 
 afterEach(() => {
@@ -19,19 +82,70 @@ afterEach(() => {
 });
 
 describe("scripts/pack-linux", () => {
-  it("stages root LICENSE when present and omits it cleanly when absent", () => {
-    const dir = createTempDir();
-    const missingStage = join(dir, "stage-missing");
-    const presentStage = join(dir, "stage-present");
-    mkdirSync(missingStage, { recursive: true });
-    mkdirSync(presentStage, { recursive: true });
+  it("has root MIT LICENSE and MIT license metadata in workspace packages", () => {
+    const licenseText = readFileSync(join(repoRoot, "LICENSE"), "utf8");
+    expect(licenseText).toContain("MIT License");
+    expect(licenseText).toContain("Copyright (c) 2026 betterquestion");
 
-    expect(copyRootLicenseIfPresent(join(dir, "LICENSE"), missingStage)).toBe(false);
-    expect(existsSync(join(missingStage, "LICENSE"))).toBe(false);
-
-    const fixtureLicense = join(dir, "LICENSE");
-    writeFileSync(fixtureLicense, "TEMPORARY TEST LICENSE FIXTURE\n", "utf8");
-    expect(copyRootLicenseIfPresent(fixtureLicense, presentStage)).toBe(true);
-    expect(readFileSync(join(presentStage, "LICENSE"), "utf8")).toBe("TEMPORARY TEST LICENSE FIXTURE\n");
+    for(const relPath of [
+      "package.json",
+      "packages/core/package.json",
+      "packages/native/package.json",
+      "packages/physics-2d/package.json",
+      "packages/physics-3d/package.json"
+    ]) {
+      const pkg = JSON.parse(readFileSync(join(repoRoot, relPath), "utf8")) as { license?: string };
+      expect(pkg.license).toBe("MIT");
+    }
   });
+
+  it.skipIf(process.platform !== "linux" || process.arch !== "x64")(
+    "packs root LICENSE bytes, MIT package metadata, and third-party notices via subprocess",
+    () => {
+      const { dir, archivePath } = createFixtureRepo();
+      const result = Bun.spawnSync(["bun", join(dir, "scripts/pack-linux.ts")], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe"
+      });
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(archivePath)).toBe(true);
+
+      const expectedLicense = readFileSync(join(repoRoot, "LICENSE"));
+      const archivedLicense = readTarEntry(archivePath, "package/LICENSE");
+      expect(archivedLicense.equals(expectedLicense)).toBe(true);
+
+      const archivedPkg = JSON.parse(readTarEntry(archivePath, "package/package.json").toString("utf8")) as {
+        name: string,
+        license: string,
+        dependencies: Record<string, string>
+      };
+      expect(archivedPkg.name).toBe("partsandpatterns");
+      expect(archivedPkg.license).toBe("MIT");
+      expect(archivedPkg.dependencies.esbuild).toBeTruthy();
+
+      for(const notice of [
+        "package/third-party/QuickJS-NG.txt",
+        "package/third-party/SDL3.txt",
+        "package/third-party/SDL_image.txt",
+        "package/third-party/cgltf.txt",
+        "package/third-party/stb_image.txt"
+      ]) {
+        expect(readTarEntry(archivePath, notice).toString("utf8").trim().length).toBeGreaterThan(0);
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "linux" || process.arch !== "x64")(
+    "fails cleanly when root LICENSE is missing",
+    () => {
+      const { dir } = createFixtureRepo({ includeLicense: false });
+      const result = Bun.spawnSync(["bun", join(dir, "scripts/pack-linux.ts")], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe"
+      });
+      expect(result.exitCode).not.toBe(0);
+    }
+  );
 });
