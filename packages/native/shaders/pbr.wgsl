@@ -9,17 +9,28 @@ struct DrawUniforms {
 };
 
 struct LightUniforms {
-  dir_and_illum: vec4<f32>,
-  dir_color_and_amb_bright: vec4<f32>,
-  amb_color_and_pt_intensity: vec4<f32>,
-  point_pos_and_range: vec4<f32>,
   camera_pos: vec4<f32>,
+  ambient_and_bright: vec4<f32>,
+  // x = dir_count (0..4), y = point_count (0..8), z = spot_count (0..8), w = shadow_dir_index (-1 if none)
+  counts_and_shadow: vec4<f32>,
+  // x = exposure, y = saturation, z = tonemap_mode (0=none, 1=reinhard, 2=aces), w = hdr_output (0 or 1)
+  post_grading: vec4<f32>,
+  dir_dir: array<vec4<f32>, 4>,
+  dir_color: array<vec4<f32>, 4>,
+  point_pos: array<vec4<f32>, 8>,
+  point_color: array<vec4<f32>, 8>,
+  spot_pos: array<vec4<f32>, 8>,
+  spot_dir_inner: array<vec4<f32>, 8>,
+  spot_color_outer: array<vec4<f32>, 8>,
 };
 
 struct MaterialUniforms {
   base_color: vec4<f32>,
   emissive_and_metallic: vec4<f32>,
+  // x = roughness, y = unlit, z = receive_shadows, w = uv_clamp_mode (0=wrap, 1=clamp to uv_rect)
   roughness_unlit_shadows: vec4<f32>,
+  // xy = (u0, v0), zw = (u1, v1) with flipX/flipY already applied
+  uv_rect: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> u_frame: FrameUniforms;
@@ -84,6 +95,26 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn apply_grading_and_tonemap(linear_color: vec3<f32>) -> vec3<f32> {
+  let exposure = max(u_lights.post_grading.x, 0.0);
+  let saturation = max(u_lights.post_grading.y, 0.0);
+  let tonemap_mode = u_lights.post_grading.z;
+
+  var graded = max(linear_color, vec3<f32>(0.0)) * exposure;
+  let luma = dot(graded, vec3<f32>(0.2126, 0.7152, 0.0722));
+  graded = max(mix(vec3<f32>(luma), graded, saturation), vec3<f32>(0.0));
+
+  var mapped = graded;
+  if (tonemap_mode > 1.5) {
+    mapped = aces_tonemap(graded);
+  } else if (tonemap_mode > 0.5) {
+    mapped = graded / (graded + vec3<f32>(1.0));
+  } else {
+    mapped = clamp(graded, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  return pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+}
+
 fn wrap_texel(coord: vec2<i32>, dims: vec2<i32>) -> vec2<i32> {
   let safe_dims = max(dims, vec2<i32>(1, 1));
   return ((coord % safe_dims) + safe_dims) % safe_dims;
@@ -101,6 +132,32 @@ fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
   let c10 = wrap_texel(base + vec2<i32>(1, 0), dims_i);
   let c01 = wrap_texel(base + vec2<i32>(0, 1), dims_i);
   let c11 = wrap_texel(base + vec2<i32>(1, 1), dims_i);
+
+  let t00 = textureLoad(tex, c00, 0);
+  let t10 = textureLoad(tex, c10, 0);
+  let t01 = textureLoad(tex, c01, 0);
+  let t11 = textureLoad(tex, c11, 0);
+
+  let top = mix(t00, t10, frac.x);
+  let bot = mix(t01, t11, frac.x);
+  return mix(top, bot, frac.y);
+}
+
+fn sample_bilinear_clamped(tex: texture_2d<f32>, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>) -> vec4<f32> {
+  let dims_i = vec2<i32>(textureDimensions(tex, 0));
+  let dims = vec2<f32>(dims_i);
+  let safe_max = max(dims_i - vec2<i32>(1, 1), vec2<i32>(0, 0));
+  let lo = clamp(vec2<i32>(floor(uv_min * dims)), vec2<i32>(0, 0), safe_max);
+  let hi = clamp(vec2<i32>(ceil(uv_max * dims)) - vec2<i32>(1, 1), lo, safe_max);
+  let clamped_uv = clamp(uv, uv_min, uv_max);
+  let fcoord = clamped_uv * dims - vec2<f32>(0.5, 0.5);
+  let base = vec2<i32>(floor(fcoord));
+  let frac = fract(fcoord);
+
+  let c00 = clamp(base, lo, hi);
+  let c10 = clamp(base + vec2<i32>(1, 0), lo, hi);
+  let c01 = clamp(base + vec2<i32>(0, 1), lo, hi);
+  let c11 = clamp(base + vec2<i32>(1, 1), lo, hi);
 
   let t00 = textureLoad(tex, c00, 0);
   let t10 = textureLoad(tex, c10, 0);
@@ -141,8 +198,22 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  let tex_srgb = sample_bilinear(u_base_tex, in.uv);
+fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+  let u0 = u_material.uv_rect.x;
+  let v0 = u_material.uv_rect.y;
+  let u1 = u_material.uv_rect.z;
+  let v1 = u_material.uv_rect.w;
+  let mapped_uv = vec2<f32>(mix(u0, u1, in.uv.x), mix(v0, v1, in.uv.y));
+
+  var tex_srgb: vec4<f32>;
+  if (u_material.roughness_unlit_shadows.w > 0.5) {
+    let uv_min = vec2<f32>(min(u0, u1), min(v0, v1));
+    let uv_max = vec2<f32>(max(u0, u1), max(v0, v1));
+    tex_srgb = sample_bilinear_clamped(u_base_tex, mapped_uv, uv_min, uv_max);
+  } else {
+    tex_srgb = sample_bilinear(u_base_tex, mapped_uv);
+  }
+
   let tex_linear = pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
   let albedo = u_material.base_color.rgb * tex_linear;
   let alpha = u_material.base_color.a * tex_srgb.a;
@@ -151,53 +222,115 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let roughness = clamp(u_material.roughness_unlit_shadows.x, 0.05, 1.0);
   let unlit = u_material.roughness_unlit_shadows.y;
   let receive_shadows = u_material.roughness_unlit_shadows.z;
+  let hdr_output = u_lights.post_grading.w;
 
   if (unlit > 0.5) {
-    let unlit_linear = clamp(albedo + emissive, vec3<f32>(0.0), vec3<f32>(1.0));
+    let unlit_raw = max(albedo + emissive, vec3<f32>(0.0));
+    if (hdr_output > 0.5) {
+      return vec4<f32>(unlit_raw, alpha);
+    }
+    let unlit_linear = clamp(unlit_raw, vec3<f32>(0.0), vec3<f32>(1.0));
     let unlit_srgb = pow(unlit_linear, vec3<f32>(1.0 / 2.2));
     return vec4<f32>(unlit_srgb, alpha);
   }
 
-  let n = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+  let n_raw = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+  let n = select(-n_raw, n_raw, front_facing);
   let v = safe_normalize(u_lights.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
   let shininess = mix(128.0, 4.0, roughness * roughness);
+  let spec_scale = 1.0 - roughness * 0.6;
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+  let diffuse_albedo = albedo * (1.0 - metallic);
 
-  // Directional light + PCF soft shadow
-  let l_dir = safe_normalize(-u_lights.dir_and_illum.xyz, vec3<f32>(0.0, 1.0, 0.0));
-  let dir_strength = u_lights.dir_and_illum.w;
-  let dir_color = u_lights.dir_color_and_amb_bright.rgb * dir_strength;
-  let ndotl = max(dot(n, l_dir), 0.0);
-  let h_dir = safe_normalize(l_dir + v, vec3<f32>(0.0, 0.0, 0.0));
-  let spec_dir = pow(max(dot(n, h_dir), 0.0), shininess) * (1.0 - roughness * 0.6);
-  var shadow = 1.0;
-  if (receive_shadows > 0.5 && ndotl > 0.0) {
-    shadow = sample_shadow_pcf(in.light_clip_pos, ndotl);
+  var color = vec3<f32>(0.0, 0.0, 0.0);
+
+  // Directional lights (up to 4) + PCF soft shadow on shadow-casting directional light
+  let dir_count = min(i32(round(u_lights.counts_and_shadow.x)), 4);
+  let shadow_dir_idx = i32(round(u_lights.counts_and_shadow.w));
+  for (var i = 0; i < 4; i = i + 1) {
+    if (i >= dir_count) {
+      break;
+    }
+    let l_dir = safe_normalize(-u_lights.dir_dir[i].xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let dir_strength = max(u_lights.dir_dir[i].w, 0.0);
+    let dir_radiance = u_lights.dir_color[i].rgb * dir_strength;
+    let ndotl = max(dot(n, l_dir), 0.0);
+    if (ndotl > 0.0) {
+      let h_dir = safe_normalize(l_dir + v, vec3<f32>(0.0, 0.0, 0.0));
+      let spec_dir = pow(max(dot(n, h_dir), 0.0), shininess) * spec_scale;
+      var shadow = 1.0;
+      if (receive_shadows > 0.5 && i == shadow_dir_idx) {
+        shadow = sample_shadow_pcf(in.light_clip_pos, ndotl);
+      }
+      color += (diffuse_albedo * ndotl + f0 * spec_dir * ndotl) * dir_radiance * shadow;
+    }
   }
 
-  var color = (albedo * (1.0 - metallic) * ndotl + f0 * spec_dir * ndotl) * dir_color * shadow;
+  // Colored point lights (up to 8)
+  let pt_count = min(i32(round(u_lights.counts_and_shadow.y)), 8);
+  for (var i = 0; i < 8; i = i + 1) {
+    if (i >= pt_count) {
+      break;
+    }
+    let pt_intensity = max(u_lights.point_color[i].w, 0.0);
+    let pt_range = max(u_lights.point_pos[i].w, 0.001);
+    if (pt_intensity > 0.0) {
+      let to_pt = u_lights.point_pos[i].xyz - in.world_pos;
+      let dist = length(to_pt);
+      if (dist < pt_range) {
+        let atten = clamp(1.0 - dist / pt_range, 0.0, 1.0);
+        let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
+        let ndotl_pt = max(dot(n, l_pt), 0.0);
+        if (ndotl_pt > 0.0) {
+          let h_pt = safe_normalize(l_pt + v, vec3<f32>(0.0, 0.0, 0.0));
+          let spec_pt = pow(max(dot(n, h_pt), 0.0), shininess) * spec_scale;
+          let pt_radiance = u_lights.point_color[i].rgb * (pt_intensity * atten * atten);
+          color += (diffuse_albedo * ndotl_pt + f0 * spec_pt * ndotl_pt) * pt_radiance;
+        }
+      }
+    }
+  }
 
-  // Optional point light
-  let pt_intensity = u_lights.amb_color_and_pt_intensity.w;
-  let pt_range = max(u_lights.point_pos_and_range.w, 0.001);
-  if (pt_intensity > 0.0) {
-    let to_pt = u_lights.point_pos_and_range.xyz - in.world_pos;
-    let dist = length(to_pt);
-    let atten = clamp(1.0 - dist / pt_range, 0.0, 1.0);
-    let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
-    let ndotl_pt = max(dot(n, l_pt), 0.0);
-    let h_pt = safe_normalize(l_pt + v, vec3<f32>(0.0, 0.0, 0.0));
-    let spec_pt = pow(max(dot(n, h_pt), 0.0), shininess) * (1.0 - roughness * 0.6);
-    color += (albedo * (1.0 - metallic) * ndotl_pt + f0 * spec_pt * ndotl_pt) * (pt_intensity * atten * atten);
+  // Colored spot lights (up to 8)
+  let spot_count = min(i32(round(u_lights.counts_and_shadow.z)), 8);
+  for (var i = 0; i < 8; i = i + 1) {
+    if (i >= spot_count) {
+      break;
+    }
+    let spot_range = max(u_lights.spot_pos[i].w, 0.001);
+    let to_spot = u_lights.spot_pos[i].xyz - in.world_pos;
+    let dist = length(to_spot);
+    if (dist < spot_range) {
+      let l_spot = safe_normalize(to_spot, vec3<f32>(0.0, 0.0, 0.0));
+      let spot_dir = safe_normalize(u_lights.spot_dir_inner[i].xyz, vec3<f32>(0.0, -1.0, 0.0));
+      let inner_cos = u_lights.spot_dir_inner[i].w;
+      let outer_cos = u_lights.spot_color_outer[i].w;
+      let spot_cos = dot(-l_spot, spot_dir);
+      let cone = clamp((spot_cos - outer_cos) / max(inner_cos - outer_cos, 1e-4), 0.0, 1.0);
+      let smooth_cone = cone * cone * (3.0 - 2.0 * cone);
+      if (smooth_cone > 0.0) {
+        let ndotl_s = max(dot(n, l_spot), 0.0);
+        if (ndotl_s > 0.0) {
+          let atten = clamp(1.0 - dist / spot_range, 0.0, 1.0);
+          let h_s = safe_normalize(l_spot + v, vec3<f32>(0.0, 0.0, 0.0));
+          let spec_s = pow(max(dot(n, h_s), 0.0), shininess) * spec_scale;
+          let spot_radiance = u_lights.spot_color_outer[i].rgb * (atten * atten * smooth_cone);
+          color += (diffuse_albedo * ndotl_s + f0 * spec_s * ndotl_s) * spot_radiance;
+        }
+      }
+    }
   }
 
   // Hemisphere-tinted ambient + emissive
-  let amb_bright = u_lights.dir_color_and_amb_bright.w;
+  let amb_bright = max(u_lights.ambient_and_bright.w, 0.0);
   let hemi = 0.6 + 0.4 * n.y;
-  color += albedo * u_lights.amb_color_and_pt_intensity.rgb * amb_bright * hemi;
+  color += albedo * u_lights.ambient_and_bright.rgb * amb_bright * hemi;
   color += emissive;
 
-  let mapped = aces_tonemap(color);
-  let srgb = pow(mapped, vec3<f32>(1.0 / 2.2));
+  if (hdr_output > 0.5) {
+    return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);
+  }
+
+  let srgb = apply_grading_and_tonemap(color);
   return vec4<f32>(srgb, alpha);
 }

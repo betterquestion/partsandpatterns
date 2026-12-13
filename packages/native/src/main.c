@@ -1492,6 +1492,22 @@ static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int arg
   return JS_NewBool(ctx, ok);
 }
 
+static JSValue js_gpu_delete_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_FALSE;
+  uint32_t mesh_id = 0;
+  if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_delete_mesh(mesh_id));
+}
+
+static JSValue js_gpu_delete_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_FALSE;
+  uint32_t tex_id = 0;
+  if (JS_ToUint32(ctx, &tex_id, argv[0]) != 0) return JS_EXCEPTION;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_delete_texture(tex_id));
+}
+
 static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 8) return JS_FALSE;
@@ -1525,8 +1541,8 @@ static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int arg
   }
 
   bool ok = false;
-  if (vp_n >= 16 && lvp_n >= 16 && cam_n >= 4 && light_n >= 16) {
-    ok = parts_and_patterns_gpu_begin_frame((float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights);
+  if (vp && lvp && cam && lights && vp_n >= 16 && lvp_n >= 16 && cam_n >= 4 && light_n >= 16) {
+    ok = parts_and_patterns_gpu_begin_frame_lights((float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights, light_n);
   }
   if (!JS_IsUndefined(vp_ab)) JS_FreeValue(ctx, vp_ab);
   if (!JS_IsUndefined(lvp_ab)) JS_FreeValue(ctx, lvp_ab);
@@ -1535,18 +1551,76 @@ static JSValue js_gpu_begin_frame(JSContext *ctx, JSValueConst this_val, int arg
   return JS_NewBool(ctx, ok);
 }
 
+static JSValue js_gpu_begin_camera(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 9) return JS_FALSE;
+  int clear_b = JS_ToBool(ctx, argv[0]);
+  if (clear_b < 0) return JS_EXCEPTION;
+  double cr = 0, cg = 0, cb = 0, ca = 1;
+  if (JS_ToFloat64(ctx, &cr, argv[1]) != 0 ||
+      JS_ToFloat64(ctx, &cg, argv[2]) != 0 ||
+      JS_ToFloat64(ctx, &cb, argv[3]) != 0 ||
+      JS_ToFloat64(ctx, &ca, argv[4]) != 0) {
+    return JS_EXCEPTION;
+  }
+
+  JSValue vp_ab = JS_UNDEFINED, lvp_ab = JS_UNDEFINED, cam_ab = JS_UNDEFINED, light_ab = JS_UNDEFINED;
+  size_t vp_n = 0, lvp_n = 0, cam_n = 0, light_n = 0;
+  const float *vp = get_f32_view(ctx, argv[5], &vp_ab, &vp_n);
+  const float *lvp = vp ? get_f32_view(ctx, argv[6], &lvp_ab, &lvp_n) : NULL;
+  const float *cam = lvp ? get_f32_view(ctx, argv[7], &cam_ab, &cam_n) : NULL;
+  const float *lights = cam ? get_f32_view(ctx, argv[8], &light_ab, &light_n) : NULL;
+
+  bool ok = false;
+  if (vp && lvp && cam && lights && vp_n >= 16 && lvp_n >= 16 && cam_n >= 4 && light_n >= 16) {
+    ok = parts_and_patterns_gpu_begin_camera(clear_b > 0, (float)cr, (float)cg, (float)cb, (float)ca, vp, lvp, cam, lights, light_n);
+  }
+  if (!JS_IsUndefined(vp_ab)) JS_FreeValue(ctx, vp_ab);
+  if (!JS_IsUndefined(lvp_ab)) JS_FreeValue(ctx, lvp_ab);
+  if (!JS_IsUndefined(cam_ab)) JS_FreeValue(ctx, cam_ab);
+  if (!JS_IsUndefined(light_ab)) JS_FreeValue(ctx, light_ab);
+  if (!lights) return JS_EXCEPTION;
+  return JS_NewBool(ctx, ok);
+}
+
+static JSValue js_gpu_set_post_fx(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 5) return JS_UNDEFINED;
+  double bloom_intensity = 0, bloom_threshold = 1, exposure = 1, saturation = 1;
+  uint32_t tonemap_mode = PARTS_AND_PATTERNS_TONEMAP_ACES;
+  if (JS_ToFloat64(ctx, &bloom_intensity, argv[0]) != 0 ||
+      JS_ToFloat64(ctx, &bloom_threshold, argv[1]) != 0 ||
+      JS_ToFloat64(ctx, &exposure, argv[2]) != 0 ||
+      JS_ToFloat64(ctx, &saturation, argv[3]) != 0 ||
+      JS_ToUint32(ctx, &tonemap_mode, argv[4]) != 0) {
+    return JS_EXCEPTION;
+  }
+  parts_and_patterns_gpu_set_camera_post_fx(
+    (float)bloom_intensity,
+    (float)bloom_threshold,
+    (float)exposure,
+    (float)saturation,
+    tonemap_mode
+  );
+  return JS_UNDEFINED;
+}
+
 static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 3) return JS_UNDEFINED;
   uint32_t mesh_id = 0;
   uint32_t base_tex_id = 0;
   bool cast_shadows = false;
+  uint32_t draw_flags = 0;
   if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0) return JS_EXCEPTION;
   if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
     if (JS_ToUint32(ctx, &base_tex_id, argv[3]) != 0) return JS_EXCEPTION;
   }
   if (argc >= 5) {
     if (!js_to_bool_checked(ctx, argv[4], &cast_shadows)) return JS_EXCEPTION;
+  }
+  if (argc >= 6 && !JS_IsUndefined(argv[5]) && !JS_IsNull(argv[5])) {
+    if (JS_ToUint32(ctx, &draw_flags, argv[5]) != 0) return JS_EXCEPTION;
   }
   JSValue m_ab = JS_UNDEFINED, mat_ab = JS_UNDEFINED;
   size_t m_n = 0, mat_n = 0;
@@ -1558,7 +1632,7 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_EXCEPTION;
   }
   if (m_n >= 16 && mat_n >= 12) {
-    parts_and_patterns_gpu_draw_mesh(mesh_id, model, mat, base_tex_id, cast_shadows);
+    parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
   }
   if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
   if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
@@ -1958,8 +2032,12 @@ static void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadTexture", JS_NewCFunction(ctx, js_gpu_upload_texture, "uploadTexture", 4));
+  JS_SetPropertyStr(ctx, gpu_obj, "deleteMesh", JS_NewCFunction(ctx, js_gpu_delete_mesh, "deleteMesh", 1));
+  JS_SetPropertyStr(ctx, gpu_obj, "deleteTexture", JS_NewCFunction(ctx, js_gpu_delete_texture, "deleteTexture", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 8));
-  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 5));
+  JS_SetPropertyStr(ctx, gpu_obj, "beginCamera", JS_NewCFunction(ctx, js_gpu_begin_camera, "beginCamera", 9));
+  JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 5));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 6));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "drawUiQuads", JS_NewCFunction(ctx, js_gpu_draw_ui_quads, "drawUiQuads", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));

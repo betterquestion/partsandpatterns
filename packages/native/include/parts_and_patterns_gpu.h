@@ -6,6 +6,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS 208u
+#define PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS 16u
+
+#define PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED (1u << 0)
+#define PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND  (1u << 1)
+#define PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY  (1u << 2)
+
+#define PARTS_AND_PATTERNS_TONEMAP_NONE     0u
+#define PARTS_AND_PATTERNS_TONEMAP_REINHARD 1u
+#define PARTS_AND_PATTERNS_TONEMAP_ACES     2u
+
 bool parts_and_patterns_gpu_init(SDL_Window *window);
 void parts_and_patterns_gpu_set_vsync(bool enabled);
 void parts_and_patterns_gpu_shutdown(void);
@@ -26,6 +37,9 @@ bool parts_and_patterns_gpu_upload_texture(
   const uint8_t *rgba_pixels
 );
 
+bool parts_and_patterns_gpu_delete_mesh(uint32_t mesh_id);
+bool parts_and_patterns_gpu_delete_texture(uint32_t tex_id);
+
 bool parts_and_patterns_gpu_begin_frame(
   float clear_r,
   float clear_g,
@@ -37,12 +51,55 @@ bool parts_and_patterns_gpu_begin_frame(
   const float *lights_16
 );
 
+bool parts_and_patterns_gpu_begin_frame_lights(
+  float clear_r,
+  float clear_g,
+  float clear_b,
+  float clear_a,
+  const float *view_proj_16,
+  const float *light_view_proj_16,
+  const float *camera_pos_4,
+  const float *lights,
+  size_t lights_float_count
+);
+
+bool parts_and_patterns_gpu_begin_camera(
+  bool clear_color_target,
+  float clear_r,
+  float clear_g,
+  float clear_b,
+  float clear_a,
+  const float *view_proj_16,
+  const float *light_view_proj_16,
+  const float *camera_pos_4,
+  const float *lights,
+  size_t lights_float_count
+);
+
+void parts_and_patterns_gpu_set_camera_post_fx(
+  float bloom_intensity,
+  float bloom_threshold,
+  float exposure,
+  float saturation,
+  uint32_t tonemap_mode
+);
+
 void parts_and_patterns_gpu_draw_mesh(
   uint32_t mesh_id,
   const float *model_16,
   const float *material_12,
   uint32_t base_tex_id,
   bool cast_shadows
+);
+
+void parts_and_patterns_gpu_draw_mesh_ex(
+  uint32_t mesh_id,
+  const float *model_16,
+  const float *material,
+  size_t material_float_count,
+  uint32_t base_tex_id,
+  bool cast_shadows,
+  uint32_t draw_flags
 );
 
 void parts_and_patterns_gpu_draw_gizmo_lines(

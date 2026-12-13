@@ -299,6 +299,8 @@ export interface NativeHostGpuBinding {
   isAvailable(): boolean,
   uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
   uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
+  deleteMesh?(meshId: number): boolean,
+  deleteTexture?(texId: number): boolean,
   beginFrame(
     clearR: number,
     clearG: number,
@@ -309,12 +311,31 @@ export interface NativeHostGpuBinding {
     cameraPos: Float32Array,
     lights: Float32Array
   ): boolean,
+  beginCamera?(
+    clearColorTarget: boolean,
+    clearR: number,
+    clearG: number,
+    clearB: number,
+    clearA: number,
+    viewProj: Float32Array,
+    lightViewProj: Float32Array,
+    cameraPos: Float32Array,
+    lights: Float32Array
+  ): boolean,
+  setPostFx?(
+    bloomIntensity: number,
+    bloomThreshold: number,
+    exposure: number,
+    saturation: number,
+    tonemapMode: number
+  ): void,
   drawMesh(
     meshId: number,
     model: Float32Array,
     material: Float32Array,
     baseTexId?: number,
-    castShadows?: boolean
+    castShadows?: boolean,
+    drawFlags?: number
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,

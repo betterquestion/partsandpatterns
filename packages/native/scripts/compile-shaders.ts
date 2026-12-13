@@ -55,7 +55,8 @@ const targets = [
   { name: "pbr", file: "pbr.wgsl" },
   { name: "gizmo", file: "gizmo.wgsl" },
   { name: "shadow", file: "shadow.wgsl" },
-  { name: "ui", file: "ui.wgsl" }
+  { name: "ui", file: "ui.wgsl" },
+  { name: "post", file: "post.wgsl" }
 ] as const;
 
 const headerParts: string[] = [
