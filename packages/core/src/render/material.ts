@@ -3,7 +3,7 @@ import type { Handle } from "../ecs/index.ts";
 import { Color } from "../math/index.ts";
 import type { TextureData } from "./mesh.ts";
 
-export type AlphaMode = "opaque" | "blend";
+export type AlphaMode = "opaque" | "mask" | "blend";
 
 export interface StandardMaterialData {
   baseColor: Color,
@@ -11,7 +11,14 @@ export interface StandardMaterialData {
   metallic: number,
   roughness: number,
   alphaMode: AlphaMode,
+  alphaCutoff?: number,
   baseColorTexture?: Handle<TextureData>,
+  metallicRoughnessTexture?: Handle<TextureData>,
+  normalTexture?: Handle<TextureData>,
+  normalScale?: number,
+  occlusionTexture?: Handle<TextureData>,
+  occlusionStrength?: number,
+  emissiveTexture?: Handle<TextureData>,
   doubleSided: boolean,
   unlit: boolean
 }
@@ -22,7 +29,14 @@ export interface StandardMaterialOptions {
   readonly metallic?: number,
   readonly roughness?: number,
   readonly alphaMode?: AlphaMode,
+  readonly alphaCutoff?: number,
   readonly baseColorTexture?: Handle<TextureData>,
+  readonly metallicRoughnessTexture?: Handle<TextureData>,
+  readonly normalTexture?: Handle<TextureData>,
+  readonly normalScale?: number,
+  readonly occlusionTexture?: Handle<TextureData>,
+  readonly occlusionStrength?: number,
+  readonly emissiveTexture?: Handle<TextureData>,
   readonly doubleSided?: boolean,
   readonly unlit?: boolean
 }
@@ -36,7 +50,14 @@ export function StandardMaterial(options: StandardMaterialOptions = {}): Standar
     metallic: options.metallic ?? 0.0,
     roughness: options.roughness ?? 0.5,
     alphaMode: options.alphaMode ?? "opaque",
+    ...(options.alphaCutoff !== undefined ? { alphaCutoff: options.alphaCutoff } : {}),
     baseColorTexture: options.baseColorTexture,
+    ...(options.metallicRoughnessTexture !== undefined ? { metallicRoughnessTexture: options.metallicRoughnessTexture } : {}),
+    ...(options.normalTexture !== undefined ? { normalTexture: options.normalTexture } : {}),
+    ...(options.normalScale !== undefined ? { normalScale: options.normalScale } : {}),
+    ...(options.occlusionTexture !== undefined ? { occlusionTexture: options.occlusionTexture } : {}),
+    ...(options.occlusionStrength !== undefined ? { occlusionStrength: options.occlusionStrength } : {}),
+    ...(options.emissiveTexture !== undefined ? { emissiveTexture: options.emissiveTexture } : {}),
     doubleSided: options.doubleSided ?? false,
     unlit: options.unlit ?? false
   };

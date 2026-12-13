@@ -1,9 +1,9 @@
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
-import { mut, query, type World } from "../ecs/index.ts";
+import { mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec3 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
-import { ChildOf, GlobalTransform, TransformFeature } from "../transform/index.ts";
+import { ChildOf, GlobalTransform, TransformFeature, TransformPropagateSet } from "../transform/index.ts";
 import {
   AmbientLight,
   Camera2D,
@@ -35,7 +35,15 @@ import {
   type RenderFramePacket
 } from "./gpu.ts";
 import { Material, StandardMaterial } from "./material.ts";
-import { createMeshData, Mesh, Texture } from "./mesh.ts";
+import { Mesh, Texture } from "./mesh.ts";
+import {
+  GltfScene,
+  loadGltfMeshAsset,
+  loadGltfSceneAsset,
+  SceneRoot,
+  spawnGltfSceneChildren,
+  type GltfSceneData
+} from "./gltf.ts";
 
 const FALLBACK_MATERIAL = StandardMaterial();
 
@@ -46,6 +54,7 @@ export class RenderFeature extends Feature {
     assets.ensureStore(Mesh);
     assets.ensureStore(Material);
     assets.ensureStore(Texture);
+    assets.ensureStore(GltfScene);
 
     // Register native SDL3_image Texture loader when running inside the native host
     assets.registerLoader(Texture, async (path, fs) => {
@@ -58,22 +67,11 @@ export class RenderFeature extends Feature {
       return host.image.decode(bytes);
     });
 
-    // Register native cgltf Mesh loader supporting sub-asset paths like "models/cube.glb#Mesh0"
-    assets.registerLoader(Mesh, async (path, fs) => {
-      const { filePath, subAsset } = parseAssetPath(path);
-      let meshIndex = 0;
-      if(subAsset) {
-        const m = /^Mesh(\d+)$/i.exec(subAsset);
-        if(m) meshIndex = Number(m[1]);
-      }
-      const bytes = await fs.readAssetBytes(filePath);
-      const host = getNativeHostGlobal();
-      if(!host?.gltf) {
-        throw new Error(`glTF/GLB mesh loading for "${path}" requires the native cgltf host`);
-      }
-      const parsed = host.gltf.parseMesh(bytes, meshIndex);
-      return createMeshData(parsed.positions, parsed.normals, parsed.uvs, parsed.indices);
-    });
+    // Register native cgltf Mesh loader supporting sub-asset paths like "models/cube.glb#Mesh0" and "#Mesh0.1"
+    assets.registerLoader(Mesh, (path, fs) => loadGltfMeshAsset(path, fs));
+
+    // Register native cgltf Scene loader supporting full node hierarchies, multi-primitive meshes, and PBR materials
+    assets.registerLoader(GltfScene, (path, fs) => loadGltfSceneAsset(path, fs, assets));
 
     if(!game.world.hasResource(AmbientLight)) {
       game.insertResource(AmbientLight);
@@ -102,6 +100,55 @@ export class RenderFeature extends Feature {
 
     type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
     const visScratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
+
+    const spawnedSceneRoots = new Map<Entity, { handle: Handle<GltfSceneData>, children: readonly Entity[] }>();
+
+    // Spawn loaded SceneRoot hierarchies before transform propagation so GlobalTransforms compute on the same frame
+    game.addSystem(
+      PostUpdate,
+      system(
+        {
+          sceneRoots: query({ sr: SceneRoot }),
+          scenes: Assets(GltfScene)
+        },
+        ({ sceneRoots, scenes }) => {
+          if(spawnedSceneRoots.size > 0) {
+            for(const entity of spawnedSceneRoots.keys()) {
+              if(!game.world.alive(entity)) {
+                spawnedSceneRoots.delete(entity);
+              }
+            }
+          }
+
+          for(const [entity, { sr }] of sceneRoots) {
+            const sceneHandle = sr.scene;
+            const prev = spawnedSceneRoots.get(entity);
+            if(prev && prev.handle === sceneHandle) continue;
+
+            const sceneData = scenes.get(sceneHandle);
+            if(!sceneData) continue;
+
+            if(prev) {
+              for(let i = 0; i < prev.children.length; i++) {
+                const child = prev.children[i]!;
+                if(game.world.alive(child)) {
+                  game.world.despawn(child);
+                }
+              }
+            }
+
+            const spawned = spawnGltfSceneChildren(game.world, entity, sceneData, {
+              castShadows: game.world.has(entity, CastShadows),
+              receiveShadows: game.world.has(entity, ReceiveShadows)
+            });
+            spawnedSceneRoots.set(entity, {
+              handle: sceneHandle,
+              children: spawned.entities
+            });
+          }
+        }
+      ).named("RenderFeature::spawnScenes").before(TransformPropagateSet)
+    );
 
     // Visibility propagation in PostUpdate
     game.addSystem(

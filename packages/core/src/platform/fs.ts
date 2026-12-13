@@ -325,13 +325,79 @@ export interface NativeHostImageBinding {
   decode(data: Uint8Array): { readonly width: number, readonly height: number, readonly pixels: Uint8Array }
 }
 
+export interface NativeHostGltfParsedMesh {
+  readonly positions: Float32Array,
+  readonly normals: Float32Array,
+  readonly uvs: Float32Array,
+  readonly tangents?: Float32Array,
+  readonly indices: Uint32Array,
+  readonly materialIndex?: number
+}
+
+export interface NativeHostGltfMaterial {
+  readonly name: string,
+  readonly baseColorFactor: readonly [number, number, number, number],
+  readonly emissiveFactor: readonly [number, number, number],
+  readonly metallicFactor: number,
+  readonly roughnessFactor: number,
+  readonly alphaMode: "opaque" | "mask" | "blend",
+  readonly alphaCutoff: number,
+  readonly normalScale: number,
+  readonly occlusionStrength: number,
+  readonly doubleSided: boolean,
+  readonly unlit: boolean,
+  readonly baseColorImageIndex: number,
+  readonly metallicRoughnessImageIndex: number,
+  readonly normalImageIndex: number,
+  readonly occlusionImageIndex: number,
+  readonly emissiveImageIndex: number
+}
+
+export interface NativeHostGltfImage {
+  readonly name: string,
+  readonly uri: string | null,
+  readonly mimeType: string | null,
+  readonly bytes: Uint8Array | null
+}
+
+export interface NativeHostGltfNode {
+  readonly name: string,
+  readonly parentIndex: number,
+  readonly meshIndex: number,
+  readonly translation: readonly [number, number, number],
+  readonly rotation: readonly [number, number, number, number],
+  readonly scale: readonly [number, number, number],
+  readonly children: readonly number[]
+}
+
+export interface NativeHostGltfSceneDef {
+  readonly name: string,
+  readonly rootNodes: readonly number[]
+}
+
+export interface NativeHostGltfParsedScene {
+  readonly defaultSceneIndex: number,
+  readonly meshes: ReadonlyArray<{
+    readonly name: string,
+    readonly primitives: readonly NativeHostGltfParsedMesh[]
+  }>,
+  readonly materials: readonly NativeHostGltfMaterial[],
+  readonly images: readonly NativeHostGltfImage[],
+  readonly nodes: readonly NativeHostGltfNode[],
+  readonly scenes: readonly NativeHostGltfSceneDef[]
+}
+
 export interface NativeHostGltfBinding {
-  parseMesh(data: Uint8Array, index?: number): {
-    readonly positions: Float32Array,
-    readonly normals: Float32Array,
-    readonly uvs: Float32Array,
-    readonly indices: Uint32Array
-  }
+  parseMesh(
+    data: Uint8Array,
+    meshIndex?: number,
+    primitiveIndex?: number,
+    externalBuffers?: Record<string, Uint8Array>
+  ): NativeHostGltfParsedMesh,
+  parseScene(
+    data: Uint8Array,
+    externalBuffers?: Record<string, Uint8Array>
+  ): NativeHostGltfParsedScene
 }
 
 export interface NativeHostAudioBinding {
