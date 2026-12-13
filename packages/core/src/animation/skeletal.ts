@@ -156,6 +156,12 @@ function mulMat4Flat(
   }
 }
 
+const scratchLocalMat = Mat4.identity();
+const scratchPos = new Vec3();
+const scratchRot = new Quat();
+const scratchScale = new Vec3();
+let scratchJointState = new Uint8Array(64);
+
 /**
  * Evaluates a skeletal `AnimationClip3D` at `time`, updating `pose.worldJointMatrices`
  * and `pose.skinMatrices` (`worldJoint * inverseBindMatrix`).
@@ -183,32 +189,48 @@ export function evaluateSkeletonPose(
     }
   }
 
-  const localMat = Mat4.identity();
-  const tmpPos = new Vec3();
-  const tmpRot = new Quat();
-  const tmpScale = new Vec3();
+  if(scratchJointState.length < jointCount) {
+    scratchJointState = new Uint8Array(jointCount);
+  }
+  // 0 = unvisited, 1 = visiting (cycle guard), 2 = evaluated
+  scratchJointState.fill(0, 0, jointCount);
 
-  for(let j = 0; j < jointCount; j++) {
+  function evaluateJoint(j: number): void {
+    if(scratchJointState[j] !== 0) return;
+    scratchJointState[j] = 1;
+
+    const parent = skeleton.parents[j]!;
+    const hasValidParent = parent >= 0 && parent < jointCount && parent !== j;
+    if(hasValidParent && scratchJointState[parent] === 0) {
+      evaluateJoint(parent);
+    }
+
     const p3 = j * 3;
     const r4 = j * 4;
-    tmpPos.set(pose.localPositions[p3]!, pose.localPositions[p3 + 1]!, pose.localPositions[p3 + 2]!);
-    tmpRot.set(
+    scratchPos.set(pose.localPositions[p3]!, pose.localPositions[p3 + 1]!, pose.localPositions[p3 + 2]!);
+    scratchRot.set(
       pose.localRotations[r4]!,
       pose.localRotations[r4 + 1]!,
       pose.localRotations[r4 + 2]!,
       pose.localRotations[r4 + 3]!
     );
-    tmpScale.set(pose.localScales[p3]!, pose.localScales[p3 + 1]!, pose.localScales[p3 + 2]!);
-    Mat4.fromTRSInto(tmpPos, tmpRot, tmpScale, localMat);
+    scratchScale.set(pose.localScales[p3]!, pose.localScales[p3 + 1]!, pose.localScales[p3 + 2]!);
+    Mat4.fromTRSInto(scratchPos, scratchRot, scratchScale, scratchLocalMat);
 
-    const parent = skeleton.parents[j]!;
     const outOff = j * 16;
-    if(parent >= 0 && parent < j) {
-      mulMat4Flat(pose.worldJointMatrices, parent * 16, localMat.data, 0, pose.worldJointMatrices, outOff);
+    if(hasValidParent && scratchJointState[parent] === 2) {
+      mulMat4Flat(pose.worldJointMatrices, parent * 16, scratchLocalMat.data, 0, pose.worldJointMatrices, outOff);
     } else {
-      pose.worldJointMatrices.set(localMat.data, outOff);
+      pose.worldJointMatrices.set(scratchLocalMat.data, outOff);
     }
     mulMat4Flat(pose.worldJointMatrices, outOff, skeleton.inverseBindMatrices, outOff, pose.skinMatrices, outOff);
+    scratchJointState[j] = 2;
+  }
+
+  for(let j = 0; j < jointCount; j++) {
+    if(scratchJointState[j] === 0) {
+      evaluateJoint(j);
+    }
   }
 }
 

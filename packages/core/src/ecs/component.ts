@@ -65,7 +65,8 @@ export interface TagComponentInstance {
 
 export interface RelationOptions {
   readonly acyclic?: boolean,
-  readonly onTargetDespawn?: "cascade" | "remove"
+  readonly onTargetDespawn?: "cascade" | "remove",
+  readonly exclusive?: boolean
 }
 
 export interface RelationDef {
@@ -74,7 +75,8 @@ export interface RelationDef {
   readonly id: number,
   readonly name: string,
   readonly acyclic: boolean,
-  readonly onTargetDespawn: "cascade" | "remove"
+  readonly onTargetDespawn: "cascade" | "remove",
+  readonly exclusive: boolean
 }
 
 export interface RelationInstance {
@@ -178,6 +180,7 @@ function defineRelation(name: string, options?: RelationOptions): RelationDef {
   const id = nextComponentId++;
   const acyclic = options?.acyclic ?? (options?.onTargetDespawn === "cascade");
   const onTargetDespawn = options?.onTargetDespawn ?? "remove";
+  const exclusive = options?.exclusive ?? false;
 
   const factory = function createRelationInstance(target: Entity): RelationInstance {
     return {
@@ -192,7 +195,8 @@ function defineRelation(name: string, options?: RelationOptions): RelationDef {
     __kind: "relation" as const,
     id,
     acyclic,
-    onTargetDespawn
+    onTargetDespawn,
+    exclusive
   }) as RelationDef;
 
   return def;
