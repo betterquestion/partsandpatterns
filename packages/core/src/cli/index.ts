@@ -328,12 +328,18 @@ async function main(): Promise<void> {
 
     const hostBin = assertNativeHostBuilt();
     const hostArgs = [
-      "--title", title,
-      "--width", String(width),
-      "--height", String(height),
-      "--assets", assetsDir,
-      "--save-dir", saveDir,
-      "--app", bundlePath
+      "--title",
+      title,
+      "--width",
+      String(width),
+      "--height",
+      String(height),
+      "--assets",
+      assetsDir,
+      "--save-dir",
+      saveDir,
+      "--app",
+      bundlePath
     ];
 
     if(args.frames !== undefined && Number.isFinite(args.frames) && args.frames > 0) {

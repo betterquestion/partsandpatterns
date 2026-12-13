@@ -32,10 +32,6 @@
         "allowArrowFunctions": false
       }
     ],
-    "style/array-bracket-spacing": [
-      "error",
-      "never"
-    ],
     "style/arrow-parens": [
       "error",
       "as-needed"
@@ -135,6 +131,25 @@
       "error",
       "unix"
     ],
+    "style/list-style": [
+      "error",
+      {
+        "overrides": {
+          "()": "off",
+          "<>": "off",
+          "[]": {
+            "singleLine": {
+              "spacing": "never"
+            }
+          },
+          "{}": {
+            "singleLine": {
+              "spacing": "always"
+            }
+          }
+        }
+      }
+    ],
     "style/member-delimiter-style": [
       "error",
       {
@@ -169,10 +184,6 @@
     "style/nonblock-statement-body-position": [
       "error",
       "beside"
-    ],
-    "style/object-curly-spacing": [
-      "error",
-      "always"
     ],
     "style/padded-blocks": [
       "error",

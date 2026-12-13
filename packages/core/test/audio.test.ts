@@ -39,12 +39,14 @@ describe("partsandpatterns/audio", () => {
 
   it("computes spatial attenuation and stereo panning from listener transform", () => {
     // Identity listener at origin facing -Z, right = +X
+    /* oxlint-disable style/list-style */
     const identity = new Float32Array([
       1, 0, 0, 0,
       0, 1, 0, 0,
       0, 0, 1, 0,
       0, 0, 0, 1
     ]);
+    /* oxlint-enable style/list-style */
 
     const right = computeSpatialMix(identity, 5, 0, 0, 1, 20, 1);
     expect(right.pan).toBeCloseTo(1, 3);

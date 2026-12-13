@@ -2,11 +2,15 @@ import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildCmake, configureCmake } from "./native-build.ts";
 
+export function resolvePhysicsBuildType(envBuildType = process.env.BUILD_TYPE): string {
+  const trimmed = envBuildType?.trim();
+  return trimmed ? trimmed : "Release";
+}
+
 export function createPhysicsBuild(packageDir: string, dimension: "2d" | "3d") {
   const buildDir = join(packageDir, "build");
   const distDir = join(packageDir, "dist");
   const label = `[@partsandpatterns/physics-${dimension}]`;
-  const buildType = "Release";
   const target = `parts_and_patterns_physics${dimension}`;
   const libName = process.platform === "win32"
     ? `${target}.dll`
@@ -19,10 +23,12 @@ export function createPhysicsBuild(packageDir: string, dimension: "2d" | "3d") {
   ];
 
   function configure() {
+    const buildType = resolvePhysicsBuildType();
     return configureCmake(`${label} Configuring (${buildType})`, packageDir, buildDir, buildType);
   }
 
   async function build(jobs?: number) {
+    const buildType = resolvePhysicsBuildType();
     await buildCmake(`${label} Building`, packageDir, buildDir, buildType, target, jobs);
     const candidates = [join(buildDir, libName), join(buildDir, buildType, libName)];
     const builtLibrary = candidates.find(candidate => existsSync(candidate));

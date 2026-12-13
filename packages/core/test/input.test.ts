@@ -321,9 +321,11 @@ describe("partsandpatterns/input", () => {
     expect(actions.released("invalidThreshold")).toBe(false);
 
     expect(fixedEvents).toEqual([
-      "f:1P", "f:1",
+      "f:1P",
       "f:1",
-      "f:0R", "f:0",
+      "f:1",
+      "f:0R",
+      "f:0",
       "f:0PR",
       "f:1P"
     ]);
