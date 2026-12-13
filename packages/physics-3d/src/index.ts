@@ -4,7 +4,6 @@ import {
   emit,
   Feature,
   FixedPostUpdate,
-  FixedPreUpdate,
   system,
   Update,
   type Game
@@ -108,9 +107,45 @@ interface BodyRecord3D {
   lastSyncedX: number,
   lastSyncedY: number,
   lastSyncedZ: number,
+  lastSyncedQ: Quat,
   lastSyncedVx: number,
   lastSyncedVy: number,
-  lastSyncedVz: number
+  lastSyncedVz: number,
+  lastSyncedAvx: number,
+  lastSyncedAvy: number,
+  lastSyncedAvz: number,
+  bodyType: BodyType3D,
+  lockRotation: boolean,
+  linearDamping: number,
+  angularDamping: number,
+  gravityScale: number,
+  shapeKind: ShapeKind3D,
+  p0: number,
+  p1: number,
+  p2: number,
+  density: number,
+  friction: number,
+  restitution: number,
+  isSensor: boolean,
+  categoryBits: number,
+  maskBits: number
+}
+
+function quatChanged(
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number,
+  ref: Quat
+): boolean {
+  const len = Math.hypot(qx, qy, qz, qw);
+  const inv = len > 1e-8 ? 1 / len : 1;
+  const nx = len > 1e-8 ? qx * inv : 0;
+  const ny = len > 1e-8 ? qy * inv : 0;
+  const nz = len > 1e-8 ? qz * inv : 0;
+  const nw = len > 1e-8 ? qw * inv : 1;
+  const dot = Math.abs(nx * ref.x + ny * ref.y + nz * ref.z + nw * ref.w);
+  return 1 - dot > 1e-6;
 }
 
 export class PhysicsWorld3D {
@@ -121,6 +156,7 @@ export class PhysicsWorld3D {
   readonly pendingTeleports = new Map<Entity, readonly [number, number, number]>();
   readonly interpolate: boolean;
   readonly subSteps: number;
+  private destroyed = false;
 
   constructor(backend: Physics3DBackend, options: { readonly interpolate: boolean, readonly subSteps: number }) {
     this.backend = backend;
@@ -136,7 +172,8 @@ export class PhysicsWorld3D {
     origin: Vec3 | readonly [number, number, number],
     direction: Vec3 | readonly [number, number, number],
     maxDist: number,
-    maskBits = 0xffffffff
+    maskBits = 0xffffffff,
+    includeSensors = false
   ): RaycastHit3D | null {
     const ox = Array.isArray(origin) ? origin[0]! : (origin as Vec3).x;
     const oy = Array.isArray(origin) ? origin[1]! : (origin as Vec3).y;
@@ -144,14 +181,14 @@ export class PhysicsWorld3D {
     const dx = Array.isArray(direction) ? direction[0]! : (direction as Vec3).x;
     const dy = Array.isArray(direction) ? direction[1]! : (direction as Vec3).y;
     const dz = Array.isArray(direction) ? direction[2]! : (direction as Vec3).z;
-    return this.backend.raycast(ox, oy, oz, dx, dy, dz, maxDist, maskBits);
+    return this.backend.raycast(ox, oy, oz, dx, dy, dz, maxDist, maskBits, includeSensors);
   }
 
-  overlapPoint(point: Vec3 | readonly [number, number, number], maskBits = 0xffffffff): Entity[] {
+  overlapPoint(point: Vec3 | readonly [number, number, number], maskBits = 0xffffffff, includeSensors = false): Entity[] {
     const px = Array.isArray(point) ? point[0]! : (point as Vec3).x;
     const py = Array.isArray(point) ? point[1]! : (point as Vec3).y;
     const pz = Array.isArray(point) ? point[2]! : (point as Vec3).z;
-    return this.backend.overlapPoint(px, py, pz, maskBits);
+    return this.backend.overlapPoint(px, py, pz, maskBits, includeSensors);
   }
 
   applyImpulse(entity: Entity, ix: number, iy: number, iz: number): void {
@@ -161,6 +198,16 @@ export class PhysicsWorld3D {
   /** Move a body on the next physics step using its ECS rotation and velocities. */
   teleport(entity: Entity, x: number, y: number, z: number): void {
     this.pendingTeleports.set(entity, [x, y, z]);
+  }
+
+  destroy(): void {
+    if(this.destroyed) return;
+    this.destroyed = true;
+    this.entityToBody.clear();
+    this.handleToBody.clear();
+    this.pendingImpulses.length = 0;
+    this.pendingTeleports.clear();
+    this.backend.destroy();
   }
 }
 
@@ -203,7 +250,10 @@ export class Physics3DFeature extends Feature {
       .addEvent(CollisionStarted3D)
       .addEvent(CollisionEnded3D)
       .addEvent(SensorEntered3D)
-      .addEvent(SensorExited3D);
+      .addEvent(SensorExited3D)
+      .onDestroy(() => {
+        physicsWorld.destroy();
+      });
 
     const syncToPhysics = system(
       {
@@ -227,22 +277,30 @@ export class Physics3DFeature extends Feature {
         const seen = new Set<Entity>();
         for(const [entity, { tf, rb, col, vel, avel, fric, rest, layers }] of bodies) {
           seen.add(entity);
+          const isSensor = sensorSet.has(entity);
           const teleport = physics.pendingTeleports.get(entity);
           let rec = physics.entityToBody.get(entity);
           if(!rec) {
             const px = teleport?.[0] ?? tf.position.x;
             const py = teleport?.[1] ?? tf.position.y;
             const pz = teleport?.[2] ?? tf.position.z;
+            const q = new Quat(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w);
+            const qLen = Math.hypot(q.x, q.y, q.z, q.w);
+            if(qLen > 1e-8) {
+              q.set(q.x / qLen, q.y / qLen, q.z / qLen, q.w / qLen);
+            } else {
+              q.set(0, 0, 0, 1);
+            }
             const handle = physics.backend.createBody({
               entity,
               type: rb.type,
               px,
               py,
               pz,
-              qx: tf.rotation.x,
-              qy: tf.rotation.y,
-              qz: tf.rotation.z,
-              qw: tf.rotation.w,
+              qx: q.x,
+              qy: q.y,
+              qz: q.z,
+              qw: q.w,
               vx: vel.value.x,
               vy: vel.value.y,
               vz: vel.value.z,
@@ -260,11 +318,10 @@ export class Physics3DFeature extends Feature {
               friction: fric.value,
               restitution: rest.value,
               density: col.density,
-              isSensor: sensorSet.has(entity),
+              isSensor,
               categoryBits: layers.category,
               maskBits: layers.mask
             });
-            const q = new Quat(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w);
             rec = {
               handle,
               entity,
@@ -275,35 +332,131 @@ export class Physics3DFeature extends Feature {
               currX: px,
               currY: py,
               currZ: pz,
-              currQ: q,
+              currQ: q.clone(),
               lastSyncedX: px,
               lastSyncedY: py,
               lastSyncedZ: pz,
+              lastSyncedQ: q,
               lastSyncedVx: vel.value.x,
               lastSyncedVy: vel.value.y,
-              lastSyncedVz: vel.value.z
+              lastSyncedVz: vel.value.z,
+              lastSyncedAvx: avel.value.x,
+              lastSyncedAvy: avel.value.y,
+              lastSyncedAvz: avel.value.z,
+              bodyType: rb.type,
+              lockRotation: rb.lockRotation,
+              linearDamping: rb.linearDamping,
+              angularDamping: rb.angularDamping,
+              gravityScale: rb.gravityScale,
+              shapeKind: col.shape,
+              p0: col.p0,
+              p1: col.p1,
+              p2: col.p2,
+              density: col.density,
+              friction: fric.value,
+              restitution: rest.value,
+              isSensor,
+              categoryBits: layers.category >>> 0,
+              maskBits: layers.mask >>> 0
             };
             physics.entityToBody.set(entity, rec);
             physics.handleToBody.set(handle, rec);
           } else {
+            // Sync post-spawn body/collider/material/layer/sensor property changes
+            const shapeChanged =
+              col.shape !== rec.shapeKind ||
+              Math.abs(col.p0 - rec.p0) > 1e-5 ||
+              Math.abs(col.p1 - rec.p1) > 1e-5 ||
+              Math.abs(col.p2 - rec.p2) > 1e-5 ||
+              isSensor !== rec.isSensor;
+            const propsChanged =
+              shapeChanged ||
+              rb.type !== rec.bodyType ||
+              rb.lockRotation !== rec.lockRotation ||
+              Math.abs(rb.linearDamping - rec.linearDamping) > 1e-5 ||
+              Math.abs(rb.angularDamping - rec.angularDamping) > 1e-5 ||
+              Math.abs(rb.gravityScale - rec.gravityScale) > 1e-5 ||
+              Math.abs(col.density - rec.density) > 1e-5 ||
+              Math.abs(fric.value - rec.friction) > 1e-5 ||
+              Math.abs(rest.value - rec.restitution) > 1e-5 ||
+              (layers.category >>> 0) !== rec.categoryBits ||
+              (layers.mask >>> 0) !== rec.maskBits;
+
+            if(propsChanged) {
+              physics.backend.updateBody(rec.handle, {
+                type: rb.type,
+                lockRotation: rb.lockRotation,
+                linearDamping: rb.linearDamping,
+                angularDamping: rb.angularDamping,
+                gravityScale: rb.gravityScale,
+                shapeKind: col.shape,
+                p0: col.p0,
+                p1: col.p1,
+                p2: col.p2,
+                friction: fric.value,
+                restitution: rest.value,
+                density: col.density,
+                isSensor,
+                categoryBits: layers.category,
+                maskBits: layers.mask,
+                recreateShape: shapeChanged
+              });
+              rec.bodyType = rb.type;
+              rec.lockRotation = rb.lockRotation;
+              rec.linearDamping = rb.linearDamping;
+              rec.angularDamping = rb.angularDamping;
+              rec.gravityScale = rb.gravityScale;
+              rec.shapeKind = col.shape;
+              rec.p0 = col.p0;
+              rec.p1 = col.p1;
+              rec.p2 = col.p2;
+              rec.density = col.density;
+              rec.friction = fric.value;
+              rec.restitution = rest.value;
+              rec.isSensor = isSensor;
+              rec.categoryBits = layers.category >>> 0;
+              rec.maskBits = layers.mask >>> 0;
+            }
+
             const velChanged =
               Math.abs(vel.value.x - rec.lastSyncedVx) > 1e-5 ||
               Math.abs(vel.value.y - rec.lastSyncedVy) > 1e-5 ||
               Math.abs(vel.value.z - rec.lastSyncedVz) > 1e-5;
+            const avelChanged =
+              Math.abs(avel.value.x - rec.lastSyncedAvx) > 1e-5 ||
+              Math.abs(avel.value.y - rec.lastSyncedAvy) > 1e-5 ||
+              Math.abs(avel.value.z - rec.lastSyncedAvz) > 1e-5;
+            const isTransformDriven = rb.type === "kinematic" || rb.type === "static";
             const posChanged =
               teleport !== undefined ||
-              (rb.type === "kinematic" &&
+              (isTransformDriven &&
                 (Math.abs(tf.position.x - rec.lastSyncedX) > 1e-5 ||
-                Math.abs(tf.position.y - rec.lastSyncedY) > 1e-5 ||
-                Math.abs(tf.position.z - rec.lastSyncedZ) > 1e-5));
-            if(velChanged || posChanged) {
+                  Math.abs(tf.position.y - rec.lastSyncedY) > 1e-5 ||
+                  Math.abs(tf.position.z - rec.lastSyncedZ) > 1e-5));
+            const rotChanged =
+              isTransformDriven &&
+              quatChanged(tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w, rec.lastSyncedQ);
+
+            if(velChanged || avelChanged || posChanged || rotChanged) {
               const px = teleport?.[0] ?? (posChanged ? tf.position.x : rec.currX);
               const py = teleport?.[1] ?? (posChanged ? tf.position.y : rec.currY);
               const pz = teleport?.[2] ?? (posChanged ? tf.position.z : rec.currZ);
-              const qx = posChanged ? tf.rotation.x : rec.currQ.x;
-              const qy = posChanged ? tf.rotation.y : rec.currQ.y;
-              const qz = posChanged ? tf.rotation.z : rec.currQ.z;
-              const qw = posChanged ? tf.rotation.w : rec.currQ.w;
+              let qx = posChanged || rotChanged ? tf.rotation.x : rec.currQ.x;
+              let qy = posChanged || rotChanged ? tf.rotation.y : rec.currQ.y;
+              let qz = posChanged || rotChanged ? tf.rotation.z : rec.currQ.z;
+              let qw = posChanged || rotChanged ? tf.rotation.w : rec.currQ.w;
+              const qLen = Math.hypot(qx, qy, qz, qw);
+              if(qLen > 1e-8) {
+                qx /= qLen;
+                qy /= qLen;
+                qz /= qLen;
+                qw /= qLen;
+              } else {
+                qx = 0;
+                qy = 0;
+                qz = 0;
+                qw = 1;
+              }
               physics.backend.setBodyState(
                 rec.handle,
                 px,
@@ -320,6 +473,12 @@ export class Physics3DFeature extends Feature {
                 avel.value.y,
                 avel.value.z
               );
+              if(teleport !== undefined) {
+                rec.prevX = px;
+                rec.prevY = py;
+                rec.prevZ = pz;
+                rec.prevQ.set(qx, qy, qz, qw);
+              }
               rec.currX = px;
               rec.currY = py;
               rec.currZ = pz;
@@ -327,9 +486,13 @@ export class Physics3DFeature extends Feature {
               rec.lastSyncedX = px;
               rec.lastSyncedY = py;
               rec.lastSyncedZ = pz;
+              rec.lastSyncedQ.set(qx, qy, qz, qw);
               rec.lastSyncedVx = vel.value.x;
               rec.lastSyncedVy = vel.value.y;
               rec.lastSyncedVz = vel.value.z;
+              rec.lastSyncedAvx = avel.value.x;
+              rec.lastSyncedAvy = avel.value.y;
+              rec.lastSyncedAvz = avel.value.z;
             }
           }
         }
@@ -381,10 +544,19 @@ export class Physics3DFeature extends Feature {
 
         const step = physics.backend.stepAndSync(fixed.dt, physics.subSteps);
         const syncedByEntity = new Map<Entity, {
-          px: number, py: number, pz: number,
-          qx: number, qy: number, qz: number, qw: number,
-          vx: number, vy: number, vz: number,
-          avx: number, avy: number, avz: number
+          px: number,
+          py: number,
+          pz: number,
+          qx: number,
+          qy: number,
+          qz: number,
+          qw: number,
+          vx: number,
+          vy: number,
+          vz: number,
+          avx: number,
+          avy: number,
+          avz: number
         }>();
 
         for(let i = 0; i < step.bodies.length; i++) {
@@ -398,9 +570,13 @@ export class Physics3DFeature extends Feature {
           rec.lastSyncedX = b.px;
           rec.lastSyncedY = b.py;
           rec.lastSyncedZ = b.pz;
+          rec.lastSyncedQ.set(b.qx, b.qy, b.qz, b.qw);
           rec.lastSyncedVx = b.vx;
           rec.lastSyncedVy = b.vy;
           rec.lastSyncedVz = b.vz;
+          rec.lastSyncedAvx = b.avx;
+          rec.lastSyncedAvy = b.avy;
+          rec.lastSyncedAvz = b.avz;
           syncedByEntity.set(rec.entity, b);
         }
 
@@ -418,7 +594,7 @@ export class Physics3DFeature extends Feature {
         for(const p of step.sensorBegins) onSensorEnter.send({ sensor: p.a, visitor: p.b });
         for(const p of step.sensorEnds) onSensorExit.send({ sensor: p.a, visitor: p.b });
       }
-    ).named("Physics3DFeature::stepAndSyncBack").inSet(Physics3DSet);
+    ).named("Physics3DFeature::stepAndSyncBack").inSet(Physics3DSet).after(syncToPhysics);
 
     const interpolateTransforms = system(
       {
@@ -430,7 +606,7 @@ export class Physics3DFeature extends Feature {
         if(!physics.interpolate) return;
         const alpha = fixed.alpha;
         for(const [entity, { tf, rb }] of bodies) {
-          if(rb.type === "static" || physics.pendingTeleports.has(entity)) continue;
+          if(rb.type !== "dynamic" || physics.pendingTeleports.has(entity)) continue;
           const rec = physics.entityToBody.get(entity);
           if(!rec) continue;
           tf.position.set(
@@ -445,7 +621,7 @@ export class Physics3DFeature extends Feature {
     ).named("Physics3DFeature::interpolate");
 
     game
-      .addSystem(FixedPreUpdate, syncToPhysics)
+      .addSystem(FixedPostUpdate, syncToPhysics)
       .addSystem(FixedPostUpdate, stepAndSyncBack)
       .addSystem(Update, interpolateTransforms);
   }

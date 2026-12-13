@@ -6,7 +6,7 @@ export class RealClock {
   frameCount = 0;
 
   _advance(rawDelta: number): void {
-    const dt = Math.max(0, rawDelta);
+    const dt = Number.isFinite(rawDelta) && rawDelta > 0 ? rawDelta : 0;
     this.delta = dt;
     this.elapsed += dt;
     this.frameCount++;
@@ -34,8 +34,8 @@ export class VirtualClock {
   }
 
   set scale(value: number) {
-    if(value < 0) {
-      throw new Error(`Time scale must be >= 0, received ${value}`);
+    if(!Number.isFinite(value) || value < 0) {
+      throw new Error(`Time scale must be a finite number >= 0, received ${value}`);
     }
     this.baseScale = value;
   }
@@ -49,8 +49,8 @@ export class VirtualClock {
   }
 
   addScale(id: string, factor: number): void {
-    if(factor < 0) {
-      throw new Error(`Scale token "${id}" factor must be >= 0, received ${factor}`);
+    if(!Number.isFinite(factor) || factor < 0) {
+      throw new Error(`Scale token "${id}" factor must be a finite number >= 0, received ${factor}`);
     }
     this.scaleTokens.set(id, factor);
   }
@@ -60,7 +60,9 @@ export class VirtualClock {
   }
 
   _advance(rawDelta: number): void {
-    const dt = Math.max(0, rawDelta) * this.scale;
+    const safeRaw = Number.isFinite(rawDelta) && rawDelta > 0 ? rawDelta : 0;
+    const scaled = safeRaw * this.scale;
+    const dt = Number.isFinite(scaled) && scaled > 0 ? scaled : 0;
     this.delta = dt;
     this.elapsed += dt;
   }
@@ -74,14 +76,16 @@ export class FixedClock {
   alpha = 0;
 
   constructor(dt = 1 / 60) {
-    if(dt <= 0) {
-      throw new Error(`FixedTime dt must be > 0, received ${dt}`);
+    if(!Number.isFinite(dt) || dt <= 0) {
+      throw new Error(`FixedTime dt must be a finite number > 0, received ${dt}`);
     }
     this.dt = dt;
   }
 
   _accumulate(virtualDelta: number, maxAccumulation = this.dt * 8): void {
-    this.overstep = Math.min(this.overstep + Math.max(0, virtualDelta), maxAccumulation);
+    const safeDelta = Number.isFinite(virtualDelta) && virtualDelta > 0 ? virtualDelta : 0;
+    const safeMax = Number.isFinite(maxAccumulation) && maxAccumulation >= 0 ? maxAccumulation : this.dt * 8;
+    this.overstep = Math.min(this.overstep + safeDelta, safeMax);
   }
 
   _consumeStep(): boolean {
@@ -138,7 +142,7 @@ export class Timer {
   tick(dt: number): this {
     this.justFinishedFlag = false;
     this.timesFinished = 0;
-    if(this.paused || dt <= 0) return this;
+    if(this.paused || !Number.isFinite(dt) || dt <= 0) return this;
 
     if(this.mode === "once") {
       if(this.finishedFlag) return this;
@@ -187,7 +191,7 @@ export class Stopwatch {
   paused = false;
 
   tick(dt: number): this {
-    if(!this.paused && dt > 0) {
+    if(!this.paused && Number.isFinite(dt) && dt > 0) {
       this.elapsed += dt;
     }
     return this;

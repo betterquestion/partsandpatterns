@@ -90,6 +90,7 @@ export function createMeshData(
 }
 
 /** Procedural unit cube centered at the origin with outward face normals and UVs. */
+/* oxlint-disable style/list-style */
 export function createCubeMesh(size = 1): MeshData {
   const h = size * 0.5;
   const positions = new Float32Array([
@@ -184,6 +185,7 @@ export function createQuadMesh(width = 1, height = 1): MeshData {
   const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
   return createMeshData(positions, normals, uvs, indices);
 }
+/* oxlint-enable style/list-style */
 
 /** Procedural RGBA8 checkerboard texture. */
 export function createCheckerboardTexture(

@@ -501,24 +501,42 @@ hooks.onShutdown = () => {
 
       // Primitive 0: XY quad facing +Z with UVs, NO NORMAL, NO TANGENT (tests normal + tangent generation)
       const q0Pos = new Float32Array([
-        0, 0, 0,
-        2, 0, 0,
-        2, 2, 0,
-        0, 2, 0
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        2,
+        0
       ]);
       const q0Uv = new Float32Array([
-        0, 0,
-        1, 0,
-        1, 1,
-        0, 1
+        0,
+        0,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1
       ]);
       const q0Idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
       // Primitive 1: XZ triangle facing +Y, NO NORMAL, NO UV, NO TANGENT
       const q1Pos = new Float32Array([
-        0, 0, 1,
-        1, 0, 1,
-        0, 0, 0
+        0,
+        0,
+        1,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0
       ]);
       const q1Idx = new Uint16Array([0, 1, 2]);
 
@@ -533,10 +551,22 @@ hooks.onShutdown = () => {
 
       // Authored 4x4 matrix for ChildMatrixNode: translation (0, 5, 0), scale (2, 2, 2)
       const childMat = [
-        2, 0, 0, 0,
-        0, 2, 0, 0,
-        0, 0, 2, 0,
-        0, 5, 0, 1
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        5,
+        0,
+        1
       ];
 
       const embeddedGlb = buildGlb({

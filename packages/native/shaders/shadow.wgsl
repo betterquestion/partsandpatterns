@@ -25,7 +25,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
   var out: VertexOutput;
   let clip = u_shadow.light_view_proj * (u_draw.model * vec4<f32>(in.position, 1.0));
   out.clip_position = clip;
-  out.depth = clip.z / clip.w;
+  if (abs(clip.w) > 1e-6) {
+    out.depth = clip.z / clip.w;
+  } else {
+    out.depth = 1.0;
+  }
   return out;
 }
 

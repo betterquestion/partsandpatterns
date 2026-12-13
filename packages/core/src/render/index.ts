@@ -39,9 +39,13 @@ export {
   Tonemapping,
   Visibility,
   type AmbientLightState,
+  type Camera2DProjectionInput,
   type Camera3DBundleOptions,
+  type Camera3DProjectionInput,
+  type CameraTransformInput,
   type ProjectionType,
   type TonemappingMode,
+  type ViewportSize,
   type VisibilityMode
 } from "./components.ts";
 export {

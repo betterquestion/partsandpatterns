@@ -13,87 +13,19 @@ import { Color } from "../math/index.ts";
 import { getNativeHostGlobal, type PlatformFilesystem } from "../platform/index.ts";
 import { ChildOf, GlobalTransform, Transform, type TransformInstance } from "../transform/index.ts";
 import { CastShadows, Mesh3D, MeshMaterial, ReceiveShadows, Visibility } from "./components.ts";
-import { Material, StandardMaterial, type AlphaMode, type StandardMaterialData } from "./material.ts";
+import { Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
 import { createMeshData, Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 
-export interface NativeHostGltfParsedMesh {
-  readonly positions: Float32Array,
-  readonly normals: Float32Array,
-  readonly uvs: Float32Array,
-  readonly tangents?: Float32Array,
-  readonly indices: Uint32Array,
-  readonly materialIndex?: number
-}
-
-export interface NativeHostGltfMaterial {
-  readonly name: string,
-  readonly baseColorFactor: readonly [number, number, number, number],
-  readonly emissiveFactor: readonly [number, number, number],
-  readonly metallicFactor: number,
-  readonly roughnessFactor: number,
-  readonly alphaMode: AlphaMode,
-  readonly alphaCutoff: number,
-  readonly normalScale: number,
-  readonly occlusionStrength: number,
-  readonly doubleSided: boolean,
-  readonly unlit: boolean,
-  readonly baseColorImageIndex: number,
-  readonly metallicRoughnessImageIndex: number,
-  readonly normalImageIndex: number,
-  readonly occlusionImageIndex: number,
-  readonly emissiveImageIndex: number
-}
-
-export interface NativeHostGltfImage {
-  readonly name: string,
-  readonly uri: string | null,
-  readonly mimeType: string | null,
-  readonly bytes: Uint8Array | null
-}
-
-export interface NativeHostGltfNode {
-  readonly name: string,
-  readonly parentIndex: number,
-  readonly meshIndex: number,
-  readonly translation: readonly [number, number, number],
-  readonly rotation: readonly [number, number, number, number],
-  readonly scale: readonly [number, number, number],
-  readonly children: readonly number[]
-}
-
-export interface NativeHostGltfSceneDef {
-  readonly name: string,
-  readonly rootNodes: readonly number[]
-}
-
-export interface NativeHostGltfParsedScene {
-  readonly defaultSceneIndex: number,
-  readonly meshes: ReadonlyArray<{
-    readonly name: string,
-    readonly primitives: readonly NativeHostGltfParsedMesh[]
-  }>,
-  readonly materials: readonly NativeHostGltfMaterial[],
-  readonly images: readonly NativeHostGltfImage[],
-  readonly nodes: readonly NativeHostGltfNode[],
-  readonly scenes: readonly NativeHostGltfSceneDef[]
-}
-
-export interface NativeHostGltfBinding {
-  parseMesh(
-    data: Uint8Array,
-    meshIndex?: number,
-    primitiveIndex?: number,
-    externalBuffers?: Record<string, Uint8Array>
-  ): NativeHostGltfParsedMesh,
-  parseScene(
-    data: Uint8Array,
-    externalBuffers?: Record<string, Uint8Array>
-  ): NativeHostGltfParsedScene
-}
-
-export interface NativeHostImageBinding {
-  decode(data: Uint8Array): TextureData
-}
+export type {
+  NativeHostGltfParsedMesh,
+  NativeHostGltfMaterial,
+  NativeHostGltfImage,
+  NativeHostGltfNode,
+  NativeHostGltfSceneDef,
+  NativeHostGltfParsedScene,
+  NativeHostGltfBinding,
+  NativeHostImageBinding
+} from "../platform/index.ts";
 
 export interface GltfPrimitiveRef {
   readonly mesh: Handle<MeshData>,
@@ -157,13 +89,6 @@ export interface SpawnedGltfScene {
 }
 
 export type GltfEntitySpawner = Pick<World, "spawn">;
-
-function getNativeGltfHost(): { gltf?: NativeHostGltfBinding, image?: NativeHostImageBinding } | undefined {
-  return getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & {
-    gltf?: NativeHostGltfBinding,
-    image?: NativeHostImageBinding
-  }) | undefined;
-}
 
 function isGlbMagic(bytes: Uint8Array): boolean {
   return (
@@ -334,7 +259,7 @@ export async function loadGltfMeshAsset(path: string, fs: PlatformFilesystem): P
   const { filePath, subAsset } = parseAssetPath(path);
   const { meshIndex, primitiveIndex } = parseGltfMeshSubAsset(subAsset);
   const bytes = await fs.readAssetBytes(filePath);
-  const host = getNativeGltfHost();
+  const host = getNativeHostGlobal();
   if(!host?.gltf) {
     throw new Error(`glTF/GLB mesh loading for "${path}" requires the native cgltf host`);
   }
@@ -351,7 +276,7 @@ export async function loadGltfSceneAsset(
   const { filePath, subAsset } = parseAssetPath(path);
   const requestedSceneIndex = parseGltfSceneSubAsset(subAsset);
   const bytes = await fs.readAssetBytes(filePath);
-  const host = getNativeGltfHost();
+  const host = getNativeHostGlobal();
   if(!host?.gltf?.parseScene) {
     throw new Error(`glTF/GLB scene loading for "${path}" requires the native cgltf host`);
   }

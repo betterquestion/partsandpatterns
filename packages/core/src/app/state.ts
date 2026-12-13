@@ -54,42 +54,63 @@ export function state<T extends string>(name: string, initial: T): StateDef<T> {
   };
 }
 
+const RUN_CONDITION_SIGNATURE = Symbol("partsandpatterns.runConditionSignature");
+
+interface TaggedRunCondition {
+  (world: World): boolean,
+  [RUN_CONDITION_SIGNATURE]?: string
+}
+
 export type RunCondition = (world: World) => boolean;
 
+function tagRunCondition(fn: RunCondition, signature: string): RunCondition {
+  (fn as TaggedRunCondition)[RUN_CONDITION_SIGNATURE] = signature;
+  return fn;
+}
+
+export function getRunConditionSignature(condition: RunCondition): string {
+  const tagged = (condition as TaggedRunCondition)[RUN_CONDITION_SIGNATURE];
+  if(tagged !== undefined) return tagged;
+  return `fn:${condition.toString()}`;
+}
+
 export function inState<T extends string>(stateDef: StateDef<T>, value: T): RunCondition {
-  return world => {
+  return tagRunCondition(world => {
     const current = world.getResource(stateDef.currentToken);
     return current !== undefined && current.current === value;
-  };
+  }, `inState(${stateDef.currentToken.id},${JSON.stringify(value)})`);
 }
 
 export function notInState<T extends string>(stateDef: StateDef<T>, value: T): RunCondition {
-  return world => {
+  return tagRunCondition(world => {
     const current = world.getResource(stateDef.currentToken);
     return current === undefined || current.current !== value;
-  };
+  }, `notInState(${stateDef.currentToken.id},${JSON.stringify(value)})`);
 }
 
 export function whenNot(condition: RunCondition): RunCondition {
-  return world => !condition(world);
+  return tagRunCondition(
+    world => !condition(world),
+    `whenNot(${getRunConditionSignature(condition)})`
+  );
 }
 
 export function whenAny(...conditions: readonly RunCondition[]): RunCondition {
-  return world => {
+  return tagRunCondition(world => {
     for(let i = 0; i < conditions.length; i++) {
       if(conditions[i]!(world)) return true;
     }
     return false;
-  };
+  }, `whenAny(${conditions.map(getRunConditionSignature).join(",")})`);
 }
 
 export function whenAll(...conditions: readonly RunCondition[]): RunCondition {
-  return world => {
+  return tagRunCondition(world => {
     for(let i = 0; i < conditions.length; i++) {
       if(!conditions[i]!(world)) return false;
     }
     return true;
-  };
+  }, `whenAll(${conditions.map(getRunConditionSignature).join(",")})`);
 }
 
 export function currentState<T extends string>(stateDef: StateDef<T>): ResourceToken<State<T>, ReadonlyState<T>> {
