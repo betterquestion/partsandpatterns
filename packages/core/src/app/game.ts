@@ -905,7 +905,21 @@ export function mountNativeApp(game: Game): NativeAppHooks {
       const plat = activeGame.world.getResource(PlatformResource);
       if(plat) {
         for(let i = 0; i < events.length; i++) {
-          plat.input.push(events[i]!);
+          const evt = events[i]!;
+          if(evt.kind === "windowResized") {
+            plat.windowing.width = evt.width;
+            plat.windowing.height = evt.height;
+            plat.presentation.logicalWidth = evt.width;
+            plat.presentation.logicalHeight = evt.height;
+            plat.presentation.pixelWidth = evt.pixelWidth;
+            plat.presentation.pixelHeight = evt.pixelHeight;
+            plat.presentation.dpiScale = evt.dpiScale;
+          } else if(evt.kind === "windowFocus") {
+            plat.windowing.focused = evt.focused;
+          } else if(evt.kind === "lifecycle") {
+            plat.application.phase = evt.phase;
+          }
+          plat.input.push(evt);
         }
         plat.httpBridge.pump();
       }

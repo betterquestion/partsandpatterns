@@ -1,4 +1,4 @@
-import { emit, FixedLast, Last, Feature, PreUpdate, system, type Game } from "../app/index.ts";
+import { emit, FixedLast, Last, Feature, PostUpdate, PreUpdate, system, type Game } from "../app/index.ts";
 import { mut } from "../ecs/index.ts";
 import { PlatformResource } from "../platform/index.ts";
 import { ScanCode, type ScanCodeValue } from "./codes.ts";
@@ -146,6 +146,22 @@ export class InputFeature extends Feature {
     game.insertResource(Gamepads, gamepads);
     game.insertResource(TextInput, textInput);
     game.insertResource(Touches, touches);
+
+    let lastTextInputEnabled = textInput.enabled;
+    game.addSystem(
+      PostUpdate,
+      system({ platform: PlatformResource, gps: Gamepads, txt: TextInput }, ({ platform: plat, gps, txt }) => {
+        if(txt.enabled !== lastTextInputEnabled) {
+          lastTextInputEnabled = txt.enabled;
+          plat.setTextInputEnabled?.(txt.enabled);
+        }
+        const rumbles = gps.pendingRumbles;
+        for(let i = 0; i < rumbles.length; i++) {
+          const req = rumbles[i]!;
+          plat.rumbleGamepad?.(req.gamepadId, req.lowFrequency, req.highFrequency, req.durationMs);
+        }
+      }).named("InputFeature::flushOutputs")
+    );
 
     // PreUpdate: ingest raw platform input events into device states
     game.addSystem(
