@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,185 +13,22 @@ import {
   createSharedModulesRegistration,
   readDevRuntimeModules
 } from "./dev-hot-reload.ts";
+import {
+  CliUsageError,
+  createAssetSignalWriter,
+  createBootstrapSource,
+  createSerializedRebuildQueue,
+  formatHelpText,
+  parseArgs,
+  resolveNativePluginPath,
+  validatePositiveInt,
+  type SerializedRebuildQueue
+} from "./helpers.ts";
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 
-interface CliArgs {
-  readonly command: "run" | "dev" | "build",
-  readonly rootDir: string,
-  readonly entry?: string,
-  readonly assetsDir?: string,
-  readonly saveDir?: string,
-  readonly title?: string,
-  readonly width?: number,
-  readonly height?: number,
-  readonly frames?: number,
-  readonly vsync: boolean,
-  readonly maxFps?: number,
-  readonly plugins: string[],
-  readonly printSummary: boolean,
-  readonly watch: boolean
-}
-
 function printHelp(): void {
-  console.log("Usage: partsandpatterns [run|dev|build] [options]");
-  console.log("");
-  console.log("Options:");
-  console.log("  --root <dir>       Project root directory (default: cwd)");
-  console.log("  --entry <file>     Entrypoint file default-exporting a Game (default: src/main.ts)");
-  console.log("  --assets <dir>     Assets directory (default: assets)");
-  console.log("  --save-dir <dir>   Save-data directory (default: .partsandpatterns-save)");
-  console.log("  --title <title>    Window title");
-  console.log("  --width <px>       Window width (default: 1280)");
-  console.log("  --height <px>      Window height (default: 720)");
-  console.log("  --frames <n>       Exit after N frames (useful for headless/CI runs)");
-  console.log("  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)");
-  console.log("  --max-fps <n>      Explicit frame rate cap (deadline-based wait)");
-  console.log("  --plugin <path>    Load a native plugin shared library (repeatable)");
-  console.log("  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)");
-  console.log("  --summary          Print JSON diagnostics summary on shutdown");
-  console.log("  -h, --help         Show this help");
-}
-
-function parseArgs(argv: readonly string[]): CliArgs {
-  let command: "run" | "dev" | "build" = "run";
-  let rootDir = process.cwd();
-  let entry: string | undefined;
-  let assetsDir: string | undefined;
-  let saveDir: string | undefined;
-  let title: string | undefined;
-  let width: number | undefined;
-  let height: number | undefined;
-  let frames: number | undefined;
-  let vsync = true;
-  let maxFps: number | undefined;
-  let printSummary = false;
-  let watchMode = false;
-  const plugins: string[] = [];
-
-  let i = 0;
-  if(argv[0] === "run") {
-    command = "run";
-    i = 1;
-  } else if(argv[0] === "dev") {
-    command = "dev";
-    watchMode = true;
-    i = 1;
-  } else if(argv[0] === "build") {
-    command = "build";
-    i = 1;
-  }
-
-  for(; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if(arg === "-h" || arg === "--help") {
-      printHelp();
-      process.exit(0);
-    } else if(arg === "--root" && i + 1 < argv.length) {
-      rootDir = resolve(argv[++i]!);
-    } else if(arg === "--entry" && i + 1 < argv.length) {
-      entry = argv[++i]!;
-    } else if(arg === "--assets" && i + 1 < argv.length) {
-      assetsDir = argv[++i]!;
-    } else if(arg === "--save-dir" && i + 1 < argv.length) {
-      saveDir = argv[++i]!;
-    } else if(arg === "--title" && i + 1 < argv.length) {
-      title = argv[++i]!;
-    } else if(arg === "--width" && i + 1 < argv.length) {
-      width = Number(argv[++i]!);
-    } else if(arg === "--height" && i + 1 < argv.length) {
-      height = Number(argv[++i]!);
-    } else if(arg === "--frames" && i + 1 < argv.length) {
-      frames = Number(argv[++i]!);
-    } else if(arg === "--no-vsync") {
-      vsync = false;
-    } else if(arg === "--max-fps" && i + 1 < argv.length) {
-      maxFps = Number(argv[++i]!);
-    } else if(arg === "--plugin" && i + 1 < argv.length) {
-      plugins.push(argv[++i]!);
-    } else if(arg === "--watch") {
-      watchMode = true;
-    } else if(arg === "--summary") {
-      printSummary = true;
-    } else {
-      console.error(`[partsandpatterns] Unknown argument: ${arg}`);
-      printHelp();
-      process.exit(1);
-    }
-  }
-
-  return {
-    command,
-    rootDir,
-    entry,
-    assetsDir,
-    saveDir,
-    title,
-    width,
-    height,
-    frames,
-    vsync,
-    maxFps,
-    plugins,
-    printSummary,
-    watch: watchMode
-  };
-}
-
-function resolveNativePluginPath(rootDir: string, spec: string): string {
-  const direct = resolve(rootDir, spec);
-  if(spec.startsWith(".") || spec.startsWith("/") || existsSync(direct)) {
-    return direct;
-  }
-
-  const req = createRequire(join(rootDir, "package.json"));
-  let pkgJsonPath: string | null = null;
-  try {
-    pkgJsonPath = req.resolve(`${spec}/package.json`);
-  } catch {
-    try {
-      let dir = dirname(req.resolve(spec));
-      while(true) {
-        const candidate = join(dir, "package.json");
-        if(existsSync(candidate)) {
-          pkgJsonPath = candidate;
-          break;
-        }
-        const parent = dirname(dir);
-        if(parent === dir) break;
-        dir = parent;
-      }
-    } catch {
-      pkgJsonPath = null;
-    }
-  }
-  if(!pkgJsonPath) {
-    throw new Error(`[partsandpatterns] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
-  }
-
-  const pkgDir = dirname(pkgJsonPath);
-  const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
-    partsAndPatterns?: { nativePlugin?: string | Record<string, string> }
-  };
-  const entry = pkg.partsAndPatterns?.nativePlugin;
-  let relLib: string | undefined;
-  if(typeof entry === "string") {
-    relLib = entry;
-  } else if(entry && typeof entry === "object") {
-    relLib = entry[process.platform];
-  }
-  if(!relLib) {
-    throw new Error(
-      `[partsandpatterns] Package "${spec}" does not declare "partsAndPatterns.nativePlugin" for platform "${process.platform}" in package.json`
-    );
-  }
-  const resolved = resolve(pkgDir, relLib);
-  if(!existsSync(resolved)) {
-    throw new Error(
-      `[partsandpatterns] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
-    );
-  }
-  return resolved;
+  console.log(formatHelpText());
 }
 
 async function loadProjectConfig(rootDir: string): Promise<PartsAndPatternsConfig> {
@@ -238,8 +74,125 @@ function readPackageName(rootDir: string): string | undefined {
   }
 }
 
+function signalExitCode(signal: NodeJS.Signals): number {
+  if(signal === "SIGINT") return 130;
+  if(signal === "SIGTERM") return 143;
+  return 1;
+}
+
+async function runHostProcess(
+  hostBin: string,
+  hostArgs: readonly string[],
+  cwd: string,
+  onSignalCleanup?: () => void
+): Promise<number> {
+  return await new Promise<number>(resolveExit => {
+    let settled = false;
+    let receivedSignal: NodeJS.Signals | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let child: ChildProcess;
+
+    function finish(code: number): void {
+      if(settled) return;
+      settled = true;
+      if(killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      process.off("SIGINT", onSigInt);
+      process.off("SIGTERM", onSigTerm);
+      resolveExit(code);
+    }
+
+    function handleSignal(sig: NodeJS.Signals): void {
+      if(receivedSignal) return;
+      receivedSignal = sig;
+      if(onSignalCleanup) {
+        try {
+          onSignalCleanup();
+        } catch {
+          // Best-effort cleanup before child exits
+        }
+      }
+      if(child && child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill(sig);
+        } catch {
+          // Ignore ESRCH if child already exited
+        }
+        killTimer = setTimeout(() => {
+          if(!settled && child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Ignore if already exited
+            }
+          }
+        }, 2000);
+        killTimer.unref();
+      } else {
+        finish(signalExitCode(sig));
+      }
+    }
+
+    function onSigInt(): void {
+      handleSignal("SIGINT");
+    }
+
+    function onSigTerm(): void {
+      handleSignal("SIGTERM");
+    }
+
+    process.on("SIGINT", onSigInt);
+    process.on("SIGTERM", onSigTerm);
+
+    try {
+      child = spawn(hostBin, hostArgs, { cwd, stdio: "inherit" });
+    } catch (err) {
+      console.error("[partsandpatterns] Failed to launch native host:", err);
+      finish(1);
+      return;
+    }
+
+    child.on("error", err => {
+      console.error("[partsandpatterns] Failed to launch native host:", err);
+      finish(1);
+    });
+
+    child.on("exit", (code, sig) => {
+      if(receivedSignal) {
+        finish(signalExitCode(receivedSignal));
+      } else if(code !== null) {
+        finish(code);
+      } else if(sig) {
+        finish(signalExitCode(sig));
+      } else {
+        finish(1);
+      }
+    });
+  });
+}
+
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  let parsed;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    if(err instanceof CliUsageError) {
+      console.error(`[partsandpatterns] ${err.message}`);
+      printHelp();
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
+  }
+
+  if(parsed.help) {
+    printHelp();
+    return;
+  }
+
+  const args = parsed.args;
   const config = await loadProjectConfig(args.rootDir);
 
   const entryRel = args.entry ?? config.entry ?? "src/main.ts";
@@ -247,12 +200,24 @@ async function main(): Promise<void> {
   if(!existsSync(entryAbs)) {
     console.error(`[partsandpatterns] Entrypoint not found: ${entryAbs}`);
     console.error(`[partsandpatterns] Create "${entryRel}" with \`export default createGame()...\` or set \`entry\` in partsandpatterns.config.ts.`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   const title = args.title ?? config.title ?? readPackageName(args.rootDir) ?? "partsandpatterns";
-  const width = args.width ?? config.width ?? 1280;
-  const height = args.height ?? config.height ?? 720;
+  let width: number;
+  let height: number;
+  try {
+    width = validatePositiveInt(args.width ?? config.width ?? 1280, "width");
+    height = validatePositiveInt(args.height ?? config.height ?? 720, "height");
+  } catch (err) {
+    if(err instanceof CliUsageError) {
+      console.error(`[partsandpatterns] ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
+  }
   const assetsDir = resolve(args.rootDir, args.assetsDir ?? config.assetsDir ?? "assets");
   const saveDir = resolve(args.rootDir, args.saveDir ?? config.saveDir ?? ".partsandpatterns-save");
   const plugins = [...(config.plugins ?? []), ...args.plugins];
@@ -271,49 +236,34 @@ async function main(): Promise<void> {
   const diagImport = args.watch ? "partsandpatterns/diagnostics" : diagModulePath;
   const renderImport = args.watch ? "partsandpatterns/render" : renderModulePath;
 
-  const bootstrapSource = `import * as entryModule from ${JSON.stringify(entryAbs)};
-import { mountNativeApp } from ${JSON.stringify(appImport)};
-import { Diagnostics } from ${JSON.stringify(diagImport)};
-import { RenderBackendResource } from ${JSON.stringify(renderImport)};
-
-const game = entryModule.default;
-if(!game || typeof game !== "object" || typeof game.start !== "function" || typeof game.frame !== "function") {
-  throw new Error(
-    "Invalid partsandpatterns entrypoint (${entryRel}): module must default-export a Game instance created with createGame()."
-  );
-}
-
-const hooks = mountNativeApp(game);
-${args.printSummary ? `
-const origShutdown = hooks.onShutdown;
-let framesRun = 0;
-const origFrame = hooks.onFrame;
-hooks.onFrame = (dt, events) => {
-  framesRun++;
-  origFrame(dt, events);
-};
-hooks.onShutdown = () => {
-  const active = hooks.getActiveGame();
-  const diag = active.world.getResource(Diagnostics);
-  const backend = active.world.getResource(RenderBackendResource);
-  origShutdown();
-  console.log(JSON.stringify({
-    entry: ${JSON.stringify(entryRel)},
-    backend: backend ? backend.name : "none",
-    frames: framesRun,
-    entities: diag ? diag.entityCount : active.world.entityCount,
-    drawCalls: diag ? diag.drawCalls : 0,
-    triangles: diag ? diag.triangles : 0
-  }));
-};
-` : ""}
-`;
+  const bootstrapSource = createBootstrapSource({
+    entryAbs,
+    entryRel,
+    appImport,
+    diagImport,
+    renderImport,
+    printSummary: args.printSummary
+  });
 
   const bootstrapFile = join(outDir, "__partsandpatterns_bootstrap.ts");
   const bundleName = args.command === "build" ? "game.js" : "game.bundle.js";
   const bundlePath = join(outDir, bundleName);
 
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
+
+  const watchers: FSWatcher[] = [];
+  let rebuildQueue: SerializedRebuildQueue | null = null;
+
+  function closeWatchers(): void {
+    while(watchers.length > 0) {
+      const w = watchers.pop()!;
+      try {
+        w.close();
+      } catch {
+        // Ignore already-closed watcher
+      }
+    }
+  }
 
   try {
     const devModules = args.watch ? readDevRuntimeModules(resolve(coreSrcDir, "..")) : null;
@@ -366,7 +316,8 @@ hooks.onShutdown = () => {
       }
     } catch (err) {
       console.error("[partsandpatterns] Failed to compile TypeScript entrypoint:", err);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     if(args.command === "build") {
@@ -399,11 +350,8 @@ hooks.onShutdown = () => {
     }
 
     if(!devModules) {
-      const proc = spawnSync(hostBin, hostArgs, {
-        cwd: args.rootDir,
-        stdio: "inherit"
-      });
-      process.exit(proc.status ?? 1);
+      process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir);
+      return;
     }
 
     // Dev watch mode: watch src/ and assets/ and push live hot-reloads to the running host
@@ -435,48 +383,55 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
     );
     hostArgs.push("--reload-bundle", reloadBundle, "--asset-signal", assetSignal);
 
-    const watchers: FSWatcher[] = [];
-    let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
     const srcDir = dirname(entryAbs);
+    rebuildQueue = createSerializedRebuildQueue({
+      targetPath: reloadBundle,
+      debounceMs: 80,
+      runBuild: async tempOutPath => {
+        await esbuild({
+          entryPoints: [reloadBootstrap],
+          bundle: true,
+          platform: "browser",
+          format: "iife",
+          target: "es2022",
+          outfile: tempOutPath,
+          absWorkingDir: args.rootDir,
+          logLevel: "silent",
+          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
+        });
+      },
+      onError: err => {
+        console.error("[partsandpatterns:hot-reload] Rebuild failed:", err);
+      }
+    });
+
     if(existsSync(srcDir)) {
       watchers.push(
         watch(srcDir, { recursive: true }, () => {
-          if(rebuildTimer) clearTimeout(rebuildTimer);
-          rebuildTimer = setTimeout(() => {
-            void esbuild({
-              entryPoints: [reloadBootstrap],
-              bundle: true,
-              platform: "browser",
-              format: "iife",
-              target: "es2022",
-              outfile: reloadBundle,
-              absWorkingDir: args.rootDir,
-              logLevel: "silent",
-              plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
-            }).catch(err => {
-              console.error("[partsandpatterns:hot-reload] Rebuild failed:", err);
-            });
-          }, 80);
+          rebuildQueue?.schedule();
         })
       );
     }
     if(existsSync(assetsDir)) {
+      const assetWriter = createAssetSignalWriter(assetSignal);
       watchers.push(
         watch(assetsDir, { recursive: true }, (_evt, filename) => {
           if(!filename) return;
           const rel = relative(assetsDir, join(assetsDir, String(filename))).replaceAll("\\", "/");
-          writeFileSync(assetSignal, rel, "utf8");
+          assetWriter.notify(rel);
         })
       );
     }
 
-    const exitCode = await new Promise<number>(resolveExit => {
-      const child = spawn(hostBin, hostArgs, { cwd: args.rootDir, stdio: "inherit" });
-      child.on("exit", code => resolveExit(code ?? 1));
+    process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir, () => {
+      closeWatchers();
+      void rebuildQueue?.stop();
     });
-    for(const w of watchers) w.close();
-    process.exit(exitCode);
   } finally {
+    closeWatchers();
+    if(rebuildQueue) {
+      await rebuildQueue.stop();
+    }
     if(args.command !== "build") {
       rmSync(outDir, { recursive: true, force: true });
     }

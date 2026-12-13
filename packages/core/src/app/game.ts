@@ -11,6 +11,7 @@ import { FixedClock, FixedTime, RealClock, RealTime, Time, VirtualClock } from "
 import { ErrorHandler, isDevOverlayHandler, type ErrorHandlerFn, type ErrorSource } from "./errors.ts";
 import { EventReader, Events, EventWriter, type EventToken } from "./events.ts";
 import { Fibers, FiberScheduler } from "./fibers.ts";
+import { buildScheduleSystemKeys, serializeScheduleSetConfigs, serializeSystemSignature } from "./reload-signature.ts";
 import { NextState, State, type RunCondition, type StateDef } from "./state.ts";
 import {
   analyzeSystemAccess,
@@ -408,35 +409,44 @@ export class Game {
   }
 
   /**
-   * Returns true when `nextGame` has structural changes (Startup system edits or
-   * added/removed user systems) that require a clean World reset rather than an
-   * in-place system handler swap.
+   * Returns true when `nextGame` has structural changes (Startup system edits,
+   * added/removed user systems, or changed params/conditions/ordering) that
+   * require a clean World reset rather than an in-place system handler swap.
    */
   needsFullResetOnReload(nextGame: Game): boolean {
-    const startupKeys: ScheduleKey[] = [PreStartup, Startup, PostStartup];
-    for(let k = 0; k < startupKeys.length; k++) {
-      const key = startupKeys[k]!;
+    const startupKeys = new Set<ScheduleKey>([PreStartup, Startup, PostStartup]);
+    const allSchedules = new Set<ScheduleKey>([
+      ...startupKeys,
+      ...this.rawSchedules.keys(),
+      ...nextGame.rawSchedules.keys(),
+      ...this.scheduleSetConfigs.keys(),
+      ...nextGame.scheduleSetConfigs.keys()
+    ]);
+
+    for(const key of allSchedules) {
       const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.featureSystemIds.has(s.id));
       const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.featureSystemIds.has(s.id));
       if(currUser.length !== nextUser.length) return true;
+
+      const currKeys = buildScheduleSystemKeys(currUser);
+      const nextKeys = buildScheduleSystemKeys(nextUser);
+      const isStartup = startupKeys.has(key);
+
       for(let i = 0; i < currUser.length; i++) {
-        if(currUser[i]!.name !== nextUser[i]!.name || currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {
+        if(currKeys.orderedKeys[i] !== nextKeys.orderedKeys[i]) return true;
+        if(serializeSystemSignature(currUser[i]!, currKeys) !== serializeSystemSignature(nextUser[i]!, nextKeys)) {
+          return true;
+        }
+        if(isStartup && currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {
           return true;
         }
       }
+
+      const currSetSig = serializeScheduleSetConfigs(this.scheduleSetConfigs.get(key), currKeys);
+      const nextSetSig = serializeScheduleSetConfigs(nextGame.scheduleSetConfigs.get(key), nextKeys);
+      if(currSetSig !== nextSetSig) return true;
     }
 
-    // Check if any non-startup schedule added/removed user systems
-    const allSchedules = new Set<ScheduleKey>([...this.rawSchedules.keys(), ...nextGame.rawSchedules.keys()]);
-    for(const key of allSchedules) {
-      if(key === PreStartup || key === Startup || key === PostStartup) continue;
-      const currUser = (this.rawSchedules.get(key) ?? []).filter(s => !this.featureSystemIds.has(s.id));
-      const nextUser = (nextGame.rawSchedules.get(key) ?? []).filter(s => !nextGame.featureSystemIds.has(s.id));
-      if(currUser.length !== nextUser.length) return true;
-      for(let i = 0; i < currUser.length; i++) {
-        if(currUser[i]!.name !== nextUser[i]!.name) return true;
-      }
-    }
     return false;
   }
 
@@ -452,15 +462,19 @@ export class Game {
 
     let swappedSystems = 0;
     for(const [schedule, compiledList] of this.compiledSchedules) {
-      const nextList = (nextGame.rawSchedules.get(schedule) ?? []).filter(
+      const currUser = (this.rawSchedules.get(schedule) ?? []).filter(
+        s => !this.featureSystemIds.has(s.id)
+      );
+      const nextUser = (nextGame.rawSchedules.get(schedule) ?? []).filter(
         s => !nextGame.featureSystemIds.has(s.id)
       );
-      if(nextList.length === 0) continue;
+      if(currUser.length === 0 || nextUser.length === 0) continue;
 
-      const nextByName = new Map<string, SystemDef<any>>();
-      for(let i = 0; i < nextList.length; i++) {
-        const s = nextList[i]!;
-        nextByName.set(s.name, s);
+      const currKeys = buildScheduleSystemKeys(currUser);
+      const nextKeys = buildScheduleSystemKeys(nextUser);
+      const nextByKey = new Map<string, SystemDef<any>>();
+      for(let i = 0; i < nextUser.length; i++) {
+        nextByKey.set(nextKeys.orderedKeys[i]!, nextUser[i]!);
       }
 
       for(let i = 0; i < compiledList.length; i++) {
@@ -468,7 +482,8 @@ export class Game {
         // Never overwrite engine plugin systems (they close over their own Game.world)
         if(this.featureSystemIds.has(compiled.def.id)) continue;
 
-        const replacement = nextByName.get(compiled.def.name);
+        const key = currKeys.keysById.get(compiled.def.id);
+        const replacement = key !== undefined ? nextByKey.get(key) : undefined;
         if(replacement) {
           (compiled.def as { run: (resolved: any) => void }).run = replacement.run;
           swappedSystems++;

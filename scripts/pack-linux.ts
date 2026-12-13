@@ -50,7 +50,10 @@ try {
     bin: { partsandpatterns: "./bin/partsandpatterns" },
     exports: core.exports,
     imports: { "#native-host": "./native-runtime/src/index.ts" },
-    dependencies: { esbuild: core.dependencies.esbuild },
+    dependencies: {
+      esbuild: core.dependencies.esbuild,
+      typescript: core.dependencies.typescript
+    },
     os: ["linux"],
     cpu: ["x64"],
     libc: ["glibc"]
