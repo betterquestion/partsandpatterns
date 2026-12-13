@@ -81,4 +81,53 @@ describe("partsandpatterns/math", () => {
     const ray = new Ray([0, 0, 0], [0, 0, -2]);
     expect(ray.at(3).equals([0, 0, -3], 1e-5)).toBe(true);
   });
+
+  it("handles degenerate lookAt and lookRotation when forward is parallel or anti-parallel to up", () => {
+    const cases: Array<{ eye: [number, number, number], target: [number, number, number], up: [number, number, number] }> = [
+      { eye: [3, 4, 5], target: [3, 14, 5], up: [0, 1, 0] }, // straight +Y (parallel to up)
+      { eye: [3, 14, 5], target: [3, 4, 5], up: [0, 1, 0] }, // straight -Y (anti-parallel to up)
+      { eye: [1, 2, 3], target: [1 + 1e-6, 12, 3], up: [0, 1, 0] }, // nearly parallel
+      { eye: [-2, 5, 7], target: [-2, 5, 17], up: [0, 0, 1] }, // parallel along +Z
+      { eye: [4, -3, 2], target: [4, -3, -8], up: [0, 0, 0] } // zero up vector
+    ];
+
+    for(const { eye, target, up } of cases) {
+      const forward = new Vec3(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]);
+      const dist = forward.length();
+      const expectedForward = forward.normalize();
+
+      const view = Mat4.lookAt(eye, target, up);
+      for(let i = 0; i < 16; i++) {
+        expect(Number.isFinite(view.data[i]!)).toBe(true);
+      }
+
+      // Eye maps to origin in view space (translation preserved), target maps to (0, 0, -dist)
+      expect(view.transformPoint(eye).equals([0, 0, 0], 1e-4)).toBe(true);
+      expect(view.transformPoint(target).equals([0, 0, -dist], 1e-4)).toBe(true);
+
+      // Upper-left 3x3 is orthonormal and right-handed (det = +1)
+      const d = view.data;
+      const r0 = new Vec3(d[0]!, d[4]!, d[8]!);
+      const r1 = new Vec3(d[1]!, d[5]!, d[9]!);
+      const r2 = new Vec3(d[2]!, d[6]!, d[10]!);
+      expect(r0.length()).toBeCloseTo(1, 5);
+      expect(r1.length()).toBeCloseTo(1, 5);
+      expect(r2.length()).toBeCloseTo(1, 5);
+      expect(r0.dot(r1)).toBeCloseTo(0, 5);
+      expect(r0.dot(r2)).toBeCloseTo(0, 5);
+      expect(r1.dot(r2)).toBeCloseTo(0, 5);
+      expect(r0.cross(r1).dot(r2)).toBeCloseTo(1, 5);
+
+      // Quat.lookRotation aligns -Z with normalized forward and produces a unit quaternion
+      const q = Quat.lookRotation(forward, up);
+      expect(Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z) && Number.isFinite(q.w)).toBe(true);
+      expect(q.length()).toBeCloseTo(1, 5);
+      expect(q.rotateVec3([0, 0, -1]).equals(expectedForward, 1e-4)).toBe(true);
+
+      const qx = q.rotateVec3([1, 0, 0]);
+      const qy = q.rotateVec3([0, 1, 0]);
+      const qz = q.rotateVec3([0, 0, 1]);
+      expect(qx.cross(qy).dot(qz)).toBeCloseTo(1, 5);
+    }
+  });
 });

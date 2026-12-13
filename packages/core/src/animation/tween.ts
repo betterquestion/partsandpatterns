@@ -27,15 +27,22 @@ export function* tween(
   }
 
   let elapsed = 0;
+  let lastRealElapsed = options.realtime ? ctx.resource(RealTime).elapsed : 0;
   apply(ease(0));
 
   while(elapsed < duration) {
     yield* ctx.nextFrame();
-    const dt = options.realtime
-      ? ctx.resource(RealTime).delta
-      : ctx.schedule === FixedUpdate
-        ? ctx.resource(FixedTime).dt
-        : ctx.resource(Time).delta;
+    let dt: number;
+    if(options.realtime) {
+      const realNow = ctx.resource(RealTime).elapsed;
+      dt = Math.max(0, realNow - lastRealElapsed);
+      lastRealElapsed = realNow;
+    } else if(ctx.schedule === FixedUpdate) {
+      dt = ctx.resource(FixedTime).dt;
+    } else {
+      dt = ctx.resource(Time).delta;
+    }
+    if(dt <= 0) continue;
     elapsed += dt;
     const u = clamp01(elapsed / duration);
     apply(ease(u));

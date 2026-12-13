@@ -140,18 +140,32 @@ export class Quat {
     zy /= zLen;
     zz /= zLen;
 
-    const ux = readVec3X(up);
-    const uy = readVec3Y(up);
-    const uz = readVec3Z(up);
+    let ux = readVec3X(up);
+    let uy = readVec3Y(up);
+    let uz = readVec3Z(up);
+    const uLen = Math.hypot(ux, uy, uz);
+    if(uLen > 0) {
+      ux /= uLen;
+      uy /= uLen;
+      uz /= uLen;
+    }
+    if(uLen === 0 || Math.abs(ux * zx + uy * zy + uz * zz) > 0.9999) {
+      if(Math.abs(zy) < 0.9) {
+        ux = 0;
+        uy = 1;
+        uz = 0;
+      } else {
+        ux = 0;
+        uy = 0;
+        uz = 1;
+      }
+    }
 
     // x = normalize(cross(up, z))
     let xx = uy * zz - uz * zy;
     let xy = uz * zx - ux * zz;
     let xz = ux * zy - uy * zx;
     const xLen = Math.hypot(xx, xy, xz);
-    if(xLen === 0) {
-      return out.set(0, 0, 0, 1);
-    }
     xx /= xLen;
     xy /= xLen;
     xz /= xLen;
