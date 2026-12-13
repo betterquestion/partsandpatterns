@@ -1,55 +1,65 @@
 import { readFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import type { Loader, Plugin as EsbuildPlugin } from "esbuild";
+import ts from "typescript";
 
-const DEV_BIND_DECL_RE =
-  /^(\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)(Component\.(?:Struct|Tag|Relation)|defineResource|defineEvent|defineAssetType|defineSystemSet|fiberSlot|state)(\s*(?:<[^>]*>)?\s*\()/gm;
+const DEV_IDENTITY_CALLS = new Set([
+  "defineResource",
+  "defineEvent",
+  "defineAssetType",
+  "defineSystemSet",
+  "fiberSlot",
+  "state"
+]);
 
-/**
- * Find the matching closing parenthesis for the `(` at `openParenIdx`, skipping
- * strings, template literals, and comments.
- */
-function findMatchingParen(src: string, openParenIdx: number): number {
-  let depth = 0;
-  let i = openParenIdx;
-  while(i < src.length) {
-    const ch = src[i]!;
-    if(ch === "'" || ch === "\"" || ch === "`") {
-      const quote = ch;
-      i++;
-      while(i < src.length) {
-        if(src[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if(src[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if(ch === "/" && src[i + 1] === "/") {
-      i += 2;
-      while(i < src.length && src[i] !== "\n") i++;
-      continue;
-    }
-    if(ch === "/" && src[i + 1] === "*") {
-      i += 2;
-      while(i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    if(ch === "(") {
-      depth++;
-    } else if(ch === ")") {
-      depth--;
-      if(depth === 0) return i;
-    }
-    i++;
+const COMPONENT_FACTORY_METHODS = new Set([
+  "Struct",
+  "Tag",
+  "Relation"
+]);
+
+function scriptKindForPath(filePath: string): ts.ScriptKind {
+  const ext = extname(filePath).toLowerCase();
+  if(ext === ".tsx") return ts.ScriptKind.TSX;
+  if(ext === ".jsx") return ts.ScriptKind.JSX;
+  if(ext === ".js" || ext === ".mjs" || ext === ".cjs") return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+function isDevIdentityCall(node: ts.Expression): node is ts.CallExpression {
+  if(!ts.isCallExpression(node)) return false;
+  const callee = node.expression;
+  if(ts.isIdentifier(callee)) {
+    return DEV_IDENTITY_CALLS.has(callee.text);
   }
-  return -1;
+  if(ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+    return callee.expression.text === "Component" && COMPONENT_FACTORY_METHODS.has(callee.name.text);
+  }
+  return false;
+}
+
+function unwrapDevIdentityCall(node: ts.Expression): ts.CallExpression | null {
+  let current: ts.Expression = node;
+  while(true) {
+    if(
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
+      continue;
+    }
+    break;
+  }
+  return isDevIdentityCall(current) ? current : null;
+}
+
+export function isPathWithinDir(filePath: string, dirPath: string): boolean {
+  const normFile = filePath.replaceAll("\\", "/");
+  const normDir = dirPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  if(normDir.length === 0) return normFile.startsWith("/");
+  return normFile === normDir || normFile.startsWith(`${normDir}/`);
 }
 
 /**
@@ -60,30 +70,44 @@ function findMatchingParen(src: string, openParenIdx: number): number {
  */
 export function devTransformUserSource(source: string, relFile: string): string {
   const normalizedFile = relFile.replaceAll("\\", "/");
-  let out = "";
-  let cursor = 0;
+  const sf = ts.createSourceFile(
+    normalizedFile,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindForPath(normalizedFile)
+  );
 
-  DEV_BIND_DECL_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while((match = DEV_BIND_DECL_RE.exec(source)) !== null) {
-    const fullStart = match.index;
-    const prefix = match[1]!;
-    const varName = match[2]!;
-    const callExprStart = fullStart + prefix.length;
-    const openParenIdx = fullStart + match[0].length - 1;
-    const closeParenIdx = findMatchingParen(source, openParenIdx);
-    if(closeParenIdx === -1) continue;
+  const edits: Array<{ start: number, end: number, replacement: string }> = [];
 
-    const callExpr = source.slice(callExprStart, closeParenIdx + 1);
-    const key = `${normalizedFile}#${varName}`;
+  for(const stmt of sf.statements) {
+    if(!ts.isVariableStatement(stmt)) continue;
+    for(const decl of stmt.declarationList.declarations) {
+      if(!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      const callNode = unwrapDevIdentityCall(decl.initializer);
+      if(!callNode) continue;
 
-    out += source.slice(cursor, callExprStart);
-    out += `globalThis.__partsandpatternsDevBind(${JSON.stringify(key)}, () => ${callExpr})`;
-    cursor = closeParenIdx + 1;
-    DEV_BIND_DECL_RE.lastIndex = cursor;
+      const start = callNode.getStart(sf);
+      const end = callNode.getEnd();
+      const callExpr = source.slice(start, end);
+      const key = `${normalizedFile}#${decl.name.text}`;
+      edits.push({
+        start,
+        end,
+        replacement: `globalThis.__partsandpatternsDevBind(${JSON.stringify(key)}, () => ${callExpr})`
+      });
+    }
   }
 
-  if(cursor === 0) return source;
+  if(edits.length === 0) return source;
+
+  let out = "";
+  let cursor = 0;
+  for(const edit of edits) {
+    out += source.slice(cursor, edit.start);
+    out += edit.replacement;
+    cursor = edit.end;
+  }
   out += source.slice(cursor);
   return out;
 }
@@ -183,9 +207,6 @@ export function createDevEsbuildPlugins(
   coreSrcDir: string,
   modules: ReadonlyMap<string, string>
 ): EsbuildPlugin[] {
-  const normCore = coreSrcDir.replaceAll("\\", "/");
-  const normRoot = rootDir.replaceAll("\\", "/");
-
   const plugins: EsbuildPlugin[] = [{
     name: "partsandpatterns-shared-runtime",
     setup(build) {
@@ -209,8 +230,8 @@ export function createDevEsbuildPlugins(
         const normPath = args.path.replaceAll("\\", "/");
         if(
           normPath.includes("/node_modules/") ||
-          normPath.startsWith(normCore) ||
-          !normPath.startsWith(normRoot)
+          isPathWithinDir(normPath, coreSrcDir) ||
+          !isPathWithinDir(normPath, rootDir)
         ) {
           return null;
         }

@@ -245,19 +245,40 @@ describe("partsandpatterns/animation", () => {
       parents: new Int32Array([2, 0, -1]),
       inverseBindMatrices: ibm3,
       restPositions: new Float32Array([
-        0, 2, 0, // joint 0 (mid)
-        0, 3, 0, // joint 1 (tip)
-        10, 0, 0 // joint 2 (root)
+        0,
+        2,
+        0, // joint 0 (mid)
+        0,
+        3,
+        0, // joint 1 (tip)
+        10,
+        0,
+        0 // joint 2 (root)
       ]),
       restRotations: new Float32Array([
-        0, 0, 0, 1,
-        0, 0, 0, 1,
-        0, 0, 0, 1
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
       ]),
       restScales: new Float32Array([
-        1, 1, 1,
-        1, 1, 1,
-        1, 1, 1
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
       ])
     };
 

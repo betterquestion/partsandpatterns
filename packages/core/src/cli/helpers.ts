@@ -1,0 +1,430 @@
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+
+export interface CliArgs {
+  readonly command: "run" | "dev" | "build",
+  readonly rootDir: string,
+  readonly entry?: string,
+  readonly assetsDir?: string,
+  readonly saveDir?: string,
+  readonly title?: string,
+  readonly width?: number,
+  readonly height?: number,
+  readonly frames?: number,
+  readonly vsync: boolean,
+  readonly maxFps?: number,
+  readonly plugins: string[],
+  readonly printSummary: boolean,
+  readonly watch: boolean
+}
+
+export type CliParseResult =
+  | { readonly help: true }
+  | { readonly help: false, readonly args: CliArgs };
+
+export class CliUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CliUsageError";
+  }
+}
+
+export function formatHelpText(): string {
+  return [
+    "Usage: partsandpatterns [run|dev|build] [options]",
+    "",
+    "Options:",
+    "  --root <dir>       Project root directory (default: cwd)",
+    "  --entry <file>     Entrypoint file default-exporting a Game (default: src/main.ts)",
+    "  --assets <dir>     Assets directory (default: assets)",
+    "  --save-dir <dir>   Save-data directory (default: .partsandpatterns-save)",
+    "  --title <title>    Window title",
+    "  --width <px>       Window width (default: 1280)",
+    "  --height <px>      Window height (default: 720)",
+    "  --frames <n>       Exit after N frames (useful for headless/CI runs)",
+    "  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)",
+    "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
+    "  --plugin <path>    Load a native plugin shared library (repeatable)",
+    "  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)",
+    "  --summary          Print JSON diagnostics summary on shutdown",
+    "  -h, --help         Show this help"
+  ].join("\n");
+}
+
+function requireFlagValue(argv: readonly string[], index: number, flag: string): string {
+  if(index + 1 >= argv.length) {
+    throw new CliUsageError(`Missing value for ${flag}`);
+  }
+  return argv[index + 1]!;
+}
+
+export function validatePositiveInt(value: unknown, label: string): number {
+  if(typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+    throw new CliUsageError(`Invalid value for ${label}: ${JSON.stringify(value)} (expected a positive integer)`);
+  }
+  return value;
+}
+
+function parsePositiveIntFlag(raw: string, flag: string): number {
+  const trimmed = raw.trim();
+  if(trimmed.length === 0) {
+    throw new CliUsageError(`Invalid value for ${flag}: "${raw}" (expected a positive integer)`);
+  }
+  const num = Number(trimmed);
+  if(!Number.isFinite(num) || !Number.isInteger(num) || num <= 0) {
+    throw new CliUsageError(`Invalid value for ${flag}: "${raw}" (expected a positive integer)`);
+  }
+  return num;
+}
+
+export function parseArgs(argv: readonly string[], cwd: string = process.cwd()): CliParseResult {
+  let command: "run" | "dev" | "build" = "run";
+  let rootDir = cwd;
+  let entry: string | undefined;
+  let assetsDir: string | undefined;
+  let saveDir: string | undefined;
+  let title: string | undefined;
+  let width: number | undefined;
+  let height: number | undefined;
+  let frames: number | undefined;
+  let vsync = true;
+  let maxFps: number | undefined;
+  let printSummary = false;
+  let watchMode = false;
+  const plugins: string[] = [];
+
+  let i = 0;
+  if(argv[0] === "run") {
+    command = "run";
+    i = 1;
+  } else if(argv[0] === "dev") {
+    command = "dev";
+    watchMode = true;
+    i = 1;
+  } else if(argv[0] === "build") {
+    command = "build";
+    i = 1;
+  }
+
+  for(; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if(arg === "-h" || arg === "--help") {
+      return { help: true };
+    } else if(arg === "--root") {
+      rootDir = resolve(cwd, requireFlagValue(argv, i, arg));
+      i++;
+    } else if(arg === "--entry") {
+      entry = requireFlagValue(argv, i, arg);
+      i++;
+    } else if(arg === "--assets") {
+      assetsDir = requireFlagValue(argv, i, arg);
+      i++;
+    } else if(arg === "--save-dir") {
+      saveDir = requireFlagValue(argv, i, arg);
+      i++;
+    } else if(arg === "--title") {
+      title = requireFlagValue(argv, i, arg);
+      i++;
+    } else if(arg === "--width") {
+      width = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
+      i++;
+    } else if(arg === "--height") {
+      height = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
+      i++;
+    } else if(arg === "--frames") {
+      frames = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
+      i++;
+    } else if(arg === "--no-vsync") {
+      vsync = false;
+    } else if(arg === "--max-fps") {
+      maxFps = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
+      i++;
+    } else if(arg === "--plugin") {
+      plugins.push(requireFlagValue(argv, i, arg));
+      i++;
+    } else if(arg === "--watch") {
+      watchMode = true;
+    } else if(arg === "--summary") {
+      printSummary = true;
+    } else {
+      throw new CliUsageError(`Unknown argument: ${arg}`);
+    }
+  }
+
+  return {
+    help: false,
+    args: {
+      command,
+      rootDir,
+      entry,
+      assetsDir,
+      saveDir,
+      title,
+      width,
+      height,
+      frames,
+      vsync,
+      maxFps,
+      plugins,
+      printSummary,
+      watch: watchMode
+    }
+  };
+}
+
+export function isWindowsAbsolutePath(spec: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith("\\\\");
+}
+
+export function resolveNativePluginPath(rootDir: string, spec: string): string {
+  if(isAbsolute(spec)) {
+    return resolve(rootDir, spec);
+  }
+  if(isWindowsAbsolutePath(spec)) {
+    return spec;
+  }
+  const direct = resolve(rootDir, spec);
+  if(spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("\\") || existsSync(direct)) {
+    return direct;
+  }
+
+  const req = createRequire(join(rootDir, "package.json"));
+  let pkgJsonPath: string | null = null;
+  try {
+    pkgJsonPath = req.resolve(`${spec}/package.json`);
+  } catch {
+    try {
+      let dir = dirname(req.resolve(spec));
+      while(true) {
+        const candidate = join(dir, "package.json");
+        if(existsSync(candidate)) {
+          pkgJsonPath = candidate;
+          break;
+        }
+        const parent = dirname(dir);
+        if(parent === dir) break;
+        dir = parent;
+      }
+    } catch {
+      pkgJsonPath = null;
+    }
+  }
+  if(!pkgJsonPath) {
+    throw new Error(`[partsandpatterns] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
+  }
+
+  const pkgDir = dirname(pkgJsonPath);
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
+    partsAndPatterns?: { nativePlugin?: string | Record<string, string> }
+  };
+  const entry = pkg.partsAndPatterns?.nativePlugin;
+  let relLib: string | undefined;
+  if(typeof entry === "string") {
+    relLib = entry;
+  } else if(entry && typeof entry === "object") {
+    relLib = entry[process.platform];
+  }
+  if(!relLib) {
+    throw new Error(
+      `[partsandpatterns] Package "${spec}" does not declare "partsAndPatterns.nativePlugin" for platform "${process.platform}" in package.json`
+    );
+  }
+  const resolved = resolve(pkgDir, relLib);
+  if(!existsSync(resolved)) {
+    throw new Error(
+      `[partsandpatterns] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
+    );
+  }
+  return resolved;
+}
+
+export interface BootstrapSourceOptions {
+  readonly entryAbs: string,
+  readonly entryRel: string,
+  readonly appImport: string,
+  readonly diagImport: string,
+  readonly renderImport: string,
+  readonly printSummary: boolean
+}
+
+export function createBootstrapSource(options: BootstrapSourceOptions): string {
+  const invalidEntryMessage = `Invalid partsandpatterns entrypoint (${options.entryRel}): module must default-export a Game instance created with createGame().`;
+  return `import * as entryModule from ${JSON.stringify(options.entryAbs)};
+import { mountNativeApp } from ${JSON.stringify(options.appImport)};
+import { Diagnostics } from ${JSON.stringify(options.diagImport)};
+import { RenderBackendResource } from ${JSON.stringify(options.renderImport)};
+
+const game = entryModule.default;
+if(!game || typeof game !== "object" || typeof game.start !== "function" || typeof game.frame !== "function") {
+  throw new Error(
+    ${JSON.stringify(invalidEntryMessage)}
+  );
+}
+
+const hooks = mountNativeApp(game);
+${options.printSummary ? `
+const origShutdown = hooks.onShutdown;
+let framesRun = 0;
+const origFrame = hooks.onFrame;
+hooks.onFrame = (dt, events) => {
+  framesRun++;
+  origFrame(dt, events);
+};
+hooks.onShutdown = () => {
+  const active = hooks.getActiveGame();
+  const diag = active.world.getResource(Diagnostics);
+  const backend = active.world.getResource(RenderBackendResource);
+  origShutdown();
+  console.log(JSON.stringify({
+    entry: ${JSON.stringify(options.entryRel)},
+    backend: backend ? backend.name : "none",
+    frames: framesRun,
+    entities: diag ? diag.entityCount : active.world.entityCount,
+    drawCalls: diag ? diag.drawCalls : 0,
+    triangles: diag ? diag.triangles : 0
+  }));
+};
+` : ""}
+`;
+}
+
+let atomicWriteCounter = 0;
+
+export function writeFileAtomic(targetPath: string, content: string): void {
+  const tmpPath = `${targetPath}.${process.pid}.${++atomicWriteCounter}.tmp`;
+  try {
+    writeFileSync(tmpPath, content, "utf8");
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+}
+
+export interface AssetSignalWriter {
+  notify(relPath: string): number | null,
+  readonly count: number
+}
+
+export function createAssetSignalWriter(signalPath: string): AssetSignalWriter {
+  let seq = 0;
+  const lines: string[] = [];
+
+  return {
+    get count() {
+      return seq;
+    },
+    notify(relPath: string): number | null {
+      const normalized = relPath.replaceAll("\\", "/").replace(/^\.\//, "");
+      if(
+        normalized.length === 0 ||
+        normalized.startsWith("/") ||
+        normalized.split("/").some(seg => seg === "..") ||
+        /[\r\n\0\t]/.test(normalized)
+      ) {
+        return null;
+      }
+      seq++;
+      lines.push(`${seq}\t${normalized}`);
+      writeFileAtomic(signalPath, `${lines.join("\n")}\n`);
+      return seq;
+    }
+  };
+}
+
+export interface SerializedRebuildQueueOptions {
+  readonly targetPath: string,
+  readonly debounceMs?: number,
+  readonly runBuild: (tempOutPath: string) => Promise<void>,
+  readonly onError?: (err: unknown) => void
+}
+
+export interface SerializedRebuildQueue {
+  schedule(): void,
+  triggerNow(): void,
+  stop(): Promise<void>,
+  waitForIdle(): Promise<void>
+}
+
+export function createSerializedRebuildQueue(options: SerializedRebuildQueueOptions): SerializedRebuildQueue {
+  const debounceMs = options.debounceMs ?? 80;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  let pending = false;
+  let stopped = false;
+  let buildSeq = 0;
+  let activeRun: Promise<void> | null = null;
+
+  async function drain(): Promise<void> {
+    running = true;
+    try {
+      while(!stopped) {
+        pending = false;
+        const tempOutPath = `${options.targetPath}.${process.pid}.${++buildSeq}.tmp.js`;
+        try {
+          await options.runBuild(tempOutPath);
+          if(!stopped && existsSync(tempOutPath)) {
+            renameSync(tempOutPath, options.targetPath);
+          } else {
+            rmSync(tempOutPath, { force: true });
+          }
+        } catch (err) {
+          rmSync(tempOutPath, { force: true });
+          if(!stopped && options.onError) {
+            options.onError(err);
+          }
+        }
+        if(!pending) break;
+      }
+    } finally {
+      running = false;
+      activeRun = null;
+    }
+  }
+
+  function triggerNow(): void {
+    if(stopped) return;
+    if(debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if(running) {
+      pending = true;
+      return;
+    }
+    activeRun = drain();
+  }
+
+  function schedule(): void {
+    if(stopped) return;
+    if(debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      triggerNow();
+    }, debounceMs);
+  }
+
+  async function waitForIdle(): Promise<void> {
+    while(activeRun) {
+      await activeRun;
+    }
+  }
+
+  async function stop(): Promise<void> {
+    stopped = true;
+    pending = false;
+    if(debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    await waitForIdle();
+  }
+
+  return {
+    schedule,
+    triggerNow,
+    stop,
+    waitForIdle
+  };
+}

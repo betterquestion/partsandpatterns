@@ -1,0 +1,371 @@
+import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveNativeHostArtifact } from "../src/native/index.ts";
+
+interface NativeAudioTestResult {
+  readonly sequentialPlaysSucceeded: number,
+  readonly activeVoicesAfterSequentialDrain: number,
+  readonly pauseFrameBefore: number,
+  readonly pauseFrameMid: number,
+  readonly pauseFrameAfterHold: number,
+  readonly pauseFrameAfterResume: number,
+  readonly stereoHardLeftPeakL: number,
+  readonly stereoHardLeftPeakR: number,
+  readonly stereoMovedRightPeakL: number,
+  readonly stereoMovedRightPeakR: number,
+  readonly stereoMovedFrameBefore: number,
+  readonly stereoMovedFrameAfter: number,
+  readonly stereoChunkRenders: number,
+  readonly multichannelPeakL: number,
+  readonly multichannelPeakR: number,
+  readonly loopDisabledFinished: boolean,
+  readonly recycledEntityVoiceSurvived: boolean
+}
+
+describe("partsandpatterns/audio native SDL3 mixer", () => {
+  it("reclaims >64 sequential one-shots, preserves pause position, updates live pan, clamps stereo pan, and downmixes multichannel audio", async () => {
+    const artifact = resolveNativeHostArtifact();
+    const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-audio-native-"));
+
+    try {
+      const entryTs = join(tmp, "audio_app.ts");
+      const bundleJs = join(tmp, "audio_app.bundle.js");
+      const coreSrc = join(import.meta.dir, "..", "src");
+
+      writeFileSync(
+        entryTs,
+        `
+import { createGame, mountNativeApp, Update, system } from "${join(coreSrc, "app", "index.ts")}";
+import { AssetFeature, AssetServer } from "${join(coreSrc, "assets", "index.ts")}";
+import {
+  AudioClip,
+  AudioFeature,
+  AudioPlayer,
+  createToneClip,
+  type NativeHostAudioBinding
+} from "${join(coreSrc, "audio", "index.ts")}";
+import { getNativeHostGlobal } from "${join(coreSrc, "platform", "index.ts")}";
+import { TransformFeature } from "${join(coreSrc, "transform", "index.ts")}";
+
+function getAudio(): NativeHostAudioBinding {
+  const host = getNativeHostGlobal() as (ReturnType<typeof getNativeHostGlobal> & { audio?: NativeHostAudioBinding }) | undefined;
+  if(!host?.audio || !host.audio.isAvailable()) {
+    throw new Error("Native SDL3 audio binding unavailable");
+  }
+  return host.audio;
+}
+
+let phase = 0;
+let phaseFrame = 0;
+let seqIndex = 0;
+let sequentialPlaysSucceeded = 0;
+let activeVoicesAfterSequentialDrain = -1;
+
+let pauseFrameBefore = -1;
+let pauseFrameMid = -1;
+let pauseFrameAfterHold = -1;
+let pauseFrameAfterResume = -1;
+
+let stereoHardLeftPeakL = -1;
+let stereoHardLeftPeakR = -1;
+let stereoMovedRightPeakL = -1;
+let stereoMovedRightPeakR = -1;
+let stereoMovedFrameBefore = -1;
+let stereoMovedFrameAfter = -1;
+let stereoChunkRenders = 0;
+
+let multichannelPeakL = -1;
+let multichannelPeakR = -1;
+
+let loopDisabledFinished = false;
+let recycledEntityVoiceSurvived = false;
+let recycledEntity = -1;
+let ecsClipHandle = 0;
+
+const SHORT_CLIP_ID = 9001;
+const LONG_MONO_CLIP_ID = 9002;
+const STEREO_DC_CLIP_ID = 9003;
+const QUAD_CLIP_ID = 9004;
+
+const PAUSE_VOICE_ID = 5001;
+const STEREO_VOICE_ID = 5002;
+const QUAD_VOICE_ID = 5003;
+const LOOP_VOICE_ID = 5004;
+
+const game = createGame({ mode: "release" })
+  .use(AssetFeature)
+  .use(TransformFeature)
+  .use(AudioFeature)
+  .addSystem(Update, system({ assets: AssetServer }, ({ assets }) => {
+    const audio = getAudio();
+
+    if(phase === 0) {
+      // Upload test clips directly to native mixer
+      const shortSamples = new Float32Array(240); // 5ms at 48kHz
+      shortSamples.fill(0.5);
+      audio.uploadClip(SHORT_CLIP_ID, shortSamples, 48000, 1);
+
+      const longMono = new Float32Array(48000 * 2); // 2s at 48kHz
+      for(let i = 0; i < longMono.length; i++) {
+        longMono[i] = Math.sin((i / 48000) * 440 * Math.PI * 2) * 0.5;
+      }
+      audio.uploadClip(LONG_MONO_CLIP_ID, longMono, 48000, 1);
+
+      const stereoDc = new Float32Array(48000 * 2 * 2); // 2s stereo constant 0.8
+      stereoDc.fill(0.8);
+      audio.uploadClip(STEREO_DC_CLIP_ID, stereoDc, 48000, 2);
+
+      const quadFrames = 48000;
+      const quadSamples = new Float32Array(quadFrames * 4);
+      for(let i = 0; i < quadFrames; i++) {
+        // Signal ONLY in rear channels (ch2=0.8, ch3=0.4)
+        quadSamples[i * 4 + 0] = 0.0;
+        quadSamples[i * 4 + 1] = 0.0;
+        quadSamples[i * 4 + 2] = 0.8;
+        quadSamples[i * 4 + 3] = 0.4;
+      }
+      audio.uploadClip(QUAD_CLIP_ID, quadSamples, 48000, 4);
+
+      ecsClipHandle = assets.add(AudioClip, createToneClip(440, 2.0));
+      phase = 1;
+      phaseFrame = 0;
+      return;
+    }
+
+    // Phase 1: >64 sequential one-shot plays without explicit stop()
+    if(phase === 1) {
+      if(seqIndex < 80) {
+        // Play in small batches and let SDL dummy driver drain between batches
+        if(seqIndex === 0 || (audio.getActiveVoiceCount?.() ?? 0) < 32) {
+          for(let b = 0; b < 8 && seqIndex < 80; b++) {
+            const ok = audio.play(1000 + seqIndex, SHORT_CLIP_ID, 0.5, 1.0, 0.0, false);
+            if(ok) sequentialPlaysSucceeded++;
+            seqIndex++;
+          }
+        }
+        return;
+      }
+      const active = audio.getActiveVoiceCount?.() ?? -1;
+      if(active === 0 || phaseFrame > 120) {
+        activeVoicesAfterSequentialDrain = active;
+        audio.play(PAUSE_VOICE_ID, LONG_MONO_CLIP_ID, 0.8, 1.0, 0.0, false);
+        phase = 2;
+        phaseFrame = 0;
+      }
+      phaseFrame++;
+      return;
+    }
+
+    // Phase 2: Wait for voice to advance, then pause
+    if(phase === 2) {
+      const diag = audio.getVoiceDiagnostics?.(PAUSE_VOICE_ID);
+      if(diag && diag.frameCursor > 512) {
+        audio.pauseVoice?.(PAUSE_VOICE_ID);
+        const afterPause = audio.getVoiceDiagnostics?.(PAUSE_VOICE_ID);
+        pauseFrameBefore = afterPause ? afterPause.frameCursor : -1;
+        phase = 3;
+        phaseFrame = 0;
+      }
+      phaseFrame++;
+      return;
+    }
+
+    // Phase 3: Hold paused for several frames and verify frameCursor stays frozen
+    if(phase === 3) {
+      phaseFrame++;
+      const diag = audio.getVoiceDiagnostics?.(PAUSE_VOICE_ID);
+      if(phaseFrame === 3 && diag) {
+        pauseFrameMid = diag.frameCursor;
+      }
+      if(phaseFrame >= 8 && diag) {
+        pauseFrameAfterHold = diag.frameCursor;
+        audio.resumeVoice?.(PAUSE_VOICE_ID);
+        phase = 4;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    // Phase 4: Verify resume continues advancing from paused position
+    if(phase === 4) {
+      phaseFrame++;
+      const diag = audio.getVoiceDiagnostics?.(PAUSE_VOICE_ID);
+      if(diag && diag.frameCursor > pauseFrameAfterHold + 256) {
+        pauseFrameAfterResume = diag.frameCursor;
+        audio.stop(PAUSE_VOICE_ID);
+        audio.play(STEREO_VOICE_ID, STEREO_DC_CLIP_ID, 1.0, 1.0, -1.0, true);
+        phase = 5;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    // Phase 5: Hard-left stereo pan (verify no +3dB boost) then move pan dynamically to hard-right
+    if(phase === 5) {
+      phaseFrame++;
+      const diag = audio.getVoiceDiagnostics?.(STEREO_VOICE_ID);
+      if(diag && diag.chunkRenders >= 2) {
+        stereoHardLeftPeakL = diag.lastPeakL;
+        stereoHardLeftPeakR = diag.lastPeakR;
+        stereoMovedFrameBefore = diag.frameCursor;
+        audio.updateVoice(STEREO_VOICE_ID, 1.0, 1.0, 1.0, true);
+        phase = 6;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    // Phase 6: Verify live pan update took effect without restarting voice
+    if(phase === 6) {
+      phaseFrame++;
+      const diag = audio.getVoiceDiagnostics?.(STEREO_VOICE_ID);
+      if(diag && diag.frameCursor > stereoMovedFrameBefore + 1024 && diag.lastPeakR > 0.5) {
+        stereoMovedRightPeakL = diag.lastPeakL;
+        stereoMovedRightPeakR = diag.lastPeakR;
+        stereoMovedFrameAfter = diag.frameCursor;
+        stereoChunkRenders = diag.chunkRenders;
+        audio.stop(STEREO_VOICE_ID);
+        audio.play(QUAD_VOICE_ID, QUAD_CLIP_ID, 1.0, 1.0, 0.0, false);
+        phase = 7;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    // Phase 7: Verify 4-channel downmix preserves rear channels without clipping
+    if(phase === 7) {
+      phaseFrame++;
+      const diag = audio.getVoiceDiagnostics?.(QUAD_VOICE_ID);
+      if(diag && diag.chunkRenders >= 1) {
+        multichannelPeakL = diag.lastPeakL;
+        multichannelPeakR = diag.lastPeakR;
+        audio.stop(QUAD_VOICE_ID);
+        audio.play(LOOP_VOICE_ID, SHORT_CLIP_ID, 0.5, 1.0, 0.0, true);
+        phase = 8;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    // Phase 8: Toggle loop=false on active looping voice and verify it finishes
+    if(phase === 8) {
+      phaseFrame++;
+      if(phaseFrame === 2) {
+        audio.updateVoice(LOOP_VOICE_ID, 0.5, 1.0, 0.0, false);
+      } else if(phaseFrame > 2 && !audio.isPlaying(LOOP_VOICE_ID)) {
+        loopDisabledFinished = true;
+        // Phase 9: Test ECS AudioFeature recycled entity on real NativeAudioBackend
+        const first = game.world.spawn(AudioPlayer({ clip: ecsClipHandle, mode: "loop" }));
+        recycledEntity = first;
+        phase = 9;
+        phaseFrame = 0;
+      }
+      return;
+    }
+
+    if(phase === 9) {
+      phaseFrame++;
+      if(phaseFrame === 2) {
+        game.world.despawn(recycledEntity);
+        recycledEntity = game.world.spawn(AudioPlayer({ clip: ecsClipHandle, mode: "loop" }));
+      } else if(phaseFrame === 5) {
+        recycledEntityVoiceSurvived = (audio.getActiveVoiceCount?.() ?? 0) >= 1 && game.world.alive(recycledEntity);
+        phase = 10;
+      }
+    }
+  }));
+
+const hooks = mountNativeApp(game);
+const origShutdown = hooks.onShutdown;
+hooks.onShutdown = () => {
+  origShutdown();
+  console.log(JSON.stringify({
+    sequentialPlaysSucceeded,
+    activeVoicesAfterSequentialDrain,
+    pauseFrameBefore,
+    pauseFrameMid,
+    pauseFrameAfterHold,
+    pauseFrameAfterResume,
+    stereoHardLeftPeakL,
+    stereoHardLeftPeakR,
+    stereoMovedRightPeakL,
+    stereoMovedRightPeakR,
+    stereoMovedFrameBefore,
+    stereoMovedFrameAfter,
+    stereoChunkRenders,
+    multichannelPeakL,
+    multichannelPeakR,
+    loopDisabledFinished,
+    recycledEntityVoiceSurvived
+  }));
+};
+`,
+        "utf8"
+      );
+
+      const buildRes = await Bun.build({
+        entrypoints: [entryTs],
+        outdir: tmp,
+        naming: "audio_app.bundle.js",
+        target: "browser",
+        format: "iife"
+      });
+      expect(buildRes.success).toBe(true);
+
+      const proc = Bun.spawnSync(
+        [artifact.path, "--width", "160", "--height", "120", "--frames", "180", "--max-fps", "200", "--app", bundleJs],
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            ...process.env,
+            SDL_VIDEODRIVER: "dummy",
+            SDL_AUDIODRIVER: "dummy",
+            SDL_AUDIO_DUMMY_TIMESCALE: "0.05"
+          }
+        }
+      );
+
+      const stderr = proc.stderr.toString("utf8");
+      const stdout = proc.stdout.toString("utf8").trim();
+      expect(proc.exitCode, `native host failed:\n${stderr}\nstdout:\n${stdout}`).toBe(0);
+
+      const lines = stdout.split("\n").filter(Boolean);
+      const result = JSON.parse(lines[lines.length - 1]!) as NativeAudioTestResult;
+
+      // 1. >64 sequential one-shot plays succeed and reclaim all voice slots
+      expect(result.sequentialPlaysSucceeded).toBe(80);
+      expect(result.activeVoicesAfterSequentialDrain).toBe(0);
+
+      // 2. Pause preserves frameCursor and resume advances from that exact cursor
+      expect(result.pauseFrameBefore).toBeGreaterThan(512);
+      expect(result.pauseFrameMid).toBe(result.pauseFrameBefore);
+      expect(result.pauseFrameAfterHold).toBe(result.pauseFrameBefore);
+      expect(result.pauseFrameAfterResume).toBeGreaterThan(result.pauseFrameAfterHold);
+
+      // 3. Stereo hard pan has no +3dB boost (<= 0.8, not 0.8 * sqrt(2) = 1.13)
+      expect(result.stereoHardLeftPeakL).toBeCloseTo(0.8, 2);
+      expect(result.stereoHardLeftPeakR).toBeCloseTo(0.0, 2);
+
+      // 4. Moving pan dynamically shifts output L -> R while continuing playback
+      expect(result.stereoMovedRightPeakL).toBeCloseTo(0.0, 2);
+      expect(result.stereoMovedRightPeakR).toBeCloseTo(0.8, 2);
+      expect(result.stereoMovedFrameAfter).toBeGreaterThan(result.stereoMovedFrameBefore);
+      expect(result.stereoChunkRenders).toBeGreaterThan(2);
+
+      // 5. Multichannel (4ch) downmix preserves rear channels [0, 0, 0.8, 0.4] -> [0.4, 0.2]
+      expect(result.multichannelPeakL).toBeCloseTo(0.4, 2);
+      expect(result.multichannelPeakR).toBeCloseTo(0.2, 2);
+
+      // 6. Disabling loop on an active voice allows it to finish and reclaim
+      expect(result.loopDisabledFinished).toBe(true);
+
+      // 7. Recycled ECS entity keeps its new native voice alive
+      expect(result.recycledEntityVoiceSurvived).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

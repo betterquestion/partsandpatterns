@@ -5,22 +5,40 @@ import {
 } from "partsandpatterns/animation";
 import {
   createGame,
+  currentState,
   defineSystemSet,
   Feature,
   inState,
+  nextState,
   read,
-  Startup,
   state,
   system,
-  Update,
   type Game
 } from "partsandpatterns/app";
+import * as Schedule from "partsandpatterns/app/schedule";
 import { AssetFeature, Assets } from "partsandpatterns/assets";
-import { AudioBus, AudioClip, AudioFeature, AudioListener, AudioPlayer, createChordClip, SpatialAudio } from "partsandpatterns/audio";
+import {
+  AudioBus,
+  AudioClip,
+  AudioFeature,
+  AudioListener,
+  AudioPlayer,
+  createChordClip,
+  SpatialAudio
+} from "partsandpatterns/audio";
 import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
 import { Commands, Component, defineResource, mut, query } from "partsandpatterns/ecs";
-import { axis2D, createActionResource, defineActions, digital, InputFeature, ScanCode } from "partsandpatterns/input";
+import {
+  axis2D,
+  createActionResource,
+  defineActions,
+  digital,
+  InputFeature,
+  Keyboard,
+  ScanCode
+} from "partsandpatterns/input";
 import { Color, Vec3 } from "partsandpatterns/math";
+import { PlatformResource } from "partsandpatterns/platform";
 import {
   camera3D,
   Camera3D,
@@ -36,8 +54,9 @@ import {
   RenderFeature,
   StandardMaterial
 } from "partsandpatterns/render";
-import { Transform, TransformFeature } from "partsandpatterns/transform";
-import { BackgroundColor, UiFeature, UiNode } from "partsandpatterns/ui";
+import { Time } from "partsandpatterns/time";
+import { ChildOf, Transform, TransformFeature } from "partsandpatterns/transform";
+import { BackgroundColor, Border, uiEdges, UiFeature, UiNode, UiText } from "partsandpatterns/ui";
 import {
   Collider3D,
   CollisionStarted3D,
@@ -56,6 +75,8 @@ const CameraSet = defineSystemSet("Camera3D");
 
 const Marble = Component.Tag("Marble");
 const Checkpoint = Component.Tag("Checkpoint");
+const HudStats = Component.Tag("HudStats");
+const HudStatus = Component.Tag("HudStatus");
 
 const ArenaStats = defineResource("ArenaStats", () => ({ hits: 0, checkpoints: 0 }));
 
@@ -69,7 +90,15 @@ const Controls = createActionResource("MarbleControls", defineActions({
 }));
 
 class MarbleArenaFeature extends Feature {
-  static override readonly requires = [TransformFeature, AssetFeature, RenderFeature, Physics3DFeature, AnimationFeature, AudioFeature];
+  static override readonly requires = [
+    TransformFeature,
+    AssetFeature,
+    RenderFeature,
+    Physics3DFeature,
+    AnimationFeature,
+    AudioFeature,
+    UiFeature
+  ];
 
   build(game: Game): void {
     const setupArena = system(
@@ -211,26 +240,76 @@ class MarbleArenaFeature extends Feature {
           SpatialAudio({ minDistance: 2, maxDistance: 20 })
         );
 
-        // HUD container
+        // Top-left HUD container displaying ArenaStats & pause state
+        const hudPanel = commands.spawn(
+          UiNode({
+            direction: "column",
+            width: 424,
+            left: 24,
+            top: 24,
+            padding: uiEdges(14),
+            gap: 6
+          }),
+          BackgroundColor({ color: Color.srgb(0.05, 0.07, 0.12, 0.86) }),
+          Border({ color: Color.srgb(1.0, 0.45, 0.28, 0.85), width: 2 })
+        );
         commands.spawn(
-          UiNode({ width: 240, height: 42 }),
-          BackgroundColor({ color: Color.srgb(0.05, 0.07, 0.12, 0.8) })
+          ChildOf(hudPanel),
+          UiNode({ height: 22 }),
+          UiText({ text: "MARBLE 3D ARENA", fontSize: 16, color: Color.hex(0xfb923c) })
+        );
+        commands.spawn(
+          ChildOf(hudPanel),
+          HudStats,
+          UiNode({ height: 20 }),
+          UiText({ text: "HITS: 0   CHECKPOINTS: 0", fontSize: 14, color: Color.hex(0xfacc15) })
+        );
+        commands.spawn(
+          ChildOf(hudPanel),
+          HudStatus,
+          UiNode({ height: 18 }),
+          UiText({
+            text: "WASD STEER | SPACE HOP | P PAUSE | ESC QUIT",
+            fontSize: 12,
+            color: Color.srgb(0.84, 0.9, 0.96)
+          })
         );
       }
     ).named("MarbleArenaFeature::setupArena");
 
+    const handleSystemControls = system(
+      {
+        keyboard: Keyboard,
+        platform: PlatformResource,
+        gameState: currentState(GameState),
+        nextGameState: mut(nextState(GameState))
+      },
+      ({ keyboard, platform, gameState, nextGameState }) => {
+        if(keyboard.justPressed(ScanCode.Escape)) {
+          platform.application.requestQuit();
+          return;
+        }
+        if(keyboard.justPressed(ScanCode.KeyP)) {
+          nextGameState.set(gameState.current === "playing" ? "paused" : "playing");
+        }
+      }
+    ).inSet(InputSet).named("MarbleArenaFeature::handleSystemControls");
+
     const steerMarble = system(
       {
+        time: Time,
         controls: Controls,
         physics: mut(SpatialQuery3D),
         marbles: query({ tf: Transform }).where(Marble)
       },
-      ({ controls, physics, marbles }) => {
+      ({ time, controls, physics, marbles }) => {
+        const dt = Math.min(time.delta, 0.05);
         const steer = controls.vec2("steer");
         const hop = controls.pressed("hop");
         for(const [entity, { tf }] of marbles) {
           if(Math.abs(steer.x) > 0.01 || Math.abs(steer.y) > 0.01) {
-            physics.applyImpulse(entity, steer.x * 0.65, 0, -steer.y * 0.65);
+            const impulse = 39 * dt;
+            physics.applyImpulse(entity, steer.x * impulse, 0, -steer.y * impulse);
           }
           if(hop) {
             const ground = physics.raycast([tf.position.x, tf.position.y - 0.4, tf.position.z], [0, -1, 0], 0.3);
@@ -240,7 +319,7 @@ class MarbleArenaFeature extends Feature {
           }
         }
       }
-    ).inSet(InputSet).named("MarbleArenaFeature::steerMarble");
+    ).inSet(GameplaySet).named("MarbleArenaFeature::steerMarble");
 
     const trackEvents = system(
       {
@@ -252,35 +331,61 @@ class MarbleArenaFeature extends Feature {
         for(const _c of contacts) stats.hits++;
         for(const _s of sensors) stats.checkpoints++;
       }
-    ).inSet(GameplaySet).named("MarbleArenaFeature::trackEvents");
+    ).inSet(GameplaySet).after(steerMarble).named("MarbleArenaFeature::trackEvents");
+
+    const updateHud = system(
+      {
+        stats: ArenaStats,
+        gameState: currentState(GameState),
+        hudStats: query({ text: mut(UiText) }).where(HudStats),
+        hudStatus: query({ text: mut(UiText) }).where(HudStatus)
+      },
+      ({ stats, gameState, hudStats, hudStatus }) => {
+        for(const [, { text }] of hudStats) {
+          text.text = `HITS: ${stats.hits}   CHECKPOINTS: ${stats.checkpoints}`;
+        }
+        const statusText =
+          gameState.current === "paused"
+            ? "PAUSED (PRESS P TO RESUME | ESC QUIT)"
+            : "WASD STEER | SPACE HOP | P PAUSE | ESC QUIT";
+        for(const [, { text }] of hudStatus) {
+          text.text = statusText;
+        }
+      }
+    ).inSet(CameraSet).named("MarbleArenaFeature::updateHud");
 
     const followCamera = system(
       {
+        time: Time,
         marbles: query({ tf: Transform }).where(Marble),
         cameras: query({ tf: mut(Transform) }).where(Camera3D),
         gizmos: mut(Gizmos)
       },
-      ({ marbles, cameras, gizmos }) => {
+      ({ time, marbles, cameras, gizmos }) => {
         const m = marbles.first();
         const cam = cameras.first();
         if(m && cam) {
+          const dt = Math.min(time.delta, 0.05);
+          const alpha = 1 - Math.exp(-5.0 * dt);
           const [, { tf: mtf }] = m;
           const [, { tf: ctf }] = cam;
-          ctf.position.x += (mtf.position.x - ctf.position.x) * 0.08;
-          ctf.position.z += (mtf.position.z + 9.0 - ctf.position.z) * 0.08;
+          ctf.position.x += (mtf.position.x - ctf.position.x) * alpha;
+          ctf.position.z += (mtf.position.z + 9.0 - ctf.position.z) * alpha;
           gizmos.axes(new Vec3(mtf.position.x, mtf.position.y + 0.8, mtf.position.z), 0.4);
         }
       }
-    ).inSet(CameraSet).named("MarbleArenaFeature::followCamera");
+    ).inSet(CameraSet).after(updateHud).named("MarbleArenaFeature::followCamera");
 
     game
       .insertResource(ArenaStats)
-      .configureSetChain(Update, InputSet, GameplaySet, CameraSet)
-      .configureSet(Update, GameplaySet, { runIf: inState(GameState, "playing") })
-      .addSystem(Startup, setupArena)
-      .addSystem(Update, steerMarble)
-      .addSystem(Update, trackEvents)
-      .addSystem(Update, followCamera);
+      .configureSetChain(Schedule.Update, InputSet, GameplaySet, CameraSet)
+      .configureSet(Schedule.Update, GameplaySet, { runIf: inState(GameState, "playing") })
+      .addSystem(Schedule.Startup, setupArena)
+      .addSystem(Schedule.Update, handleSystemControls)
+      .addSystem(Schedule.Update, steerMarble)
+      .addSystem(Schedule.Update, trackEvents)
+      .addSystem(Schedule.Update, updateHud)
+      .addSystem(Schedule.Update, followCamera);
   }
 }
 

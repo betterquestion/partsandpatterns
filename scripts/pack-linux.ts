@@ -28,6 +28,7 @@ try {
   cpSync(join(root, "packages/native/src/index.ts"), join(runtime, "src/index.ts"));
   cpSync(assertNativeHostBuilt(), join(runtime, "dist", manifest.binary));
   cpSync(join(root, "packages/native/dist/artifact.json"), join(runtime, "dist/artifact.json"));
+  cpSync(join(root, "LICENSE"), join(stage, "LICENSE"));
 
   const dependencySources = join(root, "packages/native/build/_deps");
   for(const [source, name] of [
@@ -46,11 +47,15 @@ try {
   await Bun.write(join(stage, "package.json"), JSON.stringify({
     name: core.name,
     version: core.version,
+    license: core.license,
     type: core.type,
     bin: { partsandpatterns: "./bin/partsandpatterns" },
     exports: core.exports,
     imports: { "#native-host": "./native-runtime/src/index.ts" },
-    dependencies: { esbuild: core.dependencies.esbuild },
+    dependencies: {
+      esbuild: core.dependencies.esbuild,
+      typescript: core.dependencies.typescript
+    },
     os: ["linux"],
     cpu: ["x64"],
     libc: ["glibc"]

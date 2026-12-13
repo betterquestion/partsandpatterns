@@ -37,6 +37,7 @@ export const PlatformEventKind = {
   Lifecycle: 1,
   WindowResized: 2,
   WindowCloseRequested: 3,
+  WindowFocus: 4,
   KeyDown: 10,
   KeyUp: 11,
   MouseMove: 12,
@@ -49,6 +50,7 @@ export const PlatformEventKind = {
   GamepadButtonUp: 23,
   GamepadAxis: 24,
   TextInput: 30,
+  TextComposition: 31,
   TouchDown: 40,
   TouchMove: 41,
   TouchUp: 42

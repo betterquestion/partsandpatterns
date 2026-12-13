@@ -29,6 +29,17 @@ function runExample(exampleDir: string, frames = 10): RunSummary {
 describe("examples suite", () => {
   const repoRoot = resolve(import.meta.dir, "..", "..", "..");
 
+  it("runs examples/basic with PBR meshes, orbit camera, lights, and gizmos", () => {
+    const summary = runExample(resolve(repoRoot, "examples", "basic"), 10);
+    expect(summary.entry).toBe("src/main.ts");
+    expect(summary.frames).toBe(10);
+    // 1 camera + 2 lights + 4 meshes = 7 entities
+    expect(summary.entities).toBe(7);
+    // 4 meshes + 1 gizmo batch = 5 draw calls
+    expect(summary.drawCalls).toBe(5);
+    expect(summary.triangles).toBeGreaterThan(100);
+  });
+
   it("runs examples/solar-system with 4-level hierarchy, point light, and orbit gizmos", () => {
     const summary = runExample(resolve(repoRoot, "examples", "solar-system"), 10);
     expect(summary.entry).toBe("src/main.ts");
@@ -71,21 +82,21 @@ describe("examples suite", () => {
     expect(summary.triangles).toBeGreaterThan(200);
   });
 
-  it("runs examples/platformer-2d with Box2D v3 native plugin, SpriteAnimation, fibers, and audio", () => {
+  it("runs examples/platformer-2d with Box2D v3 native plugin, HUD, fibers, and audio", () => {
     const summary = runExample(resolve(repoRoot, "examples", "platformer-2d"), 10);
     expect(summary.entry).toBe("src/main.ts");
     expect(summary.frames).toBe(10);
-    // 1 camera + 4 platforms + 1 player + 4 coins + 1 HUD = 11 entities
-    expect(summary.entities).toBe(11);
+    // 1 camera + 4 platforms + 1 player + 4 coins + 1 HUD panel + 3 HUD text nodes = 14 entities
+    expect(summary.entities).toBe(14);
     expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
   });
 
-  it("runs examples/marble-3d with Box3D native plugin, PBR shadows, 3D keyframes, and spatial audio", () => {
+  it("runs examples/marble-3d with Box3D native plugin, PBR shadows, HUD, 3D keyframes, and spatial audio", () => {
     const summary = runExample(resolve(repoRoot, "examples", "marble-3d"), 10);
     expect(summary.entry).toBe("src/main.ts");
     expect(summary.frames).toBe(10);
-    // 1 camera + 1 sun + 1 floor + 4 walls + 1 marble + 3 bumpers + 4 crates + 1 checkpoint + 1 HUD = 17 entities
-    expect(summary.entities).toBe(17);
+    // 1 camera + 1 sun + 1 floor + 4 walls + 1 marble + 3 bumpers + 4 crates + 1 checkpoint + 1 HUD panel + 3 HUD text nodes = 20 entities
+    expect(summary.entities).toBe(20);
     expect(summary.drawCalls).toBeGreaterThanOrEqual(10);
     expect(summary.triangles).toBeGreaterThan(300);
   });
