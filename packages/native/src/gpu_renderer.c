@@ -65,7 +65,7 @@ typedef struct GpuState {
 
   // Dynamic gizmo buffer + persistent transfer buffer
   SDL_GPUBuffer *gizmo_buf;
-  size_t gizmo_buf_cap;
+  uint32_t gizmo_buf_cap;
   SDL_GPUTransferBuffer *gizmo_transfer_buf;
   uint32_t gizmo_transfer_cap;
   float *pending_gizmo_verts;
@@ -74,7 +74,7 @@ typedef struct GpuState {
 
   // Dynamic UI quad buffer + persistent transfer buffer (8 floats per vertex: x, y, u, v, r, g, b, a)
   SDL_GPUBuffer *ui_buf;
-  size_t ui_buf_cap;
+  uint32_t ui_buf_cap;
   SDL_GPUTransferBuffer *ui_transfer_buf;
   uint32_t ui_transfer_cap;
   float *pending_ui_verts;
@@ -93,6 +93,96 @@ typedef struct GpuState {
 } GpuState;
 
 static GpuState g_gpu;
+
+static bool checked_mul_size_to_u32(size_t count, size_t elem_size, uint32_t *out) {
+  if (elem_size == 0) {
+    *out = 0;
+    return true;
+  }
+  if (count > (size_t)UINT32_MAX / elem_size) {
+    return false;
+  }
+  *out = (uint32_t)(count * elem_size);
+  return true;
+}
+
+static bool checked_add_u32(uint32_t a, uint32_t b, uint32_t *out) {
+  if (a > UINT32_MAX - b) {
+    return false;
+  }
+  *out = a + b;
+  return true;
+}
+
+static bool checked_rgba_byte_size(uint32_t width, uint32_t height, uint32_t *out) {
+  if (width == 0 || height == 0) {
+    return false;
+  }
+  uint64_t pixels = (uint64_t)width * (uint64_t)height;
+  if (pixels > (uint64_t)UINT32_MAX / 4u) {
+    return false;
+  }
+  *out = (uint32_t)(pixels * 4u);
+  return true;
+}
+
+static bool checked_add_size(size_t a, size_t b, size_t *out) {
+  if (a > SIZE_MAX - b) {
+    return false;
+  }
+  *out = a + b;
+  return true;
+}
+
+static bool checked_grow_u32(uint32_t current_cap, uint32_t min_cap, uint32_t needed, uint32_t *out) {
+  if (needed == 0) {
+    return false;
+  }
+  uint32_t cap = current_cap == 0 ? min_cap : current_cap;
+  while (cap < needed) {
+    if (cap > UINT32_MAX / 2u) {
+      cap = needed;
+      break;
+    }
+    cap *= 2u;
+  }
+  *out = cap;
+  return true;
+}
+
+static bool checked_grow_float_cap(size_t current_cap, size_t min_cap, size_t needed, size_t *out) {
+  const size_t max_floats = (size_t)UINT32_MAX / sizeof(float);
+  if (needed == 0 || needed > max_floats) {
+    return false;
+  }
+  size_t cap = current_cap == 0 ? min_cap : current_cap;
+  if (cap > max_floats) {
+    cap = max_floats;
+  }
+  while (cap < needed) {
+    if (cap > max_floats / 2u) {
+      cap = needed;
+      break;
+    }
+    cap *= 2u;
+  }
+  *out = cap;
+  return true;
+}
+
+static bool has_free_mesh_slot(void) {
+  for (int i = 0; i < g_gpu.mesh_high_water; i++) {
+    if (!g_gpu.meshes[i].in_use) return true;
+  }
+  return g_gpu.mesh_high_water < MAX_GPU_MESHES;
+}
+
+static bool has_free_tex_slot(void) {
+  for (int i = 0; i < g_gpu.tex_high_water; i++) {
+    if (!g_gpu.textures[i].in_use) return true;
+  }
+  return g_gpu.tex_high_water < MAX_GPU_TEXTURES;
+}
 
 static GpuMeshSlot *find_mesh_slot(uint32_t mesh_id, bool create) {
   GpuMeshSlot *free_slot = NULL;
@@ -165,10 +255,6 @@ static bool ensure_depth_texture(uint32_t w, uint32_t h) {
   if (g_gpu.depth_texture && g_gpu.depth_w == w && g_gpu.depth_h == h) {
     return true;
   }
-  if (g_gpu.depth_texture) {
-    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
-    g_gpu.depth_texture = NULL;
-  }
   SDL_GPUTextureCreateInfo info;
   memset(&info, 0, sizeof(info));
   info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -178,10 +264,153 @@ static bool ensure_depth_texture(uint32_t w, uint32_t h) {
   info.height = h;
   info.layer_count_or_depth = 1;
   info.num_levels = 1;
-  g_gpu.depth_texture = SDL_CreateGPUTexture(g_gpu.device, &info);
-  if (!g_gpu.depth_texture) return false;
+  SDL_GPUTexture *new_depth = SDL_CreateGPUTexture(g_gpu.device, &info);
+  if (!new_depth) return false;
+  if (g_gpu.depth_texture) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
+  }
+  g_gpu.depth_texture = new_depth;
   g_gpu.depth_w = w;
   g_gpu.depth_h = h;
+  return true;
+}
+
+static SDL_GPUTexture *create_and_upload_texture(
+  uint32_t width,
+  uint32_t height,
+  const uint8_t *rgba_pixels
+) {
+  uint32_t byte_size = 0;
+  if (!g_gpu.device || !rgba_pixels || !checked_rgba_byte_size(width, height, &byte_size)) {
+    return NULL;
+  }
+
+  SDL_GPUTextureCreateInfo tinfo;
+  memset(&tinfo, 0, sizeof(tinfo));
+  tinfo.type = SDL_GPU_TEXTURETYPE_2D;
+  tinfo.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  tinfo.usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+  tinfo.width = width;
+  tinfo.height = height;
+  tinfo.layer_count_or_depth = 1;
+  tinfo.num_levels = 1;
+
+  SDL_GPUTexture *texture = SDL_CreateGPUTexture(g_gpu.device, &tinfo);
+  if (!texture) return NULL;
+
+  SDL_GPUTransferBufferCreateInfo tb_info = {
+    .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+    .size = byte_size
+  };
+  SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
+  if (!tb) {
+    SDL_ReleaseGPUTexture(g_gpu.device, texture);
+    return NULL;
+  }
+
+  void *mapped = SDL_MapGPUTransferBuffer(g_gpu.device, tb, false);
+  if (!mapped) {
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUTexture(g_gpu.device, texture);
+    return NULL;
+  }
+  memcpy(mapped, rgba_pixels, byte_size);
+  SDL_UnmapGPUTransferBuffer(g_gpu.device, tb);
+
+  SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g_gpu.device);
+  if (!cmd) {
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUTexture(g_gpu.device, texture);
+    return NULL;
+  }
+
+  SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+  if (!copy) {
+    SDL_CancelGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUTexture(g_gpu.device, texture);
+    return NULL;
+  }
+
+  SDL_GPUTextureTransferInfo src;
+  memset(&src, 0, sizeof(src));
+  src.transfer_buffer = tb;
+  src.offset = 0;
+  src.pixels_per_row = width;
+  src.rows_per_layer = height;
+
+  SDL_GPUTextureRegion dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.texture = texture;
+  dst.w = width;
+  dst.h = height;
+  dst.d = 1;
+
+  SDL_UploadToGPUTexture(copy, &src, &dst, false);
+  SDL_EndGPUCopyPass(copy);
+
+  bool submitted = SDL_SubmitGPUCommandBuffer(cmd);
+  SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+  if (!submitted) {
+    SDL_ReleaseGPUTexture(g_gpu.device, texture);
+    return NULL;
+  }
+
+  return texture;
+}
+
+static bool ensure_gpu_vertex_buffer(
+  SDL_GPUBuffer **buf,
+  uint32_t *cap,
+  uint32_t min_cap,
+  uint32_t needed_bytes
+) {
+  if (*buf != NULL && needed_bytes <= *cap) {
+    return true;
+  }
+  uint32_t next_cap = 0;
+  if (!checked_grow_u32(*cap, min_cap, needed_bytes, &next_cap)) {
+    return false;
+  }
+  SDL_GPUBufferCreateInfo binfo = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = next_cap };
+  SDL_GPUBuffer *new_buf = SDL_CreateGPUBuffer(g_gpu.device, &binfo);
+  if (!new_buf) {
+    return false;
+  }
+  if (*buf) {
+    SDL_ReleaseGPUBuffer(g_gpu.device, *buf);
+  }
+  *buf = new_buf;
+  *cap = next_cap;
+  return true;
+}
+
+static bool ensure_gpu_transfer_buffer(
+  SDL_GPUTransferBuffer **tb,
+  uint32_t *cap,
+  uint32_t min_cap,
+  uint32_t needed_bytes
+) {
+  if (*tb != NULL && needed_bytes <= *cap) {
+    return true;
+  }
+  uint32_t next_cap = 0;
+  if (!checked_grow_u32(*cap, min_cap, needed_bytes, &next_cap)) {
+    return false;
+  }
+  SDL_GPUTransferBufferCreateInfo tb_info = {
+    .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+    .size = next_cap
+  };
+  SDL_GPUTransferBuffer *new_tb = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
+  if (!new_tb) {
+    return false;
+  }
+  if (*tb) {
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, *tb);
+  }
+  *tb = new_tb;
+  *cap = next_cap;
   return true;
 }
 
@@ -327,11 +556,14 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
     return false;
   }
 
-  // Create default 1x1 white fallback texture for untextured materials
+  // Create default 1x1 white fallback texture for untextured materials (owned separately from user slots; tex_id 0 is reserved)
   const uint8_t white_px[4] = { 255, 255, 255, 255 };
-  parts_and_patterns_gpu_upload_texture(0, 1, 1, white_px);
-  GpuTexSlot *white_slot = find_tex_slot(0, false);
-  if (white_slot) g_gpu.white_texture = white_slot->texture;
+  g_gpu.white_texture = create_and_upload_texture(1, 1, white_px);
+  if (!g_gpu.white_texture) {
+    fprintf(stderr, "Failed to create default white texture: %s\n", SDL_GetError());
+    parts_and_patterns_gpu_shutdown();
+    return false;
+  }
 
   // --- Shadow Map Targets & Pipeline (1024x1024 R32_FLOAT + D32_FLOAT) ---
   SDL_GPUTextureCreateInfo sc_info;
@@ -482,6 +714,7 @@ void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.ui_transfer_buf) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.ui_transfer_buf);
   if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
   if (g_gpu.ui_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ui_buf);
+  if (g_gpu.white_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.white_texture);
   if (g_gpu.depth_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
   if (g_gpu.shadow_color_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_color_tex);
   if (g_gpu.shadow_depth_tex) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.shadow_depth_tex);
@@ -508,45 +741,105 @@ bool parts_and_patterns_gpu_upload_mesh(
   if (!parts_and_patterns_gpu_is_available() || !vertices || !indices || vertex_float_count == 0 || index_count == 0) {
     return false;
   }
-  GpuMeshSlot *slot = find_mesh_slot(mesh_id, true);
-  if (!slot) return false;
 
-  if (slot->vertex_buf) SDL_ReleaseGPUBuffer(g_gpu.device, slot->vertex_buf);
-  if (slot->index_buf) SDL_ReleaseGPUBuffer(g_gpu.device, slot->index_buf);
+  uint32_t vb_size = 0;
+  uint32_t ib_size = 0;
+  uint32_t total_size = 0;
+  if (!checked_mul_size_to_u32(vertex_float_count, sizeof(float), &vb_size) ||
+      !checked_mul_size_to_u32(index_count, sizeof(uint32_t), &ib_size) ||
+      !checked_add_u32(vb_size, ib_size, &total_size)) {
+    return false;
+  }
 
-  uint32_t vb_size = (uint32_t)(vertex_float_count * sizeof(float));
-  uint32_t ib_size = (uint32_t)(index_count * sizeof(uint32_t));
+  GpuMeshSlot *slot = find_mesh_slot(mesh_id, false);
+  if (!slot && !has_free_mesh_slot()) {
+    return false;
+  }
 
   SDL_GPUBufferCreateInfo vb_info = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = vb_size };
   SDL_GPUBufferCreateInfo ib_info = { .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = ib_size };
-  slot->vertex_buf = SDL_CreateGPUBuffer(g_gpu.device, &vb_info);
-  slot->index_buf = SDL_CreateGPUBuffer(g_gpu.device, &ib_info);
-  slot->index_count = (uint32_t)index_count;
+  SDL_GPUBuffer *new_vb = SDL_CreateGPUBuffer(g_gpu.device, &vb_info);
+  if (!new_vb) return false;
+
+  SDL_GPUBuffer *new_ib = SDL_CreateGPUBuffer(g_gpu.device, &ib_info);
+  if (!new_ib) {
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
 
   SDL_GPUTransferBufferCreateInfo tb_info = {
     .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-    .size = vb_size + ib_size
+    .size = total_size
   };
   SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
+  if (!tb) {
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
+
   uint8_t *mapped = (uint8_t *)SDL_MapGPUTransferBuffer(g_gpu.device, tb, false);
+  if (!mapped) {
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
   memcpy(mapped, vertices, vb_size);
   memcpy(mapped + vb_size, indices, ib_size);
   SDL_UnmapGPUTransferBuffer(g_gpu.device, tb);
 
   SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g_gpu.device);
+  if (!cmd) {
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
+
   SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+  if (!copy) {
+    SDL_CancelGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
 
   SDL_GPUTransferBufferLocation vb_src = { .transfer_buffer = tb, .offset = 0 };
-  SDL_GPUBufferRegion vb_dst = { .buffer = slot->vertex_buf, .offset = 0, .size = vb_size };
+  SDL_GPUBufferRegion vb_dst = { .buffer = new_vb, .offset = 0, .size = vb_size };
   SDL_UploadToGPUBuffer(copy, &vb_src, &vb_dst, false);
 
   SDL_GPUTransferBufferLocation ib_src = { .transfer_buffer = tb, .offset = vb_size };
-  SDL_GPUBufferRegion ib_dst = { .buffer = slot->index_buf, .offset = 0, .size = ib_size };
+  SDL_GPUBufferRegion ib_dst = { .buffer = new_ib, .offset = 0, .size = ib_size };
   SDL_UploadToGPUBuffer(copy, &ib_src, &ib_dst, false);
 
   SDL_EndGPUCopyPass(copy);
-  SDL_SubmitGPUCommandBuffer(cmd);
+  bool submitted = SDL_SubmitGPUCommandBuffer(cmd);
   SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+  if (!submitted) {
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+    SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+    return false;
+  }
+
+  if (!slot) {
+    slot = find_mesh_slot(mesh_id, true);
+    if (!slot) {
+      SDL_ReleaseGPUBuffer(g_gpu.device, new_ib);
+      SDL_ReleaseGPUBuffer(g_gpu.device, new_vb);
+      return false;
+    }
+  }
+
+  SDL_GPUBuffer *old_vb = slot->vertex_buf;
+  SDL_GPUBuffer *old_ib = slot->index_buf;
+  slot->vertex_buf = new_vb;
+  slot->index_buf = new_ib;
+  slot->index_count = (uint32_t)index_count;
+
+  if (old_vb) SDL_ReleaseGPUBuffer(g_gpu.device, old_vb);
+  if (old_ib) SDL_ReleaseGPUBuffer(g_gpu.device, old_ib);
   return true;
 }
 
@@ -556,62 +849,38 @@ bool parts_and_patterns_gpu_upload_texture(
   uint32_t height,
   const uint8_t *rgba_pixels
 ) {
-  if (!parts_and_patterns_gpu_is_available() || !rgba_pixels || width == 0 || height == 0) {
+  if (!parts_and_patterns_gpu_is_available() || tex_id == 0 || !rgba_pixels || width == 0 || height == 0) {
     return false;
   }
-  GpuTexSlot *slot = find_tex_slot(tex_id, true);
-  if (!slot) return false;
-
-  if (slot->texture) {
-    SDL_ReleaseGPUTexture(g_gpu.device, slot->texture);
-    slot->texture = NULL;
+  uint32_t byte_size = 0;
+  if (!checked_rgba_byte_size(width, height, &byte_size)) {
+    return false;
+  }
+  GpuTexSlot *slot = find_tex_slot(tex_id, false);
+  if (!slot && !has_free_tex_slot()) {
+    return false;
   }
 
-  SDL_GPUTextureCreateInfo tinfo;
-  memset(&tinfo, 0, sizeof(tinfo));
-  tinfo.type = SDL_GPU_TEXTURETYPE_2D;
-  tinfo.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  tinfo.usage = SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
-  tinfo.width = width;
-  tinfo.height = height;
-  tinfo.layer_count_or_depth = 1;
-  tinfo.num_levels = 1;
-  slot->texture = SDL_CreateGPUTexture(g_gpu.device, &tinfo);
-  if (!slot->texture) return false;
+  SDL_GPUTexture *new_tex = create_and_upload_texture(width, height, rgba_pixels);
+  if (!new_tex) {
+    return false;
+  }
+
+  if (!slot) {
+    slot = find_tex_slot(tex_id, true);
+    if (!slot) {
+      SDL_ReleaseGPUTexture(g_gpu.device, new_tex);
+      return false;
+    }
+  }
+
+  SDL_GPUTexture *old_tex = slot->texture;
+  slot->texture = new_tex;
   slot->width = width;
   slot->height = height;
-
-  uint32_t byte_size = width * height * 4;
-  SDL_GPUTransferBufferCreateInfo tb_info = {
-    .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-    .size = byte_size
-  };
-  SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
-  void *mapped = SDL_MapGPUTransferBuffer(g_gpu.device, tb, false);
-  memcpy(mapped, rgba_pixels, byte_size);
-  SDL_UnmapGPUTransferBuffer(g_gpu.device, tb);
-
-  SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g_gpu.device);
-  SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-
-  SDL_GPUTextureTransferInfo src;
-  memset(&src, 0, sizeof(src));
-  src.transfer_buffer = tb;
-  src.offset = 0;
-  src.pixels_per_row = width;
-  src.rows_per_layer = height;
-
-  SDL_GPUTextureRegion dst;
-  memset(&dst, 0, sizeof(dst));
-  dst.texture = slot->texture;
-  dst.w = width;
-  dst.h = height;
-  dst.d = 1;
-
-  SDL_UploadToGPUTexture(copy, &src, &dst, false);
-  SDL_EndGPUCopyPass(copy);
-  SDL_SubmitGPUCommandBuffer(cmd);
-  SDL_ReleaseGPUTransferBuffer(g_gpu.device, tb);
+  if (old_tex) {
+    SDL_ReleaseGPUTexture(g_gpu.device, old_tex);
+  }
   return true;
 }
 
@@ -625,7 +894,9 @@ bool parts_and_patterns_gpu_begin_frame(
   const float *camera_pos_4,
   const float *lights_16
 ) {
-  if (!parts_and_patterns_gpu_is_available()) return false;
+  if (!parts_and_patterns_gpu_is_available() || !view_proj_16 || !light_view_proj_16 || !camera_pos_4 || !lights_16) {
+    return false;
+  }
   g_gpu.frame_active = true;
   g_gpu.draw_count = 0;
   g_gpu.pending_gizmo_floats = 0;
@@ -652,7 +923,7 @@ void parts_and_patterns_gpu_draw_mesh(
   uint32_t base_tex_id,
   bool cast_shadows
 ) {
-  if (!g_gpu.frame_active || g_gpu.draw_count >= MAX_FRAME_DRAWS) return;
+  if (!g_gpu.frame_active || !model_16 || !material_12 || g_gpu.draw_count >= MAX_FRAME_DRAWS) return;
   PendingMeshDraw *d = &g_gpu.draws[g_gpu.draw_count++];
   d->mesh_id = mesh_id;
   d->base_tex_id = base_tex_id;
@@ -664,25 +935,30 @@ void parts_and_patterns_gpu_draw_mesh(
 }
 
 void parts_and_patterns_gpu_draw_gizmo_lines(const float *vertices, size_t float_count) {
-  if (!g_gpu.frame_active || !vertices || float_count < 14) return;
-  if (float_count > g_gpu.pending_gizmo_cap) {
-    size_t next_cap = g_gpu.pending_gizmo_cap == 0 ? 1024 : g_gpu.pending_gizmo_cap * 2;
-    while (next_cap < float_count) next_cap *= 2;
+  if (!g_gpu.frame_active || !vertices || float_count < 14 || (float_count % 14) != 0) return;
+  size_t needed = 0;
+  if (!checked_add_size(g_gpu.pending_gizmo_floats, float_count, &needed)) return;
+  if (needed > (size_t)UINT32_MAX / sizeof(float)) return;
+  if (needed > g_gpu.pending_gizmo_cap) {
+    size_t next_cap = 0;
+    if (!checked_grow_float_cap(g_gpu.pending_gizmo_cap, 1024, needed, &next_cap)) return;
     float *grown = (float *)realloc(g_gpu.pending_gizmo_verts, next_cap * sizeof(float));
     if (!grown) return;
     g_gpu.pending_gizmo_verts = grown;
     g_gpu.pending_gizmo_cap = next_cap;
   }
-  memcpy(g_gpu.pending_gizmo_verts, vertices, float_count * sizeof(float));
-  g_gpu.pending_gizmo_floats = float_count;
+  memcpy(g_gpu.pending_gizmo_verts + g_gpu.pending_gizmo_floats, vertices, float_count * sizeof(float));
+  g_gpu.pending_gizmo_floats = needed;
 }
 
 void parts_and_patterns_gpu_draw_ui_quads(const float *vertices, size_t float_count, uint32_t tex_id) {
-  if (!g_gpu.frame_active || !vertices || float_count < 24 || g_gpu.ui_batch_count >= MAX_UI_BATCHES) return;
-  size_t needed = g_gpu.pending_ui_floats + float_count;
+  if (!g_gpu.frame_active || !vertices || float_count < 24 || (float_count % 8) != 0 || g_gpu.ui_batch_count >= MAX_UI_BATCHES) return;
+  size_t needed = 0;
+  if (!checked_add_size(g_gpu.pending_ui_floats, float_count, &needed)) return;
+  if (needed > (size_t)UINT32_MAX / sizeof(float)) return;
   if (needed > g_gpu.pending_ui_cap) {
-    size_t next_cap = g_gpu.pending_ui_cap == 0 ? 4096 : g_gpu.pending_ui_cap * 2;
-    while (next_cap < needed) next_cap *= 2;
+    size_t next_cap = 0;
+    if (!checked_grow_float_cap(g_gpu.pending_ui_cap, 4096, needed, &next_cap)) return;
     float *grown = (float *)realloc(g_gpu.pending_ui_verts, next_cap * sizeof(float));
     if (!grown) return;
     g_gpu.pending_ui_verts = grown;
@@ -691,7 +967,7 @@ void parts_and_patterns_gpu_draw_ui_quads(const float *vertices, size_t float_co
   uint32_t vert_offset = (uint32_t)(g_gpu.pending_ui_floats / 8);
   uint32_t vert_count = (uint32_t)(float_count / 8);
   memcpy(g_gpu.pending_ui_verts + g_gpu.pending_ui_floats, vertices, float_count * sizeof(float));
-  g_gpu.pending_ui_floats += float_count;
+  g_gpu.pending_ui_floats = needed;
 
   PendingUiBatch *b = &g_gpu.ui_batches[g_gpu.ui_batch_count++];
   b->tex_id = tex_id;
@@ -704,45 +980,35 @@ void parts_and_patterns_gpu_end_frame(void) {
   g_gpu.frame_active = false;
 
   SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g_gpu.device);
-  if (!cmd) return;
+  if (!cmd) goto reset_frame;
 
   SDL_GPUTexture *swap_tex = NULL;
   uint32_t swap_w = 0, swap_h = 0;
   if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g_gpu.window, &swap_tex, &swap_w, &swap_h) || !swap_tex) {
     SDL_CancelGPUCommandBuffer(cmd);
-    return;
+    goto reset_frame;
   }
 
   if (!ensure_depth_texture(swap_w, swap_h)) {
     SDL_CancelGPUCommandBuffer(cmd);
-    return;
+    goto reset_frame;
   }
 
   // Upload dynamic gizmo + UI overlay vertices BEFORE starting render pass (reusing persistent transfer buffers)
   uint32_t gizmo_vert_count = (uint32_t)(g_gpu.pending_gizmo_floats / 7);
-  bool upload_gizmo = gizmo_vert_count >= 2 && g_gpu.pending_gizmo_verts != NULL;
-  bool upload_ui = g_gpu.ui_batch_count > 0 && g_gpu.pending_ui_floats >= 24 && g_gpu.pending_ui_verts != NULL;
-  uint32_t gizmo_byte_size = upload_gizmo ? (uint32_t)(g_gpu.pending_gizmo_floats * sizeof(float)) : 0;
-  uint32_t ui_byte_size = upload_ui ? (uint32_t)(g_gpu.pending_ui_floats * sizeof(float)) : 0;
+  uint32_t gizmo_byte_size = 0;
+  bool upload_gizmo = gizmo_vert_count >= 2 &&
+                      g_gpu.pending_gizmo_verts != NULL &&
+                      checked_mul_size_to_u32(g_gpu.pending_gizmo_floats, sizeof(float), &gizmo_byte_size);
+  uint32_t ui_byte_size = 0;
+  bool upload_ui = g_gpu.ui_batch_count > 0 &&
+                   g_gpu.pending_ui_floats >= 24 &&
+                   g_gpu.pending_ui_verts != NULL &&
+                   checked_mul_size_to_u32(g_gpu.pending_ui_floats, sizeof(float), &ui_byte_size);
 
   if (upload_gizmo) {
-    if (gizmo_byte_size > g_gpu.gizmo_buf_cap) {
-      if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
-      uint32_t next_cap = g_gpu.gizmo_buf_cap == 0 ? 4096 : (uint32_t)(g_gpu.gizmo_buf_cap * 2);
-      while (next_cap < gizmo_byte_size) next_cap *= 2;
-      SDL_GPUBufferCreateInfo binfo = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = next_cap };
-      g_gpu.gizmo_buf = SDL_CreateGPUBuffer(g_gpu.device, &binfo);
-      g_gpu.gizmo_buf_cap = next_cap;
-    }
-    if (gizmo_byte_size > g_gpu.gizmo_transfer_cap) {
-      if (g_gpu.gizmo_transfer_buf) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.gizmo_transfer_buf);
-      uint32_t next_cap = g_gpu.gizmo_transfer_cap == 0 ? 4096 : g_gpu.gizmo_transfer_cap * 2;
-      while (next_cap < gizmo_byte_size) next_cap *= 2;
-      SDL_GPUTransferBufferCreateInfo tb_info = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = next_cap };
-      g_gpu.gizmo_transfer_buf = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
-      g_gpu.gizmo_transfer_cap = next_cap;
-    }
-    if (g_gpu.gizmo_buf && g_gpu.gizmo_transfer_buf) {
+    if (ensure_gpu_vertex_buffer(&g_gpu.gizmo_buf, &g_gpu.gizmo_buf_cap, 4096, gizmo_byte_size) &&
+        ensure_gpu_transfer_buffer(&g_gpu.gizmo_transfer_buf, &g_gpu.gizmo_transfer_cap, 4096, gizmo_byte_size)) {
       void *mapped = SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.gizmo_transfer_buf, true);
       if (mapped) {
         memcpy(mapped, g_gpu.pending_gizmo_verts, gizmo_byte_size);
@@ -756,23 +1022,8 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   if (upload_ui) {
-    if (ui_byte_size > g_gpu.ui_buf_cap) {
-      if (g_gpu.ui_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ui_buf);
-      uint32_t next_cap = g_gpu.ui_buf_cap == 0 ? 16384 : (uint32_t)(g_gpu.ui_buf_cap * 2);
-      while (next_cap < ui_byte_size) next_cap *= 2;
-      SDL_GPUBufferCreateInfo binfo = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = next_cap };
-      g_gpu.ui_buf = SDL_CreateGPUBuffer(g_gpu.device, &binfo);
-      g_gpu.ui_buf_cap = next_cap;
-    }
-    if (ui_byte_size > g_gpu.ui_transfer_cap) {
-      if (g_gpu.ui_transfer_buf) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.ui_transfer_buf);
-      uint32_t next_cap = g_gpu.ui_transfer_cap == 0 ? 16384 : g_gpu.ui_transfer_cap * 2;
-      while (next_cap < ui_byte_size) next_cap *= 2;
-      SDL_GPUTransferBufferCreateInfo tb_info = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = next_cap };
-      g_gpu.ui_transfer_buf = SDL_CreateGPUTransferBuffer(g_gpu.device, &tb_info);
-      g_gpu.ui_transfer_cap = next_cap;
-    }
-    if (g_gpu.ui_buf && g_gpu.ui_transfer_buf) {
+    if (ensure_gpu_vertex_buffer(&g_gpu.ui_buf, &g_gpu.ui_buf_cap, 16384, ui_byte_size) &&
+        ensure_gpu_transfer_buffer(&g_gpu.ui_transfer_buf, &g_gpu.ui_transfer_cap, 16384, ui_byte_size)) {
       void *mapped = SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.ui_transfer_buf, true);
       if (mapped) {
         memcpy(mapped, g_gpu.pending_ui_verts, ui_byte_size);
@@ -787,17 +1038,22 @@ void parts_and_patterns_gpu_end_frame(void) {
 
   if (upload_gizmo || upload_ui) {
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    if (upload_gizmo) {
-      SDL_GPUTransferBufferLocation src = { .transfer_buffer = g_gpu.gizmo_transfer_buf, .offset = 0 };
-      SDL_GPUBufferRegion dst = { .buffer = g_gpu.gizmo_buf, .offset = 0, .size = gizmo_byte_size };
-      SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+    if (copy) {
+      if (upload_gizmo) {
+        SDL_GPUTransferBufferLocation src = { .transfer_buffer = g_gpu.gizmo_transfer_buf, .offset = 0 };
+        SDL_GPUBufferRegion dst = { .buffer = g_gpu.gizmo_buf, .offset = 0, .size = gizmo_byte_size };
+        SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+      }
+      if (upload_ui) {
+        SDL_GPUTransferBufferLocation src = { .transfer_buffer = g_gpu.ui_transfer_buf, .offset = 0 };
+        SDL_GPUBufferRegion dst = { .buffer = g_gpu.ui_buf, .offset = 0, .size = ui_byte_size };
+        SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+      }
+      SDL_EndGPUCopyPass(copy);
+    } else {
+      upload_gizmo = false;
+      upload_ui = false;
     }
-    if (upload_ui) {
-      SDL_GPUTransferBufferLocation src = { .transfer_buffer = g_gpu.ui_transfer_buf, .offset = 0 };
-      SDL_GPUBufferRegion dst = { .buffer = g_gpu.ui_buf, .offset = 0, .size = ui_byte_size };
-      SDL_UploadToGPUBuffer(copy, &src, &dst, true);
-    }
-    SDL_EndGPUCopyPass(copy);
   }
 
   // --- Pass 0: Directional Shadow Map Pass ---
@@ -820,27 +1076,29 @@ void parts_and_patterns_gpu_end_frame(void) {
     sh_depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
 
     SDL_GPURenderPass *sh_pass = SDL_BeginGPURenderPass(cmd, &sh_color, 1, &sh_depth);
-    SDL_BindGPUGraphicsPipeline(sh_pass, g_gpu.shadow_pipeline);
-    SDL_PushGPUVertexUniformData(cmd, 0, g_gpu.frame_vs_uniform + 16, 16 * sizeof(float));
+    if (sh_pass) {
+      SDL_BindGPUGraphicsPipeline(sh_pass, g_gpu.shadow_pipeline);
+      SDL_PushGPUVertexUniformData(cmd, 0, g_gpu.frame_vs_uniform + 16, 16 * sizeof(float));
 
-    GpuMeshSlot *last_sh_mesh = NULL;
-    for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
-      PendingMeshDraw *d = &g_gpu.draws[i];
-      if (!d->cast_shadows) continue;
-      GpuMeshSlot *slot = d->mesh_slot;
-      if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
+      GpuMeshSlot *last_sh_mesh = NULL;
+      for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
+        PendingMeshDraw *d = &g_gpu.draws[i];
+        if (!d->cast_shadows) continue;
+        GpuMeshSlot *slot = d->mesh_slot;
+        if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
 
-      SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
-      if (slot != last_sh_mesh) {
-        SDL_GPUBufferBinding vb_bind = { .buffer = slot->vertex_buf, .offset = 0 };
-        SDL_GPUBufferBinding ib_bind = { .buffer = slot->index_buf, .offset = 0 };
-        SDL_BindGPUVertexBuffers(sh_pass, 0, &vb_bind, 1);
-        SDL_BindGPUIndexBuffer(sh_pass, &ib_bind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        last_sh_mesh = slot;
+        SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
+        if (slot != last_sh_mesh) {
+          SDL_GPUBufferBinding vb_bind = { .buffer = slot->vertex_buf, .offset = 0 };
+          SDL_GPUBufferBinding ib_bind = { .buffer = slot->index_buf, .offset = 0 };
+          SDL_BindGPUVertexBuffers(sh_pass, 0, &vb_bind, 1);
+          SDL_BindGPUIndexBuffer(sh_pass, &ib_bind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+          last_sh_mesh = slot;
+        }
+        SDL_DrawGPUIndexedPrimitives(sh_pass, slot->index_count, 1, 0, 0, 0);
       }
-      SDL_DrawGPUIndexedPrimitives(sh_pass, slot->index_count, 1, 0, 0, 0);
+      SDL_EndGPURenderPass(sh_pass);
     }
-    SDL_EndGPURenderPass(sh_pass);
   }
 
   // --- Pass 1: Main Color + Depth Pass ---
@@ -862,6 +1120,10 @@ void parts_and_patterns_gpu_end_frame(void) {
   depth_info.store_op = SDL_GPU_STOREOP_DONT_CARE;
 
   SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color_info, 1, &depth_info);
+  if (!pass) {
+    SDL_CancelGPUCommandBuffer(cmd);
+    goto reset_frame;
+  }
 
   // 1. Draw PBR meshes
   if (g_gpu.draw_count > 0) {
@@ -900,7 +1162,7 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   // 2. Draw Gizmo debug lines
-  if (gizmo_vert_count >= 2 && g_gpu.gizmo_buf) {
+  if (upload_gizmo && gizmo_vert_count >= 2 && g_gpu.gizmo_buf) {
     SDL_BindGPUGraphicsPipeline(pass, g_gpu.gizmo_pipeline);
     SDL_PushGPUVertexUniformData(cmd, 0, g_gpu.frame_vs_uniform, 16 * sizeof(float));
     SDL_GPUBufferBinding vb_bind = { .buffer = g_gpu.gizmo_buf, .offset = 0 };
@@ -909,7 +1171,7 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   // 3. Draw UI overlay quads (alpha-blended, screen-space pixels)
-  if (g_gpu.ui_pipeline && g_gpu.ui_batch_count > 0 && g_gpu.ui_buf) {
+  if (upload_ui && g_gpu.ui_pipeline && g_gpu.ui_batch_count > 0 && g_gpu.ui_buf) {
     SDL_BindGPUGraphicsPipeline(pass, g_gpu.ui_pipeline);
     float screen_uniform[4] = { (float)swap_w, (float)swap_h, 0.0f, 0.0f };
     SDL_PushGPUVertexUniformData(cmd, 0, screen_uniform, sizeof(screen_uniform));
@@ -928,5 +1190,11 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   SDL_EndGPURenderPass(pass);
-  SDL_SubmitGPUCommandBuffer(cmd);
+  (void)SDL_SubmitGPUCommandBuffer(cmd);
+
+reset_frame:
+  g_gpu.draw_count = 0;
+  g_gpu.pending_gizmo_floats = 0;
+  g_gpu.pending_ui_floats = 0;
+  g_gpu.ui_batch_count = 0;
 }
