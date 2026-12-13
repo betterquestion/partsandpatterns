@@ -42,6 +42,7 @@ All heavy resources (textures, meshes, materials, shaders, fonts, audio) are own
   - `assets.add(value)` for procedural assets (returning a `Handle<T>`).
   - `assets.get(handle)` / `assets.getMut(handle)` (marking the asset dirty for GPU re-upload).
   - `assets.remove(handle)`.
+  - `assets.onUnload(listener)` runs after a slot is freed by `remove()` or a release to zero, with the stale handle, its value (if loaded), and path. Native GPU/audio disposal hooks in here.
 - **`AssetServer`:** Asynchronous loader resource:
   ```ts
   const setup = system({ assets: AssetServer, commands: Commands }, ({ assets, commands }) => {
@@ -50,7 +51,9 @@ All heavy resources (textures, meshes, materials, shaders, fonts, audio) are own
     commands.spawn(Mesh3D({ mesh: ballMesh }), /* ... */);
   });
   ```
-  - Deduplicates concurrent loads by path.
+  - Deduplicates concurrent loads by path. Unloading an asset evicts it from the path cache, so a later `load()` of the same path starts a fresh load under a new handle.
+  - Calling `load()` again for a path whose load failed retries it behind the same handle.
+  - Ignores completions from superseded or unloaded load attempts.
   - Emits `AssetEvent` (`created`, `modified`, `removed`, `failed`) for hot-reload and loading screens.
   - Supports `assets.loadState(handle)` (`"loading" | "loaded" | "failed"`) and `ctx.await(assets.ready(handle))` in fibers.
 

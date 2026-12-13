@@ -4,7 +4,10 @@ export interface HttpRequestOptions {
   readonly url: string,
   readonly method?: string,
   readonly headers?: Record<string, string>,
-  readonly body?: string | Uint8Array
+  readonly body?: string | Uint8Array,
+  readonly timeoutMs?: number,
+  readonly connectTimeoutMs?: number,
+  readonly maxResponseBytes?: number
 }
 
 export interface HttpResponseData {
@@ -30,7 +33,10 @@ export interface FetchInit {
   readonly method?: string,
   readonly headers?: Record<string, string>,
   readonly body?: string | Uint8Array,
-  readonly signal?: AbortSignal
+  readonly signal?: AbortSignal,
+  readonly timeoutMs?: number,
+  readonly connectTimeoutMs?: number,
+  readonly maxResponseBytes?: number
 }
 
 export interface PlatformFetchResponse {
@@ -69,7 +75,10 @@ export function createHttpBridge(http: PlatformHttp): HttpBridge {
         url,
         method: init?.method ?? "GET",
         headers: init?.headers,
-        body: init?.body
+        body: init?.body,
+        timeoutMs: init?.timeoutMs,
+        connectTimeoutMs: init?.connectTimeoutMs,
+        maxResponseBytes: init?.maxResponseBytes
       });
 
       let cleanup: (() => void) | undefined;
@@ -112,6 +121,8 @@ export function createHttpBridge(http: PlatformHttp): HttpBridge {
           async json<T = unknown>() { return JSON.parse(decodeUtf8(bodyCopy)) as T; },
           async arrayBuffer() { return bodyCopy.buffer.slice(bodyCopy.byteOffset, bodyCopy.byteOffset + bodyCopy.byteLength); }
         });
+      } else {
+        entry.reject(new Error(`Malformed HTTP completion for request ${item.requestId}: missing response and error`));
       }
     }
   }
@@ -130,6 +141,8 @@ export type MockHttpHandler = (req: HttpRequestOptions) => {
   body?: string | Uint8Array | object
 };
 
+const MAX_MOCK_CANCELLED = 1024;
+
 /** Headless mock HTTP capability for deterministic unit tests. */
 export class MockHttp implements PlatformHttp {
   private nextId = 1;
@@ -139,6 +152,10 @@ export class MockHttp implements PlatformHttp {
 
   constructor(handler?: MockHttpHandler) {
     this.handler = handler ?? (() => ({ status: 404, statusText: "Not Found", body: "" }));
+  }
+
+  get cancelledCount(): number {
+    return this.cancelled.size;
   }
 
   request(options: HttpRequestOptions): number {
@@ -171,13 +188,37 @@ export class MockHttp implements PlatformHttp {
   }
 
   poll(): readonly HttpCompletion[] {
-    if(this.ready.length === 0) return [];
-    const out = this.ready.filter(c => !this.cancelled.has(c.requestId));
+    if(this.ready.length === 0) {
+      this.cancelled.clear();
+      return [];
+    }
+    const out: HttpCompletion[] = [];
+    for(let i = 0; i < this.ready.length; i++) {
+      const item = this.ready[i]!;
+      if(!this.cancelled.delete(item.requestId)) {
+        out.push(item);
+      }
+    }
     this.ready.length = 0;
+    this.cancelled.clear();
     return out;
   }
 
   cancel(requestId: number): void {
-    this.cancelled.add(requestId);
+    let removed = false;
+    for(let i = this.ready.length - 1; i >= 0; i--) {
+      if(this.ready[i]!.requestId === requestId) {
+        this.ready.splice(i, 1);
+        removed = true;
+      }
+    }
+    // Only track future/deferred cancellations; never accumulate already-completed IDs.
+    if(!removed && requestId >= this.nextId) {
+      if(this.cancelled.size >= MAX_MOCK_CANCELLED) {
+        const oldest = this.cancelled.values().next().value;
+        if(oldest !== undefined) this.cancelled.delete(oldest);
+      }
+      this.cancelled.add(requestId);
+    }
   }
 }
