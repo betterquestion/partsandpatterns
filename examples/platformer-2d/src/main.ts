@@ -91,10 +91,12 @@ class LevelFeature extends Feature {
         const whiteTex = textures.add({
           width: 2,
           height: 2,
+          /* oxlint-disable style/list-style */
           pixels: new Uint8Array([
             255, 255, 255, 255, 255, 255, 255, 255,
             255, 255, 255, 255, 255, 255, 255, 255
           ])
+          /* oxlint-enable style/list-style */
         });
 
         sfx.jump = audioClips.add(createToneClip(440, 0.12, { waveform: "triangle", gain: 0.25 }));

@@ -381,10 +381,19 @@ export class Physics3DFeature extends Feature {
 
         const step = physics.backend.stepAndSync(fixed.dt, physics.subSteps);
         const syncedByEntity = new Map<Entity, {
-          px: number, py: number, pz: number,
-          qx: number, qy: number, qz: number, qw: number,
-          vx: number, vy: number, vz: number,
-          avx: number, avy: number, avz: number
+          px: number,
+          py: number,
+          pz: number,
+          qx: number,
+          qy: number,
+          qz: number,
+          qw: number,
+          vx: number,
+          vy: number,
+          vz: number,
+          avx: number,
+          avy: number,
+          avz: number
         }>();
 
         for(let i = 0; i < step.bodies.length; i++) {
