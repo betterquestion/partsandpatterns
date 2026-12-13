@@ -109,6 +109,7 @@ const scratchLoc: { arch: ReturnType<World["_archetypes"]> extends IterableItera
 const scratchDirtySet = new Set<Entity>();
 const scratchRoots = new Set<Entity>();
 const scratchVisited = new Set<Entity>();
+const scratchAncestors = new Set<Entity>();
 const matrixStack: Mat4[] = [];
 
 function getStackMat(depth: number): Mat4 {
@@ -120,10 +121,14 @@ function getStackMat(depth: number): Mat4 {
 
 function resolveAncestorGlobalTransform(world: World, entity: Entity, out: Mat4): Mat4 | null {
   let curr = entity;
+  scratchAncestors.clear();
+  scratchAncestors.add(curr);
   while(true) {
     const parents = world.targets(curr, ChildOf);
     if(parents.length === 0) return null;
     const parent = parents[0]!;
+    if(scratchAncestors.has(parent)) return null;
+    scratchAncestors.add(parent);
     if(world._locateEntity(parent, scratchLoc) && scratchLoc.arch) {
       const parentTransformCols = scratchLoc.arch.columns.get(Transform.id);
       const parentGlobalCols = scratchLoc.arch.columns.get(GlobalTransform.id);
@@ -208,7 +213,9 @@ export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Ent
   for(const entity of dirtyEntities) {
     let curr = entity;
     let topDirty = entity;
-    while(true) {
+    scratchAncestors.clear();
+    while(!scratchAncestors.has(curr)) {
+      scratchAncestors.add(curr);
       const parents = world.targets(curr, ChildOf);
       if(parents.length === 0) break;
       const parent = parents[0]!;
