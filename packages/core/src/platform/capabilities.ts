@@ -1,6 +1,20 @@
 import { defineResource } from "../ecs/index.ts";
-import { getNativeHostGlobal, MemoryFilesystem, NativeHostFilesystem, type NativeHostHttpBinding, type PlatformFilesystem } from "./fs.ts";
-import { AppLifecyclePhase, CursorMode, type AppLifecyclePhaseValue, type CursorModeValue } from "./generated/abi.ts";
+import {
+  encodeUtf8,
+  getNativeHostGlobal,
+  MemoryFilesystem,
+  NativeHostFilesystem,
+  type NativeHostHttpBinding,
+  type NativeHostHttpRequestInit,
+  type PlatformFilesystem
+} from "./fs.ts";
+import {
+  ABI_VERSION,
+  AppLifecyclePhase,
+  CursorMode,
+  type AppLifecyclePhaseValue,
+  type CursorModeValue
+} from "./generated/abi.ts";
 import { createHttpBridge, MockHttp, type HttpBridge, type HttpCompletion, type HttpRequestOptions, type PlatformHttp } from "./http.ts";
 
 export interface PlatformApplication {
@@ -27,13 +41,39 @@ export interface PlatformPresentation {
 
 export type PlatformInputEvent =
   | {
+    readonly kind: "lifecycle",
+    readonly abiKind?: number,
+    readonly phase: AppLifecyclePhaseValue
+  }
+  | {
+    readonly kind: "windowResized",
+    readonly abiKind?: number,
+    readonly width: number,
+    readonly height: number,
+    readonly pixelWidth: number,
+    readonly pixelHeight: number,
+    readonly dpiScale: number
+  }
+  | {
+    readonly kind: "windowFocus",
+    readonly abiKind?: number,
+    readonly focused: boolean
+  }
+  | {
+    readonly kind: "windowCloseRequested",
+    readonly abiKind?: number
+  }
+  | {
     readonly kind: "keyDown" | "keyUp",
+    readonly abiKind?: number,
     readonly scanCode: string,
     readonly keyCode: string,
+    readonly modifiers?: number,
     readonly repeat?: boolean
   }
   | {
     readonly kind: "mouseMove",
+    readonly abiKind?: number,
     readonly x: number,
     readonly y: number,
     readonly deltaX: number,
@@ -41,44 +81,53 @@ export type PlatformInputEvent =
   }
   | {
     readonly kind: "mouseButtonDown" | "mouseButtonUp",
+    readonly abiKind?: number,
     readonly button: "left" | "right" | "middle" | "x1" | "x2"
   }
   | {
     readonly kind: "mouseWheel",
+    readonly abiKind?: number,
     readonly deltaX: number,
     readonly deltaY: number
   }
   | {
     readonly kind: "gamepadConnected",
+    readonly abiKind?: number,
     readonly gamepadId: number,
     readonly name: string
   }
   | {
     readonly kind: "gamepadDisconnected",
+    readonly abiKind?: number,
     readonly gamepadId: number
   }
   | {
     readonly kind: "gamepadButtonDown" | "gamepadButtonUp",
+    readonly abiKind?: number,
     readonly gamepadId: number,
     readonly button: string
   }
   | {
     readonly kind: "gamepadAxis",
+    readonly abiKind?: number,
     readonly gamepadId: number,
     readonly axis: string,
     readonly value: number
   }
   | {
     readonly kind: "textInput",
+    readonly abiKind?: number,
     readonly text: string
   }
   | {
     readonly kind: "textComposition",
+    readonly abiKind?: number,
     readonly text: string,
     readonly cursor: number
   }
   | {
     readonly kind: "touchDown" | "touchMove" | "touchUp",
+    readonly abiKind?: number,
     readonly fingerId: number,
     readonly x: number,
     readonly y: number
@@ -108,7 +157,9 @@ export interface Platform {
   readonly fs: PlatformFilesystem,
   readonly http: PlatformHttp,
   readonly httpBridge: HttpBridge,
-  readonly input: PlatformInputQueue
+  readonly input: PlatformInputQueue,
+  rumbleGamepad?(gamepadId: number, lowFrequency: number, highFrequency: number, durationMs: number): boolean,
+  setTextInputEnabled?(enabled: boolean): boolean
 }
 
 export interface HeadlessPlatformOptions {
@@ -116,13 +167,17 @@ export interface HeadlessPlatformOptions {
   readonly http?: PlatformHttp,
   readonly width?: number,
   readonly height?: number,
+  readonly pixelWidth?: number,
+  readonly pixelHeight?: number,
   readonly dpiScale?: number
 }
 
 export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): Platform {
   const width = options.width ?? 1280;
   const height = options.height ?? 720;
-  const dpiScale = options.dpiScale ?? 1;
+  const dpiScale = options.dpiScale && options.dpiScale > 0 ? options.dpiScale : 1;
+  const pixelWidth = options.pixelWidth && options.pixelWidth > 0 ? options.pixelWidth : Math.round(width * dpiScale);
+  const pixelHeight = options.pixelHeight && options.pixelHeight > 0 ? options.pixelHeight : Math.round(height * dpiScale);
   const fs = options.fs ?? new MemoryFilesystem();
   const http = options.http ?? new MockHttp();
   const httpBridge = createHttpBridge(http);
@@ -146,8 +201,8 @@ export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): P
   };
 
   const presentation: PlatformPresentation = {
-    pixelWidth: Math.round(width * dpiScale),
-    pixelHeight: Math.round(height * dpiScale),
+    pixelWidth,
+    pixelHeight,
     logicalWidth: width,
     logicalHeight: height,
     dpiScale
@@ -160,7 +215,13 @@ export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): P
     fs,
     http,
     httpBridge,
-    input: new PlatformInputQueue()
+    input: new PlatformInputQueue(),
+    rumbleGamepad() {
+      return false;
+    },
+    setTextInputEnabled() {
+      return false;
+    }
   };
 }
 
@@ -172,7 +233,23 @@ class NativeHostHttp implements PlatformHttp {
   }
 
   request(options: HttpRequestOptions): number {
-    return this.binding.request(options.method ?? "GET", options.url);
+    const method = options.method ?? "GET";
+    const init: NativeHostHttpRequestInit = {
+      headers: options.headers,
+      body: typeof options.body === "string" ? encodeUtf8(options.body) : options.body,
+      timeoutMs: options.timeoutMs,
+      connectTimeoutMs: options.connectTimeoutMs,
+      maxResponseBytes: options.maxResponseBytes
+    };
+    const hasInit =
+      init.headers !== undefined ||
+      init.body !== undefined ||
+      init.timeoutMs !== undefined ||
+      init.connectTimeoutMs !== undefined ||
+      init.maxResponseBytes !== undefined;
+    return hasInit
+      ? this.binding.request(method, options.url, init)
+      : this.binding.request(method, options.url);
   }
 
   poll(): readonly HttpCompletion[] {
@@ -182,16 +259,18 @@ class NativeHostHttp implements PlatformHttp {
       const item = raw[i]!;
       if(item.error !== undefined) {
         out.push({ requestId: item.requestId, error: new Error(item.error) });
-      } else {
+      } else if(item.status !== undefined || item.body !== undefined) {
         out.push({
           requestId: item.requestId,
           response: {
             status: item.status ?? 200,
-            statusText: "",
-            headers: {},
+            statusText: item.statusText ?? "",
+            headers: item.headers ? { ...item.headers } : {},
             body: item.body ?? new Uint8Array(0)
           }
         });
+      } else {
+        out.push({ requestId: item.requestId });
       }
     }
     return out;
@@ -206,19 +285,72 @@ class NativeHostHttp implements PlatformHttp {
 export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions): Platform {
   const native = getNativeHostGlobal();
   if(native) {
+    if(native.abiVersion !== ABI_VERSION) {
+      throw new Error(
+        `Native host ABI version mismatch: expected ${ABI_VERSION}, got ${String(native.abiVersion)}`
+      );
+    }
+
+    const metrics = native.getWindowMetrics?.();
     const winSize = native.getWindowSize?.();
+    const logicalWidth =
+      metrics && metrics.logicalWidth > 0
+        ? metrics.logicalWidth
+        : winSize && winSize.width > 0
+          ? winSize.width
+          : fallbackOptions?.width;
+    const logicalHeight =
+      metrics && metrics.logicalHeight > 0
+        ? metrics.logicalHeight
+        : winSize && winSize.height > 0
+          ? winSize.height
+          : fallbackOptions?.height;
+    const dpiScale =
+      metrics && metrics.dpiScale > 0
+        ? metrics.dpiScale
+        : fallbackOptions?.dpiScale;
+    const pixelWidth =
+      metrics && metrics.pixelWidth > 0
+        ? metrics.pixelWidth
+        : fallbackOptions?.pixelWidth;
+    const pixelHeight =
+      metrics && metrics.pixelHeight > 0
+        ? metrics.pixelHeight
+        : fallbackOptions?.pixelHeight;
+
     const plat = createHeadlessPlatform({
       ...fallbackOptions,
-      width: winSize && winSize.width > 0 ? winSize.width : fallbackOptions?.width,
-      height: winSize && winSize.height > 0 ? winSize.height : fallbackOptions?.height,
+      width: logicalWidth,
+      height: logicalHeight,
+      pixelWidth,
+      pixelHeight,
+      dpiScale,
       fs: new NativeHostFilesystem(native.fs),
       http: native.http ? new NativeHostHttp(native.http) : fallbackOptions?.http
     });
+
+    if(native.getCursorMode) {
+      plat.windowing.cursorMode = native.getCursorMode();
+    }
+    const baseSetCursorMode = plat.windowing.setCursorMode.bind(plat.windowing);
+    plat.windowing.setCursorMode = (mode: CursorModeValue) => {
+      baseSetCursorMode(mode);
+      native.setCursorMode?.(mode);
+    };
+
     const baseQuit = plat.application.requestQuit.bind(plat.application);
     plat.application.requestQuit = () => {
       baseQuit();
       native.requestQuit?.();
     };
+
+    plat.rumbleGamepad = (gamepadId: number, lowFrequency: number, highFrequency: number, durationMs: number) => {
+      return native.rumbleGamepad ? native.rumbleGamepad(gamepadId, lowFrequency, highFrequency, durationMs) : false;
+    };
+    plat.setTextInputEnabled = (enabled: boolean) => {
+      return native.setTextInputEnabled ? native.setTextInputEnabled(enabled) : false;
+    };
+
     return plat;
   }
   return createHeadlessPlatform(fallbackOptions);

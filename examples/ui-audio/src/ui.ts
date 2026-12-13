@@ -31,7 +31,7 @@ export const setupUi = system(
     const panel = commands.spawn(
       UiNode({
         direction: "column",
-        width: 390,
+        width: 448,
         left: 24,
         top: 24,
         padding: uiEdges(18),

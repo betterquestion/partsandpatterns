@@ -45,14 +45,31 @@ struct VertexOutput {
   @location(3) light_clip_pos: vec4<f32>,
 };
 
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len_sq = dot(v, v);
+  if (len_sq > 1e-12) {
+    return v * inverseSqrt(len_sq);
+  }
+  return fallback;
+}
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
   var out: VertexOutput;
   let world = u_draw.model * vec4<f32>(in.position, 1.0);
   out.clip_position = u_frame.view_proj * world;
   out.world_pos = world.xyz;
-  let normal_world = (u_draw.model * vec4<f32>(in.normal, 0.0)).xyz;
-  out.world_normal = normalize(normal_world);
+  let c0 = u_draw.model[0].xyz;
+  let c1 = u_draw.model[1].xyz;
+  let c2 = u_draw.model[2].xyz;
+  let cof0 = cross(c1, c2);
+  let cof1 = cross(c2, c0);
+  let cof2 = cross(c0, c1);
+  let det = dot(c0, cof0);
+  let det_sign = select(1.0, -1.0, det < 0.0);
+  let normal_mat = mat3x3<f32>(cof0, cof1, cof2);
+  let normal_world = (normal_mat * in.normal) * det_sign;
+  out.world_normal = safe_normalize(normal_world, vec3<f32>(0.0, 1.0, 0.0));
   out.uv = in.uv;
   out.light_clip_pos = u_frame.light_view_proj * world;
   return out;
@@ -67,18 +84,23 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn wrap_texel(coord: vec2<i32>, dims: vec2<i32>) -> vec2<i32> {
+  let safe_dims = max(dims, vec2<i32>(1, 1));
+  return ((coord % safe_dims) + safe_dims) % safe_dims;
+}
+
 fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-  let dims = vec2<f32>(textureDimensions(tex, 0));
-  let max_coord = vec2<i32>(textureDimensions(tex, 0)) - vec2<i32>(1, 1);
+  let dims_i = vec2<i32>(textureDimensions(tex, 0));
+  let dims = vec2<f32>(dims_i);
   let wrapped = fract(uv);
   let fcoord = wrapped * dims - vec2<f32>(0.5, 0.5);
   let base = vec2<i32>(floor(fcoord));
   let frac = fract(fcoord);
 
-  let c00 = clamp(base, vec2<i32>(0, 0), max_coord);
-  let c10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord);
-  let c01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord);
-  let c11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0, 0), max_coord);
+  let c00 = wrap_texel(base, dims_i);
+  let c10 = wrap_texel(base + vec2<i32>(1, 0), dims_i);
+  let c01 = wrap_texel(base + vec2<i32>(0, 1), dims_i);
+  let c11 = wrap_texel(base + vec2<i32>(1, 1), dims_i);
 
   let t00 = textureLoad(tex, c00, 0);
   let t10 = textureLoad(tex, c10, 0);
@@ -91,7 +113,10 @@ fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
 }
 
 fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
-  let ndc = light_clip.xyz / max(light_clip.w, 0.0001);
+  if (light_clip.w <= 1e-6) {
+    return 1.0;
+  }
+  let ndc = light_clip.xyz / light_clip.w;
   let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
     return 1.0;
@@ -118,7 +143,7 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let tex_srgb = sample_bilinear(u_base_tex, in.uv);
-  let tex_linear = pow(tex_srgb.rgb, vec3<f32>(2.2));
+  let tex_linear = pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
   let albedo = u_material.base_color.rgb * tex_linear;
   let alpha = u_material.base_color.a * tex_srgb.a;
   let emissive = u_material.emissive_and_metallic.rgb;
@@ -128,20 +153,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let receive_shadows = u_material.roughness_unlit_shadows.z;
 
   if (unlit > 0.5) {
-    return vec4<f32>(albedo + emissive, alpha);
+    let unlit_linear = clamp(albedo + emissive, vec3<f32>(0.0), vec3<f32>(1.0));
+    let unlit_srgb = pow(unlit_linear, vec3<f32>(1.0 / 2.2));
+    return vec4<f32>(unlit_srgb, alpha);
   }
 
-  let n = normalize(in.world_normal);
-  let v = normalize(u_lights.camera_pos.xyz - in.world_pos);
+  let n = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+  let v = safe_normalize(u_lights.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
   let shininess = mix(128.0, 4.0, roughness * roughness);
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
   // Directional light + PCF soft shadow
-  let l_dir = normalize(-u_lights.dir_and_illum.xyz);
+  let l_dir = safe_normalize(-u_lights.dir_and_illum.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let dir_strength = u_lights.dir_and_illum.w;
   let dir_color = u_lights.dir_color_and_amb_bright.rgb * dir_strength;
   let ndotl = max(dot(n, l_dir), 0.0);
-  let h_dir = normalize(l_dir + v);
+  let h_dir = safe_normalize(l_dir + v, vec3<f32>(0.0, 0.0, 0.0));
   let spec_dir = pow(max(dot(n, h_dir), 0.0), shininess) * (1.0 - roughness * 0.6);
   var shadow = 1.0;
   if (receive_shadows > 0.5 && ndotl > 0.0) {
@@ -157,9 +184,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let to_pt = u_lights.point_pos_and_range.xyz - in.world_pos;
     let dist = length(to_pt);
     let atten = clamp(1.0 - dist / pt_range, 0.0, 1.0);
-    let l_pt = to_pt / max(dist, 0.0001);
+    let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
     let ndotl_pt = max(dot(n, l_pt), 0.0);
-    let h_pt = normalize(l_pt + v);
+    let h_pt = safe_normalize(l_pt + v, vec3<f32>(0.0, 0.0, 0.0));
     let spec_pt = pow(max(dot(n, h_pt), 0.0), shininess) * (1.0 - roughness * 0.6);
     color += (albedo * (1.0 - metallic) * ndotl_pt + f0 * spec_pt * ndotl_pt) * (pt_intensity * atten * atten);
   }

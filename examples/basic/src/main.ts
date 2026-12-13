@@ -11,7 +11,7 @@ import { drawGizmos } from "./gizmos.ts";
 import { setupLighting } from "./lighting.ts";
 import { handleSpinBoost, rotateSpinners, setupScene } from "./scene.ts";
 
-export default createGame({ mode: "release" })
+export default createGame()
   .use(AssetFeature)
   .use(TransformFeature)
   .use(InputFeature)

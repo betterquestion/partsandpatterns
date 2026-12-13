@@ -1,5 +1,5 @@
 import { defineEvent } from "../app/index.ts";
-import { defineResource } from "../ecs/index.ts";
+import { defineResource, type ExclusiveReadonly } from "../ecs/index.ts";
 import { CursorMode, type CursorModeValue } from "../platform/index.ts";
 import { ScanCode, type GamepadAxisValue, type GamepadButtonValue, type MouseButtonValue, type ScanCodeValue } from "./codes.ts";
 
@@ -46,6 +46,7 @@ class ButtonTrack<T extends string> {
 export class KeyboardState {
   private readonly scans = new ButtonTrack<ScanCodeValue>();
   private readonly keys = new ButtonTrack<string>();
+  private readonly heldKeyByScan = new Map<ScanCodeValue, string>();
 
   get shift(): boolean {
     return this.scans.down(ScanCode.ShiftLeft) || this.scans.down(ScanCode.ShiftRight);
@@ -73,14 +74,36 @@ export class KeyboardState {
   keyJustPressed(key: string): boolean { return this.keys.justPressed(key); }
   keyJustReleased(key: string): boolean { return this.keys.justReleased(key); }
 
+  private isLogicalKeyHeldByAnyScan(keyCode: string): boolean {
+    for(const heldKey of this.heldKeyByScan.values()) {
+      if(heldKey === keyCode) return true;
+    }
+    return false;
+  }
+
   _onKeyDown(scanCode: ScanCodeValue, keyCode: string): void {
     this.scans._press(scanCode);
+    const prevKey = this.heldKeyByScan.get(scanCode);
+    if(prevKey !== undefined && prevKey !== keyCode) {
+      this.heldKeyByScan.set(scanCode, keyCode);
+      if(!this.isLogicalKeyHeldByAnyScan(prevKey)) {
+        this.keys._release(prevKey);
+      }
+      this.keys._press(keyCode);
+      return;
+    }
+    this.heldKeyByScan.set(scanCode, keyCode);
     this.keys._press(keyCode);
   }
 
   _onKeyUp(scanCode: ScanCodeValue, keyCode: string): void {
     this.scans._release(scanCode);
-    this.keys._release(keyCode);
+    const recordedKey = this.heldKeyByScan.get(scanCode);
+    this.heldKeyByScan.delete(scanCode);
+    const keyToRelease = recordedKey ?? keyCode;
+    if(!this.isLogicalKeyHeldByAnyScan(keyToRelease)) {
+      this.keys._release(keyToRelease);
+    }
   }
 
   _clearFrameEdges(): void {
@@ -166,6 +189,12 @@ export class GamepadDevice {
   deadzone = 0.15;
   private readonly buttons = new ButtonTrack<GamepadButtonValue>();
   private readonly axes = new Map<string, number>();
+  private readonly prevFrameAxes = new Map<string, number>();
+  private readonly prevFixedAxes = new Map<string, number>();
+  private readonly frameMinAxes = new Map<string, number>();
+  private readonly frameMaxAxes = new Map<string, number>();
+  private readonly fixedMinAxes = new Map<string, number>();
+  private readonly fixedMaxAxes = new Map<string, number>();
   private readonly onRumble: (req: RumbleRequest) => void;
 
   constructor(id: number, name: string, onRumble: (req: RumbleRequest) => void) {
@@ -180,15 +209,72 @@ export class GamepadDevice {
   fixedJustPressed(button: GamepadButtonValue): boolean { return this.buttons.fixedJustPressed(button); }
   fixedJustReleased(button: GamepadButtonValue): boolean { return this.buttons.fixedJustReleased(button); }
 
+  private applyDeadzone(rawValue: number): number {
+    if(!Number.isFinite(rawValue)) return 0;
+    const clamped = Math.max(-1, Math.min(1, rawValue));
+    const dz = Number.isNaN(this.deadzone) ? 0 : Math.max(0, this.deadzone);
+    if(dz >= 1) return 0;
+    const abs = Math.abs(clamped);
+    if(abs <= dz) return 0;
+    const scaled = (abs - dz) / (1 - dz);
+    const out = (clamped >= 0 ? 1 : -1) * Math.min(1, scaled);
+    return Object.is(out, -0) ? 0 : out;
+  }
+
+  private axisEdgePressed(
+    name: GamepadAxisValue,
+    threshold: number,
+    prevMap: Map<string, number>,
+    minMap: Map<string, number>,
+    maxMap: Map<string, number>
+  ): boolean {
+    if(!Number.isFinite(threshold)) return false;
+    const currRaw = this.axes.get(name) ?? 0;
+    const prev = this.applyDeadzone(prevMap.get(name) ?? 0);
+    const curr = this.applyDeadzone(currRaw);
+    const min = this.applyDeadzone(minMap.get(name) ?? currRaw);
+    const max = this.applyDeadzone(maxMap.get(name) ?? currRaw);
+    return (prev < threshold && max >= threshold) || (min < threshold && curr >= threshold);
+  }
+
+  private axisEdgeReleased(
+    name: GamepadAxisValue,
+    threshold: number,
+    prevMap: Map<string, number>,
+    minMap: Map<string, number>,
+    maxMap: Map<string, number>
+  ): boolean {
+    if(!Number.isFinite(threshold)) return false;
+    const currRaw = this.axes.get(name) ?? 0;
+    const prev = this.applyDeadzone(prevMap.get(name) ?? 0);
+    const curr = this.applyDeadzone(currRaw);
+    const min = this.applyDeadzone(minMap.get(name) ?? currRaw);
+    const max = this.applyDeadzone(maxMap.get(name) ?? currRaw);
+    return (prev >= threshold && min < threshold) || (max >= threshold && curr < threshold);
+  }
+
   axis(name: GamepadAxisValue): number {
-    const raw = this.axes.get(name) ?? 0;
-    if(Math.abs(raw) < this.deadzone) return 0;
-    const sign = raw >= 0 ? 1 : -1;
-    return sign * ((Math.abs(raw) - this.deadzone) / (1 - this.deadzone));
+    return this.applyDeadzone(this.axes.get(name) ?? 0);
   }
 
   rawAxis(name: GamepadAxisValue): number {
     return this.axes.get(name) ?? 0;
+  }
+
+  axisJustPressed(name: GamepadAxisValue, threshold = 0.5): boolean {
+    return this.axisEdgePressed(name, threshold, this.prevFrameAxes, this.frameMinAxes, this.frameMaxAxes);
+  }
+
+  axisJustReleased(name: GamepadAxisValue, threshold = 0.5): boolean {
+    return this.axisEdgeReleased(name, threshold, this.prevFrameAxes, this.frameMinAxes, this.frameMaxAxes);
+  }
+
+  fixedAxisJustPressed(name: GamepadAxisValue, threshold = 0.5): boolean {
+    return this.axisEdgePressed(name, threshold, this.prevFixedAxes, this.fixedMinAxes, this.fixedMaxAxes);
+  }
+
+  fixedAxisJustReleased(name: GamepadAxisValue, threshold = 0.5): boolean {
+    return this.axisEdgeReleased(name, threshold, this.prevFixedAxes, this.fixedMinAxes, this.fixedMaxAxes);
   }
 
   rumble(lowFrequency: number, highFrequency: number, durationMs: number): void {
@@ -197,9 +283,42 @@ export class GamepadDevice {
 
   _onButtonDown(btn: GamepadButtonValue): void { this.buttons._press(btn); }
   _onButtonUp(btn: GamepadButtonValue): void { this.buttons._release(btn); }
-  _onAxis(axis: string, value: number): void { this.axes.set(axis, value); }
-  _clearFrameEdges(): void { this.buttons._clearFrameEdges(); }
-  _clearFixedEdges(): void { this.buttons._clearFixedEdges(); }
+
+  _onAxis(axis: string, value: number): void {
+    const clamped = Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0;
+    const clean = Object.is(clamped, -0) ? 0 : clamped;
+    this.axes.set(axis, clean);
+
+    const frameMin = this.frameMinAxes.get(axis);
+    this.frameMinAxes.set(axis, frameMin === undefined ? clean : Math.min(frameMin, clean));
+    const frameMax = this.frameMaxAxes.get(axis);
+    this.frameMaxAxes.set(axis, frameMax === undefined ? clean : Math.max(frameMax, clean));
+
+    const fixedMin = this.fixedMinAxes.get(axis);
+    this.fixedMinAxes.set(axis, fixedMin === undefined ? clean : Math.min(fixedMin, clean));
+    const fixedMax = this.fixedMaxAxes.get(axis);
+    this.fixedMaxAxes.set(axis, fixedMax === undefined ? clean : Math.max(fixedMax, clean));
+  }
+
+  _clearFrameEdges(): void {
+    this.buttons._clearFrameEdges();
+    this.prevFrameAxes.clear();
+    for(const [axis, value] of this.axes) {
+      this.prevFrameAxes.set(axis, value);
+    }
+    this.frameMinAxes.clear();
+    this.frameMaxAxes.clear();
+  }
+
+  _clearFixedEdges(): void {
+    this.buttons._clearFixedEdges();
+    this.prevFixedAxes.clear();
+    for(const [axis, value] of this.axes) {
+      this.prevFixedAxes.set(axis, value);
+    }
+    this.fixedMinAxes.clear();
+    this.fixedMaxAxes.clear();
+  }
 }
 
 export class GamepadsState {
@@ -314,13 +433,55 @@ export class TouchesState {
 export const GamepadConnectedEvent = defineEvent<{ readonly id: number, readonly name: string }>("GamepadConnected");
 export const GamepadDisconnectedEvent = defineEvent<{ readonly id: number }>("GamepadDisconnected");
 
-export const Keyboard = defineResource<KeyboardState>("Keyboard", () => new KeyboardState());
-export type Keyboard = Readonly<KeyboardState>;
-export const Mouse = defineResource<MouseState>("Mouse", () => new MouseState());
-export type Mouse = Readonly<MouseState>;
-export const Gamepads = defineResource<GamepadsState>("Gamepads", () => new GamepadsState());
-export type Gamepads = Readonly<GamepadsState>;
-export const TextInput = defineResource<TextInputState>("TextInput", () => new TextInputState());
-export type TextInput = Readonly<TextInputState>;
-export const Touches = defineResource<TouchesState>("Touches", () => new TouchesState());
-export type Touches = Readonly<TouchesState>;
+export type ReadonlyKeyboardState = ExclusiveReadonly<
+  KeyboardState,
+  "_onKeyDown" | "_onKeyUp" | "_clearFrameEdges" | "_clearFixedEdges"
+>;
+
+export type ReadonlyMouseState = ExclusiveReadonly<
+  MouseState,
+  "setCursorMode" | "_setCursorHandler" | "_onMove" | "_onWheel" | "_onButtonDown" | "_onButtonUp" | "_clearFrameEdges" | "_clearFixedEdges"
+>;
+
+export type ReadonlyGamepadDevice = ExclusiveReadonly<
+  GamepadDevice,
+  "rumble" | "_onButtonDown" | "_onButtonUp" | "_onAxis" | "_clearFrameEdges" | "_clearFixedEdges"
+>;
+
+export type ReadonlyGamepadsState = ExclusiveReadonly<
+  GamepadsState,
+  "get" | "first" | "all" | "pendingRumbles" | "_connect" | "_disconnect" | "_clearFrameEdges" | "_clearFixedEdges"
+> & {
+  readonly pendingRumbles: readonly RumbleRequest[],
+  get(id: number): ReadonlyGamepadDevice | undefined,
+  first(): ReadonlyGamepadDevice | undefined,
+  all(): readonly ReadonlyGamepadDevice[]
+};
+
+export type ReadonlyTextInputState = ExclusiveReadonly<
+  TextInputState,
+  "_appendText" | "_setComposition" | "_clearFrameEdges"
+>;
+
+export type ReadonlyTouchFinger = Readonly<TouchFinger>;
+
+export type ReadonlyTouchesState = ExclusiveReadonly<
+  TouchesState,
+  "get" | "all" | "justStarted" | "justEnded" | "_onDown" | "_onMove" | "_onUp" | "_clearFrameEdges"
+> & {
+  readonly justStarted: readonly ReadonlyTouchFinger[],
+  readonly justEnded: readonly ReadonlyTouchFinger[],
+  get(id: number): ReadonlyTouchFinger | undefined,
+  all(): readonly ReadonlyTouchFinger[]
+};
+
+export const Keyboard = defineResource<KeyboardState, ReadonlyKeyboardState>("Keyboard", () => new KeyboardState());
+export type Keyboard = ReadonlyKeyboardState;
+export const Mouse = defineResource<MouseState, ReadonlyMouseState>("Mouse", () => new MouseState());
+export type Mouse = ReadonlyMouseState;
+export const Gamepads = defineResource<GamepadsState, ReadonlyGamepadsState>("Gamepads", () => new GamepadsState());
+export type Gamepads = ReadonlyGamepadsState;
+export const TextInput = defineResource<TextInputState, ReadonlyTextInputState>("TextInput", () => new TextInputState());
+export type TextInput = ReadonlyTextInputState;
+export const Touches = defineResource<TouchesState, ReadonlyTouchesState>("Touches", () => new TouchesState());
+export type Touches = ReadonlyTouchesState;
