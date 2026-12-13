@@ -99,6 +99,7 @@ export type OrderingTarget = SystemDef<any> | SystemSet;
 export interface SystemDef<P extends SystemParamsSchema = SystemParamsSchema> {
   readonly __kind: "system",
   readonly id: number,
+  readonly ancestorIds: readonly number[],
   readonly name: string,
   readonly params: P,
   readonly run: (resolved: ResolvedSystemParams<P>) => void,
@@ -117,6 +118,7 @@ let nextSystemId = 1;
 
 function makeSystemDef<P extends SystemParamsSchema>(
   id: number,
+  ancestorIds: readonly number[],
   name: string,
   params: P,
   run: (resolved: ResolvedSystemParams<P>) => void,
@@ -125,9 +127,11 @@ function makeSystemDef<P extends SystemParamsSchema>(
   sets: readonly SystemSet[],
   conditions: readonly RunCondition[]
 ): SystemDef<P> {
+  const nextAncestors = [...ancestorIds, id];
   return {
     __kind: "system",
     id,
+    ancestorIds,
     name,
     params,
     run,
@@ -136,19 +140,19 @@ function makeSystemDef<P extends SystemParamsSchema>(
     sets,
     conditions,
     named(nextName: string) {
-      return makeSystemDef(id, nextName, params, run, beforeTargets, afterTargets, sets, conditions);
+      return makeSystemDef(nextSystemId++, nextAncestors, nextName, params, run, beforeTargets, afterTargets, sets, conditions);
     },
     before(...targets: OrderingTarget[]) {
-      return makeSystemDef(id, name, params, run, [...beforeTargets, ...targets], afterTargets, sets, conditions);
+      return makeSystemDef(nextSystemId++, nextAncestors, name, params, run, [...beforeTargets, ...targets], afterTargets, sets, conditions);
     },
     after(...targets: OrderingTarget[]) {
-      return makeSystemDef(id, name, params, run, beforeTargets, [...afterTargets, ...targets], sets, conditions);
+      return makeSystemDef(nextSystemId++, nextAncestors, name, params, run, beforeTargets, [...afterTargets, ...targets], sets, conditions);
     },
     inSet(...nextSets: SystemSet[]) {
-      return makeSystemDef(id, name, params, run, beforeTargets, afterTargets, [...sets, ...nextSets], conditions);
+      return makeSystemDef(nextSystemId++, nextAncestors, name, params, run, beforeTargets, afterTargets, [...sets, ...nextSets], conditions);
     },
     runIf(condition: RunCondition) {
-      return makeSystemDef(id, name, params, run, beforeTargets, afterTargets, sets, [...conditions, condition]);
+      return makeSystemDef(nextSystemId++, nextAncestors, name, params, run, beforeTargets, afterTargets, sets, [...conditions, condition]);
     }
   };
 }
@@ -159,7 +163,7 @@ export function system<P extends SystemParamsSchema>(
 ): SystemDef<P> {
   const id = nextSystemId++;
   const inferredName = run.name || `System#${id}`;
-  return makeSystemDef(id, inferredName, params, run, [], [], [], []);
+  return makeSystemDef(id, [], inferredName, params, run, [], [], [], []);
 }
 
 export interface SystemAccess {
