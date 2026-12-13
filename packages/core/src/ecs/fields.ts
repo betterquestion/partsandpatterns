@@ -235,15 +235,37 @@ export class Mat4View {
   }
 
   get data(): Float32Array {
-    return this.buf.subarray(this.offset, this.offset + 16);
+    return this.buf.slice(this.offset, this.offset + 16);
   }
 
-  get rawBuffer(): Float32Array {
-    return this.buf;
+  at(index: number): number {
+    if(!Number.isInteger(index) || index < 0 || index >= 16) {
+      throw new RangeError(`Mat4View index ${index} out of bounds (expected integer 0..15)`);
+    }
+    return this.buf[this.offset + index]!;
   }
 
-  get rawOffset(): number {
-    return this.offset;
+  set(index: number, value: number): this {
+    assertWritable(this.readOnly);
+    if(!Number.isInteger(index) || index < 0 || index >= 16) {
+      throw new RangeError(`Mat4View index ${index} out of bounds (expected integer 0..15)`);
+    }
+    this.buf[this.offset + index] = value;
+    this.onWrite?.();
+    return this;
+  }
+
+  setData(values: ArrayLike<number>): this {
+    assertWritable(this.readOnly);
+    if(values.length < 16) {
+      throw new RangeError(`Mat4View.setData() requires at least 16 values, got ${values.length}`);
+    }
+    const o = this.offset;
+    for(let i = 0; i < 16; i++) {
+      this.buf[o + i] = values[i]!;
+    }
+    this.onWrite?.();
+    return this;
   }
 
   setIdentity(): this {
@@ -351,8 +373,7 @@ export interface ReadonlyQuatView {
 
 export interface ReadonlyMat4View {
   readonly data: Float32Array,
-  readonly rawBuffer: Float32Array,
-  readonly rawOffset: number,
+  at(index: number): number,
   toMat4(out?: Mat4): Mat4
 }
 

@@ -126,8 +126,13 @@ export class World {
   }
 
   advanceTick(): number {
-    this._changeTick++;
+    this._changeTick = (this._changeTick + 1) >>> 0;
     return this._changeTick;
+  }
+
+  /** Internal helper for setting the 32-bit change tick (e.g. wrap-around testing). */
+  _setChangeTick(tick: number): void {
+    this._changeTick = tick >>> 0;
   }
 
   _archetypes(): IterableIterator<Archetype> {
@@ -165,7 +170,7 @@ export class World {
     return arch;
   }
 
-  /** Reserves an entity ID immediately for deferred Commands.spawn(). */
+  /** Reserves an entity ID immediately for deferred Commands.spawn() without making it alive or queryable. */
   _reserveEntity(): Entity {
     let index: number;
     if(this.freeList.length > 0) {
@@ -175,19 +180,44 @@ export class World {
       this.ensureEntityCapacity(index);
       this.generations[index] = 1;
     }
-    this.aliveFlags[index] = 1;
-    this._entityCount++;
-    const entity = packEntity(index, this.generations[index]!);
-    const row = this.emptyArchetype.allocateRow(entity, this._changeTick);
-    this.entityArchetypes[index] = this.emptyArchetype;
-    this.entityRows[index] = row;
-    return entity;
+    this.aliveFlags[index] = 2;
+    this.entityArchetypes[index] = undefined;
+    this.entityRows[index] = -1;
+    return packEntity(index, this.generations[index]!);
+  }
+
+  private isReserved(entity: Entity): boolean {
+    const idx = entityIndex(entity);
+    if(idx === 0 || idx >= this.generations.length) return false;
+    return this.aliveFlags[idx] === 2 && this.generations[idx] === entityGeneration(entity);
+  }
+
+  /** Releases an uncommitted reserved entity ID back to the free list with a bumped generation. */
+  _releaseReservedEntity(entity: Entity): void {
+    if(!this.isReserved(entity)) return;
+    const idx = entityIndex(entity);
+    this.aliveFlags[idx] = 0;
+    this.entityArchetypes[idx] = undefined;
+    this.entityRows[idx] = -1;
+    this.generations[idx] = nextGeneration(this.generations[idx]!);
+    this.freeList.push(idx);
   }
 
   _commitReservedEntity(entity: Entity, inputs: readonly Spawnable[]): void {
-    if(!this.alive(entity)) return;
+    if(!this.isReserved(entity)) return;
+    const idx = entityIndex(entity);
+    this.aliveFlags[idx] = 1;
+    this._entityCount++;
+    const row = this.emptyArchetype.allocateRow(entity, this._changeTick);
+    this.entityArchetypes[idx] = this.emptyArchetype;
+    this.entityRows[idx] = row;
     if(inputs.length > 0) {
-      this.add(entity, ...inputs);
+      try {
+        this.add(entity, ...inputs);
+      } catch (err) {
+        this.despawn(entity);
+        throw err;
+      }
     }
   }
 
@@ -199,9 +229,7 @@ export class World {
 
   spawn(...inputs: Spawnable[]): Entity {
     const entity = this._reserveEntity();
-    if(inputs.length > 0) {
-      this.add(entity, ...inputs);
-    }
+    this._commitReservedEntity(entity, inputs);
     return entity;
   }
 
@@ -333,6 +361,7 @@ export class World {
       const outMap = this.outgoingRelations.get(relId)!;
       for(const src of sources) {
         outMap.get(src)?.delete(entity);
+        if(outMap.get(src)?.size === 0) outMap.delete(src);
         if(relDef.onTargetDespawn === "cascade") {
           toCascade.push(src);
         }
@@ -346,7 +375,11 @@ export class World {
       if(!targets) continue;
       const incMap = this.incomingRelations.get(relId)!;
       for(const target of targets) {
-        incMap.get(target)?.delete(entity);
+        const incSet = incMap.get(target);
+        if(incSet) {
+          incSet.delete(entity);
+          if(incSet.size === 0) incMap.delete(target);
+        }
       }
       outMap.delete(entity);
     }
@@ -382,7 +415,7 @@ export class World {
     if(!this.alive(target)) {
       throw new Error(`Cannot add relation "${relation.name}" to dead entity ${target}`);
     }
-    if(source === target) {
+    if(relation.acyclic && source === target) {
       throw new Error(`Self-referential relation "${relation.name}" on entity ${source} is not allowed`);
     }
 
@@ -398,20 +431,22 @@ export class World {
       this.incomingRelations.set(relation.id, incMap);
     }
 
-    // Cycle detection: check if `source` is reachable from `target`
-    const stack: Entity[] = [target];
-    const visited = new Set<Entity>();
-    while(stack.length > 0) {
-      const curr = stack.pop()!;
-      if(visited.has(curr)) continue;
-      visited.add(curr);
-      const nextTargets = outMap.get(curr);
-      if(!nextTargets) continue;
-      for(const next of nextTargets) {
-        if(next === source) {
-          throw new Error(`Cycle detected in relation "${relation.name}" between entities ${source} and ${target}`);
+    if(relation.acyclic) {
+      // Cycle detection: check if `source` is reachable from `target`
+      const stack: Entity[] = [target];
+      const visited = new Set<Entity>();
+      while(stack.length > 0) {
+        const curr = stack.pop()!;
+        if(visited.has(curr)) continue;
+        visited.add(curr);
+        const nextTargets = outMap.get(curr);
+        if(!nextTargets) continue;
+        for(const next of nextTargets) {
+          if(next === source) {
+            throw new Error(`Cycle detected in relation "${relation.name}" between entities ${source} and ${target}`);
+          }
+          stack.push(next);
         }
-        stack.push(next);
       }
     }
 
@@ -431,8 +466,18 @@ export class World {
   }
 
   removeRelation(source: Entity, relation: RelationDef, target: Entity): void {
-    this.outgoingRelations.get(relation.id)?.get(source)?.delete(target);
-    this.incomingRelations.get(relation.id)?.get(target)?.delete(source);
+    const outMap = this.outgoingRelations.get(relation.id);
+    const outSet = outMap?.get(source);
+    if(outSet) {
+      outSet.delete(target);
+      if(outSet.size === 0) outMap!.delete(source);
+    }
+    const incMap = this.incomingRelations.get(relation.id);
+    const incSet = incMap?.get(target);
+    if(incSet) {
+      incSet.delete(source);
+      if(incSet.size === 0) incMap!.delete(target);
+    }
   }
 
   targets(source: Entity, relation: RelationDef): readonly Entity[] {
