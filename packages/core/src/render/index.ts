@@ -68,4 +68,31 @@ export {
   type UiOverlaySource,
   type UiQuadBatch
 } from "./gpu.ts";
+export {
+  GltfNodeName,
+  GltfScene,
+  loadGltfMeshAsset,
+  loadGltfSceneAsset,
+  parseGltfMeshSubAsset,
+  parseGltfSceneSubAsset,
+  resolveGltfRelativeUri,
+  SceneRoot,
+  spawnGltfScene,
+  spawnGltfSceneChildren,
+  type GltfEntitySpawner,
+  type GltfMeshEntry,
+  type GltfNodeEntry,
+  type GltfPrimitiveRef,
+  type GltfSceneData,
+  type NativeHostGltfBinding,
+  type NativeHostGltfImage,
+  type NativeHostGltfMaterial,
+  type NativeHostGltfNode,
+  type NativeHostGltfParsedMesh,
+  type NativeHostGltfParsedScene,
+  type NativeHostGltfSceneDef,
+  type NativeHostImageBinding,
+  type SpawnedGltfScene,
+  type SpawnGltfSceneOptions
+} from "./gltf.ts";
 export { RenderFeature } from "./feature.ts";

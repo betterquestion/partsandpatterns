@@ -5,6 +5,7 @@ export interface MeshData {
   readonly positions: Float32Array,
   readonly normals: Float32Array,
   readonly uvs: Float32Array,
+  readonly tangents?: Float32Array,
   readonly indices: Uint32Array,
   readonly vertexCount: number,
   readonly indexCount: number,
@@ -68,7 +69,8 @@ export function createMeshData(
   positions: Float32Array,
   normals: Float32Array,
   uvs: Float32Array,
-  indices: Uint32Array
+  indices: Uint32Array,
+  tangents?: Float32Array
 ): MeshData {
   const bounds = computeMeshBounds(positions);
   const hx = (bounds.max.x - bounds.min.x) * 0.5;
@@ -78,6 +80,7 @@ export function createMeshData(
     positions,
     normals,
     uvs,
+    ...(tangents ? { tangents } : {}),
     indices,
     vertexCount: Math.floor(positions.length / 3),
     indexCount: indices.length,
