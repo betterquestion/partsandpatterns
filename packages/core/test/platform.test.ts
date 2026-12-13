@@ -316,7 +316,7 @@ describe("partsandpatterns/platform", () => {
       const game = createGame({ mode: "test" })
         .insertResource(PlatformResource, plat)
         .use(InputFeature)
-        .addSystem(Update, system({ gps: Gamepads, txt: mut(TextInput) }, ({ gps, txt }) => {
+        .addSystem(Update, system({ gps: mut(Gamepads), txt: mut(TextInput) }, ({ gps, txt }) => {
           txt.enabled = true;
           gps.get(1)?.rumble(0.25, 0.75, 150);
         }));
