@@ -30,7 +30,8 @@
   },
   "dependencies": {
     "@partsandpatterns/native": "workspace:*",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "typescript": "^5"
   },
   "scripts": {
     "build": "bun x tsc -p tsconfig.json --noEmit",

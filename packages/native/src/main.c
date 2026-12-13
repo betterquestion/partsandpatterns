@@ -1111,18 +1111,62 @@ static int run_script_mode(const char *code, size_t len, const char *filename) {
   return exit_code;
 }
 
-static int64_t get_file_mtime(const char *path) {
-  if (!path || path[0] == '\0') return 0;
+typedef struct FileStamp {
+  bool exists;
+  int64_t modify_time;
+  uint64_t size;
+  uint64_t ino;
+} FileStamp;
+
+static FileStamp get_file_stamp(const char *path) {
+  FileStamp stamp = { false, 0, 0, 0 };
+  if (!path || path[0] == '\0') return stamp;
+  SDL_PathInfo info;
+  if (!SDL_GetPathInfo(path, &info)) return stamp;
+  stamp.exists = true;
+  stamp.modify_time = (int64_t)info.modify_time;
+  stamp.size = (uint64_t)info.size;
+#ifndef _WIN32
   struct stat st;
-  if (stat(path, &st) != 0) return 0;
-  return (int64_t)st.st_mtime;
+  if (stat(path, &st) == 0) {
+    stamp.ino = (uint64_t)st.st_ino;
+  }
+#endif
+  return stamp;
 }
 
-static void check_dev_hot_reload(JSContext *ctx, JSValue app_obj, int64_t *last_bundle_mtime, int64_t *last_asset_mtime) {
+static bool file_stamp_eq(const FileStamp *a, const FileStamp *b) {
+  return a->exists == b->exists &&
+    a->modify_time == b->modify_time &&
+    a->size == b->size &&
+    a->ino == b->ino;
+}
+
+static void dispatch_asset_changed(JSContext *ctx, JSValue app_obj, const char *rel_path, size_t rel_len) {
+  if (!rel_path || rel_len == 0) return;
+  JSValue fn = JS_GetPropertyStr(ctx, app_obj, "onAssetChanged");
+  if (JS_IsFunction(ctx, fn)) {
+    JSValue arg = JS_NewStringLen(ctx, rel_path, rel_len);
+    JSValue r = JS_Call(ctx, fn, app_obj, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    if (JS_IsException(r)) dump_js_exception(ctx);
+    else JS_FreeValue(ctx, r);
+  }
+  JS_FreeValue(ctx, fn);
+}
+
+static void check_dev_hot_reload(
+  JSRuntime *rt,
+  JSContext *ctx,
+  JSValue global,
+  FileStamp *last_bundle_stamp,
+  FileStamp *last_asset_stamp,
+  int64_t *last_asset_seq
+) {
   if (g_host.reload_bundle[0] != '\0') {
-    int64_t mt = get_file_mtime(g_host.reload_bundle);
-    if (mt > 0 && mt != *last_bundle_mtime) {
-      *last_bundle_mtime = mt;
+    FileStamp cur = get_file_stamp(g_host.reload_bundle);
+    if (cur.exists && !file_stamp_eq(&cur, last_bundle_stamp)) {
+      *last_bundle_stamp = cur;
       size_t len = 0;
       uint8_t *code = read_file_all(g_host.reload_bundle, &len);
       if (code && len > 0) {
@@ -1131,30 +1175,64 @@ static void check_dev_hot_reload(JSContext *ctx, JSValue app_obj, int64_t *last_
           dump_js_exception(ctx);
         } else {
           JS_FreeValue(ctx, ev);
+          drain_microtasks(rt);
         }
+        free(code);
+      } else {
         free(code);
       }
     }
   }
   if (g_host.asset_signal[0] != '\0') {
-    int64_t mt = get_file_mtime(g_host.asset_signal);
-    if (mt > 0 && mt != *last_asset_mtime) {
-      *last_asset_mtime = mt;
+    FileStamp cur = get_file_stamp(g_host.asset_signal);
+    if (cur.exists && !file_stamp_eq(&cur, last_asset_stamp)) {
+      *last_asset_stamp = cur;
       size_t len = 0;
       uint8_t *buf = read_file_all(g_host.asset_signal, &len);
       if (buf && len > 0) {
-        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) len--;
-        JSValue fn = JS_GetPropertyStr(ctx, app_obj, "onAssetChanged");
-        if (JS_IsFunction(ctx, fn)) {
-          JSValue arg = JS_NewStringLen(ctx, (const char *)buf, len);
-          JSValue r = JS_Call(ctx, fn, app_obj, 1, &arg);
-          JS_FreeValue(ctx, arg);
-          if (JS_IsException(r)) dump_js_exception(ctx);
-          else JS_FreeValue(ctx, r);
+        JSValue app_obj = JS_GetPropertyStr(ctx, global, "__partsAndPatternsApp");
+        if (JS_IsObject(app_obj)) {
+          const char *p = (const char *)buf;
+          const char *end = p + len;
+          while (p < end) {
+            const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+            const char *line_end = nl ? nl : end;
+            size_t line_len = (size_t)(line_end - p);
+            while (line_len > 0 && p[line_len - 1] == '\r') line_len--;
+            if (line_len > 0) {
+              const char *tab = (const char *)memchr(p, '\t', line_len);
+              if (tab && tab > p) {
+                char seq_buf[32];
+                size_t seq_len = (size_t)(tab - p);
+                if (seq_len < sizeof(seq_buf)) {
+                  memcpy(seq_buf, p, seq_len);
+                  seq_buf[seq_len] = '\0';
+                  char *endptr = NULL;
+                  long long seq = strtoll(seq_buf, &endptr, 10);
+                  if (endptr && *endptr == '\0' && seq > 0) {
+                    if ((int64_t)seq > *last_asset_seq) {
+                      *last_asset_seq = (int64_t)seq;
+                      const char *rel = tab + 1;
+                      size_t rel_len = (size_t)((p + line_len) - rel);
+                      dispatch_asset_changed(ctx, app_obj, rel, rel_len);
+                    }
+                  } else {
+                    dispatch_asset_changed(ctx, app_obj, p, line_len);
+                  }
+                } else {
+                  dispatch_asset_changed(ctx, app_obj, p, line_len);
+                }
+              } else {
+                dispatch_asset_changed(ctx, app_obj, p, line_len);
+              }
+            }
+            p = nl ? (nl + 1) : end;
+          }
+          drain_microtasks(rt);
         }
-        JS_FreeValue(ctx, fn);
-        free(buf);
+        JS_FreeValue(ctx, app_obj);
       }
+      free(buf);
     }
   }
 }
@@ -1211,21 +1289,19 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
   }
 
   JSValue global = JS_GetGlobalObject(ctx);
-  JSValue app_obj = JS_GetPropertyStr(ctx, global, "__partsAndPatternsApp");
-  JSValue on_frame = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onFrame") : JS_UNDEFINED;
-  JSValue on_shutdown = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onShutdown") : JS_UNDEFINED;
 
   uint64_t freq = SDL_GetPerformanceFrequency();
   uint64_t last_counter = SDL_GetPerformanceCounter();
   int frame_count = 0;
-  int64_t last_bundle_mtime = get_file_mtime(g_host.reload_bundle);
-  int64_t last_asset_mtime = get_file_mtime(g_host.asset_signal);
+  FileStamp last_bundle_stamp = get_file_stamp(g_host.reload_bundle);
+  FileStamp last_asset_stamp = get_file_stamp(g_host.asset_signal);
+  int64_t last_asset_seq = 0;
 
   while (exit_code == 0 && !g_host.quit_requested) {
     if (max_frames > 0 && frame_count >= max_frames) break;
 
     if ((frame_count % 15) == 0 && (g_host.reload_bundle[0] != '\0' || g_host.asset_signal[0] != '\0')) {
-      check_dev_hot_reload(ctx, app_obj, &last_bundle_mtime, &last_asset_mtime);
+      check_dev_hot_reload(rt, ctx, global, &last_bundle_stamp, &last_asset_stamp, &last_asset_seq);
     }
 
     uint64_t now = SDL_GetPerformanceCounter();
@@ -1236,6 +1312,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
     pump_worker_completions(ctx, JS_UNDEFINED);
     JSValue events = poll_sdl_events_to_js(ctx);
 
+    JSValue app_obj = JS_GetPropertyStr(ctx, global, "__partsAndPatternsApp");
+    JSValue on_frame = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onFrame") : JS_UNDEFINED;
     if (JS_IsFunction(ctx, on_frame)) {
       JSValue args[2] = { JS_NewFloat64(ctx, dt), events };
       JSValue r = JS_Call(ctx, on_frame, app_obj, 2, args);
@@ -1247,6 +1325,8 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
         JS_FreeValue(ctx, r);
       }
     }
+    JS_FreeValue(ctx, on_frame);
+    JS_FreeValue(ctx, app_obj);
     JS_FreeValue(ctx, events);
 
     if (exit_code == 0 && drain_microtasks(rt) != 0) {
@@ -1276,20 +1356,23 @@ static int run_sdl_app_mode(const char *code, size_t len, const char *filename, 
     }
   }
 
-  if (exit_code == 0 && JS_IsFunction(ctx, on_shutdown)) {
-    JSValue r = JS_Call(ctx, on_shutdown, app_obj, 0, NULL);
-    if (JS_IsException(r)) {
-      dump_js_exception(ctx);
-      exit_code = 1;
-    } else {
-      JS_FreeValue(ctx, r);
+  if (exit_code == 0) {
+    JSValue app_obj = JS_GetPropertyStr(ctx, global, "__partsAndPatternsApp");
+    JSValue on_shutdown = JS_IsObject(app_obj) ? JS_GetPropertyStr(ctx, app_obj, "onShutdown") : JS_UNDEFINED;
+    if (JS_IsFunction(ctx, on_shutdown)) {
+      JSValue r = JS_Call(ctx, on_shutdown, app_obj, 0, NULL);
+      if (JS_IsException(r)) {
+        dump_js_exception(ctx);
+        exit_code = 1;
+      } else {
+        JS_FreeValue(ctx, r);
+      }
+      drain_microtasks(rt);
     }
-    drain_microtasks(rt);
+    JS_FreeValue(ctx, on_shutdown);
+    JS_FreeValue(ctx, app_obj);
   }
 
-  JS_FreeValue(ctx, on_shutdown);
-  JS_FreeValue(ctx, on_frame);
-  JS_FreeValue(ctx, app_obj);
   JS_FreeValue(ctx, global);
 
   free_pending_fs_promises(ctx);
