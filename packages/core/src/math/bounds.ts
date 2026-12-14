@@ -30,6 +30,8 @@ export class Rect {
   }
 }
 
+const axes = ["x", "y", "z"] as const;
+
 export class Ray {
   readonly origin: Vec3;
   readonly direction: Vec3;
@@ -37,6 +39,30 @@ export class Ray {
   constructor(origin: Vec3Like = [0, 0, 0], direction: Vec3Like = [0, 0, -1]) {
     this.origin = Vec3.from(origin);
     this.direction = Vec3.from(direction).normalize();
+  }
+
+  /** Nearest forward distance, zero inside the box, or null for a miss or invalid ray. */
+  intersectAabb(box: Aabb3D, maxDistance = Infinity): number | null {
+    if(!(maxDistance >= 0) || this.direction.length() === 0) return null;
+    let near = 0;
+    let far = maxDistance;
+    for(const axis of axes) {
+      const origin = this.origin[axis];
+      const direction = this.direction[axis];
+      const min = box.min[axis];
+      const max = box.max[axis];
+      if(!Number.isFinite(origin) || !Number.isFinite(direction) || !(min <= max)) return null;
+      if(direction === 0) {
+        if(origin < min || origin > max) return null;
+        continue;
+      }
+      const a = (min - origin) / direction;
+      const b = (max - origin) / direction;
+      near = Math.max(near, Math.min(a, b));
+      far = Math.min(far, Math.max(a, b));
+      if(near > far) return null;
+    }
+    return near;
   }
 
   atInto(t: number, out: Vec3): Vec3 {
@@ -118,6 +144,10 @@ export class Aabb3D {
       py >= this.min.y && py <= this.max.y &&
       pz >= this.min.z && pz <= this.max.z
     );
+  }
+
+  intersectsRay(ray: Ray, maxDistance = Infinity) {
+    return ray.intersectAabb(this, maxDistance) !== null;
   }
 
   intersects(other: Aabb3D): boolean {

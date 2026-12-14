@@ -2,6 +2,29 @@ import { describe, expect, it } from "bun:test";
 import { Aabb3D, BoundingSphere, Color, Frustum, Mat4, Quat, Ray, Vec2, Vec3, Vec4 } from "../src/math/index.ts";
 
 describe("partsandpatterns/math", () => {
+  it("intersects finite rays, parallel faces and inside origins against a box", () => {
+    const box = new Aabb3D([-1, -1, -1], [1, 1, 1]);
+    const ray = new Ray([1, 0, 5], [0, 0, -2]);
+    expect(ray.intersectAabb(box)).toBe(4);
+    expect(box.intersectsRay(ray, 4)).toBe(true);
+    expect(box.intersectsRay(ray, 3.99)).toBe(false);
+    expect(new Ray().intersectAabb(box)).toBe(0);
+    expect(new Ray([2, 0, 0], [0, 1, 0]).intersectAabb(box)).toBeNull();
+    expect(new Ray([2, 0, 0], [1, 0, 0]).intersectAabb(box)).toBeNull();
+    expect(new Ray([0, 0, 0], [0, 0, 0]).intersectAabb(box)).toBeNull();
+    expect(ray.intersectAabb(box, NaN)).toBeNull();
+  });
+
+  it("preserves perpendicular normals through rotation and mirrored nonuniform scaling", () => {
+    const model = Mat4.fromTRS([7, 8, 9], Quat.fromAxisAngle([0, 0, 1], 0.7), [-2, 4, 1]);
+    const tangent = model.transformVector([1, 1, 0]);
+    const normal = model.normalMatrix()!;
+    expect(normal.transformVector([1, -1, 0]).dot(tangent)).toBeCloseTo(0, 5);
+    expect(normal.transformPoint([0, 0, 0]).length()).toBe(0);
+    expect(model.normalMatrixInto(model)?.data).toEqual(normal.data);
+    expect(Mat4.fromTRS([0, 0, 0], new Quat(), [1, 0, 1]).normalMatrix()).toBeNull();
+  });
+
   it("supports Vec2/Vec3/Vec4 arithmetic and zero-alloc Into methods", () => {
     const a = new Vec3(1, 2, 3);
     const b = new Vec3(4, 5, 6);

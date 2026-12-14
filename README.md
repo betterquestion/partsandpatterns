@@ -163,11 +163,12 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 
 ## North-Star Example
 
-This minimal 3D game uses currently shipped public APIs *(a convenience `DefaultFeatures` bundle is tracked in [#27](https://github.com/betterquestion/partsandpatterns/issues/27))*:
+The `DefaultFeatures` bundle registers assets, transforms, input, animation, rendering, audio, UI and diagnostics. Physics addons are optional. Register individual features instead for a smaller setup.
 
 ```ts
+import { DefaultFeatures } from "partsandpatterns";
 import { createGame, Startup, system, Update } from "partsandpatterns/app";
-import { AssetFeature, AssetServer } from "partsandpatterns/assets";
+import { AssetServer } from "partsandpatterns/assets";
 import { Commands, Component, mut, query } from "partsandpatterns/ecs";
 import { Color, Quat } from "partsandpatterns/math";
 import {
@@ -178,11 +179,10 @@ import {
   Mesh,
   Mesh3D,
   MeshMaterial,
-  RenderFeature,
   StandardMaterial
 } from "partsandpatterns/render";
 import { Time } from "partsandpatterns/time";
-import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { Transform } from "partsandpatterns/transform";
 
 const Spin = Component.Tag("Spin");
 
@@ -220,9 +220,7 @@ const rotate = system(
 );
 
 export default createGame()
-  .use(AssetFeature)
-  .use(TransformFeature)
-  .use(RenderFeature)
+  .use(DefaultFeatures)
   .addSystem(Startup, setup)
   .addSystem(Update, rotate);
 ```
