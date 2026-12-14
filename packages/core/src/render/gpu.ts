@@ -266,7 +266,7 @@ export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
 
 export const GPU_LIGHTS_FLOAT_COUNT = 208;
-export const GPU_MATERIAL_FLOAT_COUNT = 16;
+export const GPU_MATERIAL_FLOAT_COUNT = 24;
 
 const MAX_DIR_LIGHTS = 4;
 const MAX_POINT_LIGHTS = 8;
@@ -286,12 +286,14 @@ const scratchCameraPos = new Float32Array(4);
 // [144..175]: spot_dir_inner[8]   (xyz=dir, w=cos(innerAngle))
 // [176..207]: spot_color_outer[8] (rgb=color*(intensity/800), w=cos(outerAngle))
 const scratchLights = new Float32Array(GPU_LIGHTS_FLOAT_COUNT);
-// Material uniform layout (16 floats / 64 bytes):
+// Material packet (20 uniform floats followed by 4 raw handle words):
 // [0..3]:   baseColor.rgba
 // [4..7]:   emissive.rgb, metallic
 // [8..11]:  roughness, unlit, receiveShadows, uvClampMode
 // [12..15]: uvRect (u0, v0, u1, v1 with flipX/flipY baked in)
+// [16..19]: normal scale, AO strength, mask cutoff (-1 opaque, -2 blend), map bits set by backend
 const scratchMaterial = new Float32Array(GPU_MATERIAL_FLOAT_COUNT);
+const mapIds = new Uint32Array(scratchMaterial.buffer, 20 * 4, 4);
 
 const SPRITE_QUAD_MESH_ID = 0xfffffffe;
 const scratchSpriteModel = new Float32Array(16);
@@ -526,6 +528,13 @@ export class NativeGpuRenderBackend implements RenderBackend {
     out[13] = 0;
     out[14] = 1;
     out[15] = 1;
+    out[16] = mat.normalScale ?? 1;
+    out[17] = mat.occlusionStrength ?? 1;
+    out[18] = mat.alphaMode === "mask" ? Math.max(0, mat.alphaCutoff ?? 0.5) : mat.alphaMode === "blend" ? -2 : -1;
+    mapIds[0] = mat.normalTexture ?? 0;
+    mapIds[1] = mat.metallicRoughnessTexture ?? 0;
+    mapIds[2] = mat.occlusionTexture ?? 0;
+    mapIds[3] = mat.emissiveTexture ?? 0;
   }
 
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void {
@@ -760,6 +769,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           this.spriteQuadUploaded = this.gpu.uploadMesh(SPRITE_QUAD_MESH_ID, packMeshVertices(quad), quad.indices);
         }
         if(this.spriteQuadUploaded) {
+          scratchMaterial.fill(0, 16);
+          scratchMaterial[18] = -2;
           const spriteFlags = GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND;
           for(let i = 0; i < pass.sprites.length; i++) {
             const sp = pass.sprites[i]!;

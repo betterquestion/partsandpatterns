@@ -31,6 +31,7 @@ struct MaterialUniforms {
   roughness_unlit_shadows: vec4<f32>,
   // xy = (u0, v0), zw = (u1, v1) with flipX/flipY already applied
   uv_rect: vec4<f32>,
+  maps: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> u_frame: FrameUniforms;
@@ -38,8 +39,16 @@ struct MaterialUniforms {
 
 @group(2) @binding(0) var u_base_tex: texture_2d<f32>;
 @group(2) @binding(1) var u_shadow_map: texture_depth_2d;
-@group(2) @binding(2) var u_base_sampler: sampler;
-@group(2) @binding(3) var u_shadow_sampler: sampler_comparison;
+@group(2) @binding(2) var u_normal: texture_2d<f32>;
+@group(2) @binding(3) var u_mr: texture_2d<f32>;
+@group(2) @binding(4) var u_ao: texture_2d<f32>;
+@group(2) @binding(5) var u_emission: texture_2d<f32>;
+@group(2) @binding(6) var u_base_sampler: sampler;
+@group(2) @binding(7) var u_shadow_sampler: sampler_comparison;
+@group(2) @binding(8) var u_normal_sampler: sampler;
+@group(2) @binding(9) var u_mr_sampler: sampler;
+@group(2) @binding(10) var u_ao_sampler: sampler;
+@group(2) @binding(11) var u_emission_sampler: sampler;
 
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
@@ -186,10 +195,42 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
   let tex_linear = select(pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), tex_srgb.rgb, (texture_flags & 2u) != 0u);
   let albedo = u_material.base_color.rgb * tex_linear;
-  let alpha = u_material.base_color.a * tex_srgb.a;
-  let emissive = u_material.emissive_and_metallic.rgb;
-  let metallic = clamp(u_material.emissive_and_metallic.w, 0.0, 1.0);
-  let roughness = clamp(u_material.roughness_unlit_shadows.x, 0.05, 1.0);
+  let coverage = u_material.base_color.a * tex_srgb.a;
+  let cutoff = u_material.maps.z;
+  let alpha = select(1.0, coverage, cutoff < -1.5);
+  let mask = u32(u_material.maps.w);
+  var emissive = u_material.emissive_and_metallic.rgb;
+  var mr = vec2<f32>(u_material.emissive_and_metallic.w, u_material.roughness_unlit_shadows.x);
+  var occlusion = 1.0;
+  if ((mask & 8u) != 0u) {
+    emissive *= pow(textureSample(u_emission, u_emission_sampler, mapped_uv).rgb, vec3<f32>(2.2));
+  }
+  if ((mask & 2u) != 0u) {
+    mr *= textureSample(u_mr, u_mr_sampler, mapped_uv).bg;
+  }
+  if ((mask & 4u) != 0u) {
+    let ao = textureSample(u_ao, u_ao_sampler, mapped_uv).r;
+    occlusion = mix(1.0, ao, clamp(u_material.maps.y, 0.0, 1.0));
+  }
+  let metallic = clamp(mr.x, 0.0, 1.0);
+  let roughness = clamp(mr.y, 0.05, 1.0);
+  var n_raw = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+  if ((mask & 1u) != 0u) {
+    // Derive a tangent frame from the actual world and UV gradients, including mirrored islands.
+    let dx = dpdx(in.world_pos);
+    let dy = dpdy(in.world_pos);
+    let du = dpdx(mapped_uv);
+    let dv = dpdy(mapped_uv);
+    let normal = textureSample(u_normal, u_normal_sampler, mapped_uv).xyz * 2.0 - 1.0;
+    let det = du.x * dv.y - du.y * dv.x;
+    let tangent = (dx * dv.y - dy * du.y) * sign(det);
+    let t = safe_normalize(tangent - n_raw * dot(n_raw, tangent), vec3<f32>(0.0));
+    let b = cross(n_raw, t) * sign(dot(cross(n_raw, t), (dy * du.x - dx * dv.x) * sign(det)));
+    if (abs(det) > 1e-12 && dot(b, b) > 0.0) {
+      n_raw = safe_normalize((t * normal.x + b * normal.y) * u_material.maps.x + n_raw * normal.z, n_raw);
+    }
+  }
+  if (cutoff >= 0.0 && coverage < cutoff) { discard; }
   let unlit = u_material.roughness_unlit_shadows.y;
   let receive_shadows = u_material.roughness_unlit_shadows.z;
   let hdr_output = u_lights.post_grading.w;
@@ -204,7 +245,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     return vec4<f32>(unlit_srgb, alpha);
   }
 
-  let n_raw = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
   let n = select(-n_raw, n_raw, front_facing);
   let v = safe_normalize(u_lights.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -286,7 +326,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   // Hemisphere-tinted ambient + emissive
   let amb_bright = max(u_lights.ambient_and_bright.w, 0.0);
   let hemi = 0.6 + 0.4 * n.y;
-  color += albedo * u_lights.ambient_and_bright.rgb * amb_bright * hemi;
+  color += albedo * u_lights.ambient_and_bright.rgb * amb_bright * hemi * occlusion;
   color += emissive;
 
   if (hdr_output > 0.5) {
