@@ -1,0 +1,17 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "sanitized",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/sanitized",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PP_SANITIZERS": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "sanitized", "configurePreset": "sanitized", "targets": ["partsandpatterns-host", "host-tests"] }
+  ],
+  "testPresets": [
+    { "name": "sanitized", "configurePreset": "sanitized", "output": { "outputOnFailure": true } }
+  ]
+}

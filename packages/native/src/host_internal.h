@@ -6,6 +6,7 @@
 #endif
 
 #include "parts_and_patterns_host.h"
+#include "sandbox_fs.h"
 #include "parts_and_patterns_audio.h"
 #include "parts_and_patterns_gltf.h"
 #include "parts_and_patterns_gpu.h"
@@ -55,9 +56,6 @@ typedef struct HostState {
 
 extern HostState g_host;
 
-bool join_sandbox_path_len(const char *root, const char *rel, size_t rel_len, char *out, size_t out_size);
-void ensure_parent_dirs(const char *full_path);
-uint8_t *read_file_all(const char *path, size_t *out_len);
 JSValue make_uint8_array(JSContext *ctx, const uint8_t *data, size_t len);
 JSValue make_typed_array_enum(JSContext *ctx, JSTypedArrayEnum array_type, const void *data, size_t byte_len);
 bool js_to_bool_checked(JSContext *ctx, JSValueConst val, bool *out);

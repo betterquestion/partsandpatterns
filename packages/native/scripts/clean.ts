@@ -3,8 +3,8 @@ import { join, resolve } from "node:path";
 
 const packageDir = resolve(import.meta.dir, "..");
 
-for(const dir of ["build", "dist"]) {
+for(const dir of ["build", "dist", "generated"]) {
   rmSync(join(packageDir, dir), { recursive: true, force: true });
 }
 
-console.log("[@partsandpatterns/native] Cleaned build/ and dist/");
+console.log("[@partsandpatterns/native] Cleaned build/, dist/ and generated/");

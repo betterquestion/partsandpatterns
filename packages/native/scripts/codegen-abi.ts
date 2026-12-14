@@ -48,6 +48,7 @@ function generateCHeader(): string {
     "#ifndef PARTS_AND_PATTERNS_GENERATED_ABI_H",
     "#define PARTS_AND_PATTERNS_GENERATED_ABI_H",
     "",
+    "#include <stddef.h>",
     "#include <stdint.h>",
     "",
     `#define PARTS_AND_PATTERNS_SCHEMA_ABI_VERSION ${ABI_SCHEMA.version}`,
@@ -72,6 +73,10 @@ function generateCHeader(): string {
       lines.push(`  ${info.cType} ${field.name};`);
     }
     lines.push(`} PartsAndPatterns${st.name};`);
+    for(const { field, offset } of layout.offsets) {
+      const name = `PartsAndPatterns${st.name}`;
+      lines.push(`_Static_assert(offsetof(${name}, ${field.name}) == ${offset}, "ABI offset mismatch for ${name}.${field.name}");`);
+    }
     lines.push(`_Static_assert(sizeof(PartsAndPatterns${st.name}) == ${layout.size}, "ABI layout mismatch for PartsAndPatterns${st.name}");`, "");
   }
 

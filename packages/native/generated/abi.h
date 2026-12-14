@@ -2,6 +2,7 @@
 #ifndef PARTS_AND_PATTERNS_GENERATED_ABI_H
 #define PARTS_AND_PATTERNS_GENERATED_ABI_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define PARTS_AND_PATTERNS_SCHEMA_ABI_VERSION 1
@@ -64,6 +65,11 @@ typedef struct PartsAndPatternsKeyEventRecord {
   uint32_t modifiers;
   uint8_t repeat;
 } PartsAndPatternsKeyEventRecord;
+_Static_assert(offsetof(PartsAndPatternsKeyEventRecord, kind) == 0, "ABI offset mismatch for PartsAndPatternsKeyEventRecord.kind");
+_Static_assert(offsetof(PartsAndPatternsKeyEventRecord, scanCode) == 4, "ABI offset mismatch for PartsAndPatternsKeyEventRecord.scanCode");
+_Static_assert(offsetof(PartsAndPatternsKeyEventRecord, keyCode) == 8, "ABI offset mismatch for PartsAndPatternsKeyEventRecord.keyCode");
+_Static_assert(offsetof(PartsAndPatternsKeyEventRecord, modifiers) == 12, "ABI offset mismatch for PartsAndPatternsKeyEventRecord.modifiers");
+_Static_assert(offsetof(PartsAndPatternsKeyEventRecord, repeat) == 16, "ABI offset mismatch for PartsAndPatternsKeyEventRecord.repeat");
 _Static_assert(sizeof(PartsAndPatternsKeyEventRecord) == 20, "ABI layout mismatch for PartsAndPatternsKeyEventRecord");
 
 typedef struct PartsAndPatternsMouseMoveRecord {
@@ -72,6 +78,10 @@ typedef struct PartsAndPatternsMouseMoveRecord {
   float deltaX;
   float deltaY;
 } PartsAndPatternsMouseMoveRecord;
+_Static_assert(offsetof(PartsAndPatternsMouseMoveRecord, x) == 0, "ABI offset mismatch for PartsAndPatternsMouseMoveRecord.x");
+_Static_assert(offsetof(PartsAndPatternsMouseMoveRecord, y) == 4, "ABI offset mismatch for PartsAndPatternsMouseMoveRecord.y");
+_Static_assert(offsetof(PartsAndPatternsMouseMoveRecord, deltaX) == 8, "ABI offset mismatch for PartsAndPatternsMouseMoveRecord.deltaX");
+_Static_assert(offsetof(PartsAndPatternsMouseMoveRecord, deltaY) == 12, "ABI offset mismatch for PartsAndPatternsMouseMoveRecord.deltaY");
 _Static_assert(sizeof(PartsAndPatternsMouseMoveRecord) == 16, "ABI layout mismatch for PartsAndPatternsMouseMoveRecord");
 
 typedef struct PartsAndPatternsGamepadAxisRecord {
@@ -79,6 +89,9 @@ typedef struct PartsAndPatternsGamepadAxisRecord {
   uint32_t axis;
   float value;
 } PartsAndPatternsGamepadAxisRecord;
+_Static_assert(offsetof(PartsAndPatternsGamepadAxisRecord, gamepadId) == 0, "ABI offset mismatch for PartsAndPatternsGamepadAxisRecord.gamepadId");
+_Static_assert(offsetof(PartsAndPatternsGamepadAxisRecord, axis) == 4, "ABI offset mismatch for PartsAndPatternsGamepadAxisRecord.axis");
+_Static_assert(offsetof(PartsAndPatternsGamepadAxisRecord, value) == 8, "ABI offset mismatch for PartsAndPatternsGamepadAxisRecord.value");
 _Static_assert(sizeof(PartsAndPatternsGamepadAxisRecord) == 12, "ABI layout mismatch for PartsAndPatternsGamepadAxisRecord");
 
 #endif /* PARTS_AND_PATTERNS_GENERATED_ABI_H */

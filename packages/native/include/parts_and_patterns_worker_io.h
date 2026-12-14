@@ -45,7 +45,7 @@ bool worker_io_init(void);
 void worker_io_shutdown(void);
 bool worker_io_has_http(void);
 
-bool worker_io_enqueue_fs_read(uint32_t request_id, const char *full_path);
+bool worker_io_enqueue_fs_read(uint32_t request_id, const char *root, const char *relative);
 bool worker_io_enqueue_http(uint32_t request_id, const char *method, const char *url);
 bool worker_io_enqueue_http_ex(uint32_t request_id, const WorkerHttpRequestParams *params);
 void worker_io_cancel(uint32_t request_id);

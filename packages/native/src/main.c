@@ -52,10 +52,18 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
+      if (!argv[i + 1][0] || strlen(argv[i + 1]) >= sizeof(g_host.asset_root)) {
+        fprintf(stderr, "Invalid sandbox root length\n");
+        return 1;
+      }
       snprintf(g_host.asset_root, sizeof(g_host.asset_root), "%s", argv[++i]);
       continue;
     }
     if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
+      if (!argv[i + 1][0] || strlen(argv[i + 1]) >= sizeof(g_host.save_root)) {
+        fprintf(stderr, "Invalid sandbox root length\n");
+        return 1;
+      }
       snprintf(g_host.save_root, sizeof(g_host.save_root), "%s", argv[++i]);
       continue;
     }

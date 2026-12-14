@@ -3,6 +3,7 @@
 #endif
 
 #include "parts_and_patterns_worker_io.h"
+#include "sandbox_fs.h"
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
@@ -10,22 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-
-#ifdef _WIN32
-#include <io.h>
-#define pp_fileno _fileno
-#define pp_fstat _fstat64
-#define pp_stat_t struct __stat64
-#define pp_is_reg_file(mode) (((mode) & _S_IFMT) == _S_IFREG)
-#else
-#include <unistd.h>
-#define pp_fileno fileno
-#define pp_fstat fstat
-#define pp_stat_t struct stat
-#define pp_is_reg_file(mode) S_ISREG(mode)
-#endif
-
 #if PARTS_AND_PATTERNS_HAS_CURL
 #include <curl/curl.h>
 #else
@@ -181,7 +166,6 @@ static void dyn_curl_unload(void) {
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000U
 #define DEFAULT_TIMEOUT_MS 30000U
 #define DEFAULT_MAX_RESPONSE_BYTES (64U * 1024U * 1024U)
-#define MAX_FS_READ_BYTES (256U * 1024U * 1024U)
 #define MAX_RESPONSE_HEADERS 256U
 #define MAX_TOTAL_HEADER_BYTES (64U * 1024U)
 
@@ -190,6 +174,7 @@ typedef struct WorkerJob {
   uint32_t request_id;
   char method[16];
   char *target;
+  char *fs_root;
   WorkerHttpHeader *headers;
   size_t header_count;
   uint8_t *body;
@@ -277,6 +262,8 @@ static void free_headers(WorkerHttpHeader *headers, size_t count) {
 
 static void worker_job_free(WorkerJob *job) {
   if (!job) return;
+  free(job->fs_root);
+  job->fs_root = NULL;
   free(job->target);
   job->target = NULL;
   free_headers(job->headers, job->header_count);
@@ -518,68 +505,9 @@ static int curl_xferinfo_cb(
 }
 
 static void execute_fs_read(const WorkerJob *job, WorkerCompletion *out) {
-  SDL_PathInfo path_info;
-  if (!SDL_GetPathInfo(job->target, &path_info)) {
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "File not found: %.180s", job->target);
-    return;
-  }
-  if (path_info.type != SDL_PATHTYPE_FILE) {
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "Path is not a regular file: %.180s", job->target);
-    return;
-  }
-
-  FILE *f = fopen(job->target, "rb");
-  if (!f) {
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "Failed to open file: %.180s", job->target);
-    return;
-  }
-
-  pp_stat_t st;
-  if (pp_fstat(pp_fileno(f), &st) != 0 || !pp_is_reg_file(st.st_mode)) {
-    fclose(f);
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "Path is not a regular file: %.180s", job->target);
-    return;
-  }
-  if (st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)MAX_FS_READ_BYTES) {
-    fclose(f);
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "File size out of bounds");
-    return;
-  }
-
-  size_t file_size = (size_t)st.st_size;
-  uint8_t *buf = (uint8_t *)malloc(file_size + 1);
-  if (!buf) {
-    fclose(f);
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "Out of memory");
-    return;
-  }
-
-  size_t total_read = 0;
-  while (total_read < file_size) {
-    size_t n = fread(buf + total_read, 1, file_size - total_read, f);
-    if (n == 0) break;
-    total_read += n;
-  }
-  bool read_err = ferror(f) != 0;
-  fclose(f);
-
-  if (read_err) {
-    free(buf);
-    out->ok = false;
-    snprintf(out->error, sizeof(out->error), "Failed while reading file");
-    return;
-  }
-
-  buf[total_read] = '\0';
-  out->ok = true;
-  out->data = buf;
-  out->data_len = total_read;
+  out->data = sandbox_read(job->fs_root, job->target, &out->data_len);
+  out->ok = out->data != NULL;
+  if (!out->ok) snprintf(out->error, sizeof(out->error), "Failed to read asset: %.180s", job->target);
 }
 
 static void execute_http_req(const WorkerJob *job, ActiveSlot *slot, WorkerCompletion *out) {
@@ -1043,14 +971,19 @@ bool worker_io_has_http(void) {
 #endif
 }
 
-bool worker_io_enqueue_fs_read(uint32_t request_id, const char *full_path) {
-  if (!g_initialized || !full_path || full_path[0] == '\0') return false;
+bool worker_io_enqueue_fs_read(uint32_t request_id, const char *root, const char *relative) {
+  if (!g_initialized || !root || !relative || relative[0] == '\0') return false;
   WorkerJob job;
   memset(&job, 0, sizeof(job));
   job.kind = WORKER_TASK_FS_READ;
   job.request_id = request_id;
-  job.target = pp_strdup_n(full_path, strlen(full_path));
+  job.target = pp_strdup_n(relative, strlen(relative));
   if (!job.target) return false;
+  job.fs_root = pp_strdup_n(root, strlen(root));
+  if (!job.fs_root) {
+    worker_job_free(&job);
+    return false;
+  }
   return lane_enqueue_job(&g_fs_lane, &job);
 }
 
