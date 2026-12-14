@@ -1,13 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGame, FixedUpdate, read, Startup, system, Update } from "partsandpatterns/app";
-import { Commands, mut, query, type Entity } from "partsandpatterns/ecs";
+import { changed, Commands, mut, query, type Entity } from "partsandpatterns/ecs";
 import { Quat, Vec3 } from "partsandpatterns/math";
-import { assertNativeHostBuilt } from "partsandpatterns/native";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { runNativePhysicsScript } from "../../physics-shared/test/native-runner.ts";
 import {
   AngularVelocity3D,
   Collider3D,
@@ -26,55 +24,8 @@ import {
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
-function getNativePluginPath(): string {
-  const libName =
-    process.platform === "darwin"
-      ? "libparts_and_patterns_physics3d.dylib"
-      : process.platform === "win32"
-        ? "parts_and_patterns_physics3d.dll"
-        : "libparts_and_patterns_physics3d.so";
-  return resolve(pkgDir, "dist", libName);
-}
-
-async function runNative3D<T>(script: string): Promise<T> {
-  const hostBin = assertNativeHostBuilt();
-  const pluginPath = getNativePluginPath();
-  const workDir = mkdtempSync(join(pkgDir, ".tmp-test-"));
-  try {
-    const entryTs = join(workDir, "entry.ts");
-    const bundleJs = join(workDir, "bundle.js");
-    const pkgIndex = join(pkgDir, "src", "index.ts").replaceAll("\\", "/");
-    const pkgBackend = join(pkgDir, "src", "backend.ts").replaceAll("\\", "/");
-    writeFileSync(
-      entryTs,
-      script
-        .replaceAll("__PHYSICS3D_INDEX__", pkgIndex)
-        .replaceAll("__PHYSICS3D_BACKEND__", pkgBackend),
-      "utf8"
-    );
-
-    const built = await Bun.build({
-      entrypoints: [entryTs],
-      outdir: workDir,
-      naming: "bundle.js",
-      target: "browser",
-      format: "iife"
-    });
-    if(!built.success) {
-      throw new Error(`Bundle failed: ${built.logs.map(l => l.message).join("\n")}`);
-    }
-
-    const res = spawnSync(hostBin, ["--plugin", pluginPath, "--run", bundleJs], {
-      encoding: "utf8"
-    });
-    if(res.status !== 0) {
-      throw new Error(`Native host failed (${res.status}): ${res.stderr}\n${res.stdout}`);
-    }
-    const line = res.stdout.trim().split("\n").pop()!;
-    return JSON.parse(line) as T;
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+function runNative3D<T>(script: string): Promise<T> {
+  return runNativePhysicsScript<T>(pkgDir, "3d", script);
 }
 
 describe("@partsandpatterns/physics-3d", () => {
@@ -146,18 +97,23 @@ describe("@partsandpatterns/physics-3d", () => {
     game.destroy();
   });
 
-  it("applies FixedUpdate edits, preserves kinematic poses with interpolate: true, and simulates 3D rotation, damping, and friction headlessly", () => {
+  it("applies FixedUpdate edits, preserves kinematic poses with interpolate: true, skips static/settled writebacks, and simulates 3D rotation, damping, and friction headlessly", () => {
     let dyn!: Entity;
     let kin!: Entity;
     let stat!: Entity;
+    let floor!: Entity;
     let slider!: Entity;
+    let settled!: Entity;
     let stepNum = 0;
+    let measureWritebacks = false;
+    let staticWritebacks = 0;
+    let settledWritebacks = 0;
 
     const game = createGame({ mode: "test", fixedDt: 1 / 60 })
       .use(TransformFeature)
       .use(new Physics3DFeature({ gravity: [0, -10, 0], interpolate: true }))
       .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
-        commands.spawn(
+        floor = commands.spawn(
           Transform.fromXYZ(0, 0, 0),
           RigidBody3D({ type: "static" }),
           Collider3D({ shape: "box", p0: 20, p1: 0.5, p2: 20 }),
@@ -185,6 +141,11 @@ describe("@partsandpatterns/physics-3d", () => {
           LinearVelocity3D({ value: [5, 0, 0] }),
           Friction3D({ value: 0.8 })
         );
+        settled = commands.spawn(
+          Transform.fromXYZ(-10, 1.0, 0),
+          RigidBody3D({ type: "dynamic" }),
+          Collider3D({ shape: "box", p0: 0.5, p1: 0.5, p2: 0.5 })
+        );
       }))
       .addSystem(
         FixedUpdate,
@@ -210,26 +171,53 @@ describe("@partsandpatterns/physics-3d", () => {
           }
         )
       )
+      .addSystem(
+        Update,
+        system(
+          {
+            changedBodies: query({}).where(RigidBody3D, changed(Transform))
+          },
+          ({ changedBodies }) => {
+            if(!measureWritebacks) return;
+            for(const [e] of changedBodies) {
+              if(e === floor) staticWritebacks++;
+              if(e === settled) settledWritebacks++;
+            }
+          }
+        )
+      )
       .start();
 
     game.frame(1 / 60 + 1 / 120);
-    // FixedUpdate velocity and angular velocity applied on same step
     expect(game.world.get(dyn, LinearVelocity3D)!.value.x).toBeCloseTo(6, 3);
     expect(game.world.get(dyn, AngularVelocity3D)!.value.y).toBeLessThan(4);
     expect(game.world.get(dyn, AngularVelocity3D)!.value.y).toBeGreaterThan(3);
-    // 3D rotation integrated from angular velocity
     expect(Math.abs(game.world.get(dyn, Transform)!.rotation.y)).toBeGreaterThan(0.01);
 
-    // Kinematic body not pulled backwards by interpolate: true
     expect(game.world.get(kin, Transform)!.position.x).toBeCloseTo(0.25, 4);
     game.frame(1 / 60);
     expect(game.world.get(kin, Transform)!.position.x).toBeCloseTo(0.5, 4);
 
-    // Friction slows horizontal sliding on floor
-    for(let i = 0; i < 30; i++) game.frame(1 / 60);
+    for(let i = 0; i < 60; i++) game.frame(1 / 60);
     expect(game.world.get(slider, LinearVelocity3D)!.value.x).toBeLessThan(4.5);
 
-    // Rotate static 4x1x1 box 90deg around Y so its long axis aligns with Z instead of X
+    measureWritebacks = true;
+    const origSlerp = Quat.prototype.slerp;
+    let allocatingSlerpCalls = 0;
+    Quat.prototype.slerp = function(...args: Parameters<Quat["slerp"]>) {
+      allocatingSlerpCalls++;
+      return origSlerp.apply(this, args);
+    };
+    try {
+      for(let i = 0; i < 15; i++) game.frame(1 / 60 + 1 / 240);
+    } finally {
+      Quat.prototype.slerp = origSlerp;
+    }
+    measureWritebacks = false;
+    expect(staticWritebacks).toBe(0);
+    expect(settledWritebacks).toBe(0);
+    expect(allocatingSlerpCalls).toBe(0);
+
     const spatial = game.world.requireResource(SpatialQuery3D);
     const statTf = game.world.get(stat, Transform)!;
     const rotY = Quat.fromAxisAngle(new Vec3(0, 1, 0), Math.PI / 2);
@@ -245,11 +233,12 @@ describe("@partsandpatterns/physics-3d", () => {
     game.destroy();
   });
 
-  it("preserves SensorExited entity order regardless of spawn order and emits end events on despawn (headless)", () => {
+  it("preserves SensorExited entity order regardless of spawn order, supports same-frame impulse on spawn, and emits end events on despawn (headless)", () => {
     let visitorFirst!: Entity;
     let sensorSecond!: Entity;
     let boxA!: Entity;
     let boxB!: Entity;
+    let spawnedImpulse!: Entity;
     const sensorEnters: Array<{ sensor: Entity, visitor: Entity }> = [];
     const sensorExits: Array<{ sensor: Entity, visitor: Entity }> = [];
     const contactBegins: Array<{ a: Entity, b: Entity }> = [];
@@ -258,7 +247,7 @@ describe("@partsandpatterns/physics-3d", () => {
     const game = createGame({ mode: "test", fixedDt: 1 / 60 })
       .use(TransformFeature)
       .use(new Physics3DFeature({ gravity: [0, 0, 0], interpolate: false }))
-      .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
+      .addSystem(Startup, system({ commands: Commands, physics: mut(SpatialQuery3D) }, ({ commands, physics }) => {
         visitorFirst = commands.spawn(
           Transform.fromXYZ(0, 0, 0),
           RigidBody3D({ type: "dynamic" }),
@@ -280,6 +269,12 @@ describe("@partsandpatterns/physics-3d", () => {
           RigidBody3D({ type: "static" }),
           Collider3D({ shape: "box", p0: 0.6, p1: 0.6, p2: 0.6 })
         );
+        spawnedImpulse = commands.spawn(
+          Transform.fromXYZ(-20, 0, 0),
+          RigidBody3D({ type: "dynamic" }),
+          Collider3D({ shape: "box", p0: 0.5, p1: 0.5, p2: 0.5 })
+        );
+        physics.applyImpulse(spawnedImpulse, 10, 0, 0);
       }))
       .addSystem(
         Update,
@@ -303,17 +298,16 @@ describe("@partsandpatterns/physics-3d", () => {
     game.frame(1 / 60);
     expect(sensorEnters).toEqual([{ sensor: sensorSecond, visitor: visitorFirst }]);
     expect(contactBegins.length).toBe(1);
+    expect(game.world.get(spawnedImpulse, LinearVelocity3D)!.value.x).toBeGreaterThan(1);
 
     const spatial = game.world.requireResource(SpatialQuery3D);
     expect(spatial.overlapPoint([0, 0, 0])).not.toContain(sensorSecond);
     expect(spatial.overlapPoint([0, 0, 0], 0xffffffff, true)).toContain(sensorSecond);
 
-    // Raycast edge inputs: zero direction, zero maxDist, negative maxDist
     expect(spatial.raycast([-5, 0, 0], [0, 0, 0], 10)).toBeNull();
     expect(spatial.raycast([-5, 0, 0], [1, 0, 0], 0)).toBeNull();
     expect(spatial.raycast([-5, 0, 0], [1, 0, 0], -5)).toBeNull();
 
-    // Despawn sensor itself and both colliding bodies in the same tick
     game.world.despawn(sensorSecond);
     game.world.despawn(boxA);
     game.world.despawn(boxB);
@@ -326,12 +320,13 @@ describe("@partsandpatterns/physics-3d", () => {
     game.destroy();
   });
 
-  it("loads and runs real Box3D native plugin with parity, masks, FixedUpdate, teleport wake, unnormalized quat, despawn events, buffer growth, and destroy cleanup", async () => {
+  it("loads and runs real Box3D native plugin with parity, batched FFI, moveEvents streaming, O(1) handles, overflow, and lifecycle safety", async () => {
     const result = await runNative3D<{
       backend: string,
       sphereY: number,
       contacts: number,
       rayHit: boolean,
+      sameFrameSpawnImpulseMoved: boolean,
       kinematicXAfterTwoSteps: number,
       maskWithoutBit0RayHit: boolean,
       maskWithoutBit0OverlapHit: boolean,
@@ -350,13 +345,24 @@ describe("@partsandpatterns/physics-3d", () => {
       despawnContactEnded: boolean,
       despawnContactEndCount: number,
       despawnSensorExitedOrderOk: boolean,
+      spawnStepFfiCalls: number,
+      steadyStepFfiCalls: number,
+      staticWritebacks: number,
+      sleepingWritebacks: number,
+      sleepingSettledSnappedExact: boolean,
+      staticOnlyStepBodies: number,
       overlapOver64Count: number,
-      smallBufStepCount: number,
-      invalidHandleThrew: boolean,
+      smallBufDynamicStepCount: number,
+      smallBufBatchCreateCount: number,
+      staleHandleThrew: boolean,
+      reusedSlotGenerationBumped: boolean,
+      staleWorldHandleThrew: boolean,
+      atomicBatchFailurePreservedState: boolean,
+      capacityOverflowThrewAndRecycled: boolean,
       worldsCreatedAndDestroyed: number
     }>(`
 import { createGame, FixedUpdate, read, Startup, system, Update } from "partsandpatterns/app";
-import { Commands, mut, query } from "partsandpatterns/ecs";
+import { changed, Commands, mut, query } from "partsandpatterns/ecs";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
 import {
@@ -373,21 +379,34 @@ import {
 } from "__PHYSICS3D_INDEX__";
 import { NativeBox3DBackend } from "__PHYSICS3D_BACKEND__";
 
-let sphere, kin, maskedBox, sensorBox, visitorBox, despawnBoxA, despawnBoxB;
+const addons = getNativeHostGlobal().addons;
+const rawInvoke = addons.invoke.bind(addons);
+let ffiCounter = 0;
+addons.invoke = function(name, op, inBuf, outBuf) {
+  ffiCounter++;
+  return rawInvoke(name, op, inBuf, outBuf);
+};
+
+let sphere, floor, kin, maskedBox, sensorBox, visitorBox, despawnBoxA, despawnBoxB, spawnImpBox;
+const staticTrack = new Set();
 let contacts = 0;
 let contactEnds = [];
 let sensorExits = [];
 let fixedSteps = 0;
+let measureWritebacks = false;
+let staticWritebacks = 0;
+let sleepingWritebacks = 0;
 
 const game = createGame({ mode: "release", fixedDt: 1 / 60 })
   .use(TransformFeature)
   .use(new Physics3DFeature({ gravity: [0, -9.81, 0], interpolate: true }))
-  .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
-    commands.spawn(
+  .addSystem(Startup, system({ commands: Commands, physics: mut(SpatialQuery3D) }, ({ commands, physics }) => {
+    floor = commands.spawn(
       Transform.fromXYZ(0, 0, 0),
       RigidBody3D({ type: "static" }),
       Collider3D({ shape: "box", p0: 10, p1: 0.5, p2: 10 })
     );
+    staticTrack.add(floor);
     sphere = commands.spawn(
       Transform.fromXYZ(0, 3, 0),
       RigidBody3D({ type: "dynamic" }),
@@ -404,6 +423,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
       Collider3D({ shape: "box", p0: 1, p1: 1, p2: 1 }),
       CollisionLayers3D({ category: 1 << 2, mask: 1 << 2 })
     );
+    staticTrack.add(maskedBox);
     visitorBox = commands.spawn(
       Transform.fromXYZ(40, 0, 0),
       RigidBody3D({ type: "dynamic", gravityScale: 0 }),
@@ -415,6 +435,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
       Collider3D({ shape: "box", p0: 1.5, p1: 1.5, p2: 1.5 }),
       Sensor3D
     );
+    staticTrack.add(sensorBox);
     despawnBoxA = commands.spawn(
       Transform.fromXYZ(60, 0, 0),
       RigidBody3D({ type: "dynamic", gravityScale: 0 }),
@@ -425,6 +446,12 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
       RigidBody3D({ type: "static" }),
       Collider3D({ shape: "box", p0: 0.6, p1: 0.6, p2: 0.6 })
     );
+    spawnImpBox = commands.spawn(
+      Transform.fromXYZ(-40, 10, 0),
+      RigidBody3D({ type: "dynamic", gravityScale: 0 }),
+      Collider3D({ shape: "box", p0: 0.5, p1: 0.5, p2: 0.5 })
+    );
+    physics.applyImpulse(spawnImpBox, 8, 0, 0);
   }))
   .addSystem(FixedUpdate, system({
     q: query({ tf: mut(Transform), vel: mut(LinearVelocity3D) })
@@ -439,16 +466,29 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
   .addSystem(Update, system({
     cb: read(CollisionStarted3D),
     ce: read(CollisionEnded3D),
-    sx: read(SensorExited3D)
-  }, ({ cb, ce, sx }) => {
+    sx: read(SensorExited3D),
+    changedBodies: query({}).where(RigidBody3D, changed(Transform))
+  }, ({ cb, ce, sx, changedBodies }) => {
     for(const _ev of cb) contacts++;
     for(const ev of ce) contactEnds.push(ev);
     for(const ev of sx) sensorExits.push(ev);
+    if(measureWritebacks) {
+      for(const [e] of changedBodies) {
+        if(staticTrack.has(e)) staticWritebacks++;
+        if(e === sphere) sleepingWritebacks++;
+      }
+    }
   }))
   .start();
 
+ffiCounter = 0;
 game.frame(1 / 60 + 1 / 120);
+const spawnStepFfiCalls = ffiCounter;
+const sameFrameSpawnImpulseMoved = game.world.get(spawnImpBox, LinearVelocity3D).value.x > 1.0;
+
+ffiCounter = 0;
 game.frame(1 / 60);
+const steadyStepFfiCalls = ffiCounter;
 const kinematicXAfterTwoSteps = game.world.get(kin, Transform).position.x;
 
 game.world.despawn(despawnBoxA);
@@ -465,6 +505,15 @@ const despawnSensorExitedOrderOk = sensorExits.some(
 );
 
 for(let i = 0; i < 180; i++) game.frame(1 / 60);
+game.frame(1 / 60 + 1 / 120);
+game.frame(1 / 60);
+const sphereRec = game.world.requireResource(SpatialQuery3D).entityToBody.get(sphere);
+const sleepingSettledSnappedExact =
+  Math.abs(game.world.get(sphere, Transform).position.y - sphereRec.currY) < 1e-5;
+
+measureWritebacks = true;
+for(let i = 0; i < 20; i++) game.frame(1 / 60);
+measureWritebacks = false;
 
 const spatial = game.world.requireResource(SpatialQuery3D);
 const hit = spatial.raycast([0, 5, 0], [0, -1, 0], 10);
@@ -484,7 +533,6 @@ const zeroDirRayNull = spatial.raycast([-25, 0, 0], [0, 0, 0], 5) === null;
 const zeroDistRayNull = spatial.raycast([-25, 0, 0], [1, 0, 0], 0) === null;
 const negDistRayNull = spatial.raycast([-25, 0, 0], [1, 0, 0], -5) === null;
 
-// Post-spawn mutations in native Box3D: widen collider + update layer
 const mbCol = game.world.get(maskedBox, Collider3D);
 mbCol.p0 = 3;
 const mbLayers = game.world.get(maskedBox, CollisionLayers3D);
@@ -495,7 +543,6 @@ const postSpawnMutationsSynced =
   spatial.overlapPoint([-17.5, 0, 0], 1 << 4).includes(maskedBox) &&
   !spatial.overlapPoint([-17.5, 0, 0], 1 << 2).includes(maskedBox);
 
-// Teleport sleeping sphere up to y=4 and verify it wakes and falls
 spatial.teleport(sphere, 0, 4, 0);
 for(let i = 0; i < 15; i++) game.frame(1 / 60);
 const teleportWokeBody = game.world.get(sphere, Transform).position.y < 3.8;
@@ -503,8 +550,6 @@ const teleportWokeBody = game.world.get(sphere, Transform).position.y < 3.8;
 game.destroy();
 game.destroy();
 
-// Test >16 worlds created/destroyed, >64 overlapPoint, small outBuf growth, unnormalized quaternion, invalid handle error
-const addons = getNativeHostGlobal().addons;
 let worldsCreatedAndDestroyed = 0;
 for(let i = 0; i < 20; i++) {
   const g = createGame({ mode: "release" })
@@ -517,7 +562,6 @@ for(let i = 0; i < 20; i++) {
 }
 
 const smallBackend = new NativeBox3DBackend(addons, 0, 0, 0, 64);
-// Test unnormalized / zero quaternion safety in Box3D
 const hQuat = smallBackend.createBody({
   entity: 9999,
   type: "dynamic",
@@ -553,7 +597,7 @@ smallBackend.setBodyState(hQuat, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 smallBackend.destroyBody(hQuat);
 
 for(let i = 0; i < 80; i++) {
-  smallBackend.createBody({
+  smallBackend.queueCreateBody({
     entity: (i + 1),
     type: "static",
     px: 0,
@@ -585,23 +629,277 @@ for(let i = 0; i < 80; i++) {
     maskBits: 0xffffffff
   });
 }
-const stepRes = smallBackend.stepAndSync(1 / 60, 4);
+const staticStepRes = smallBackend.stepAndSync(1 / 60, 4);
+const smallBufBatchCreateCount = staticStepRes.createdHandles.length;
+const staticOnlyStepBodies = staticStepRes.bodies.length;
 const overlap80 = smallBackend.overlapPoint(0, 0, 0, 0xffffffff, false);
-const unnormalizedQuatFinite = stepRes.bodies.every(b => Number.isFinite(b.qx) && Number.isFinite(b.qw));
 
-let invalidHandleThrew = false;
-try {
-  smallBackend.setBodyState(0xdeadbeef, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
-} catch {
-  invalidHandleThrew = true;
+const dynBackend = new NativeBox3DBackend(addons, 0, -9.81, 0, 64);
+for(let i = 0; i < 80; i++) {
+  dynBackend.queueCreateBody({
+    entity: (1000 + i),
+    type: "dynamic",
+    px: i * 3,
+    py: 10,
+    pz: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 1,
+    vy: 0,
+    vz: 0,
+    avx: 0,
+    avy: 0,
+    avz: 0,
+    lockRotation: false,
+    linearDamping: 0,
+    angularDamping: 0,
+    gravityScale: 1,
+    shapeKind: "sphere",
+    p0: 0.5,
+    p1: 0.5,
+    p2: 0.5,
+    friction: 0.5,
+    restitution: 0,
+    density: 1,
+    isSensor: false,
+    categoryBits: 0xffffffff,
+    maskBits: 0xffffffff
+  });
 }
+const dynStepRes = dynBackend.stepAndSync(1 / 60, 4);
+const smallBufDynamicStepCount = dynStepRes.bodies.length;
+const unnormalizedQuatFinite = dynStepRes.bodies.every(b => Number.isFinite(b.qx) && Number.isFinite(b.qw));
+const firstHandle = dynStepRes.createdHandles[0];
+
+// Direct commands use the same world ownership checks as the batched path.
+let crossWorldRejected = false;
+try {
+  smallBackend.applyImpulse(firstHandle, 1, 0, 0);
+} catch {
+  crossWorldRejected = true;
+}
+if(!crossWorldRejected) throw new Error("Cross-world impulse was accepted");
+dynBackend.setBodyState(firstHandle, 0, 10, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+dynBackend.updateBody(firstHandle, {
+  type: "dynamic", gravityScale: 0, linearDamping: 0, angularDamping: 0,
+  fixedRotation: false, lockRotation: false, shapeKind: "box", p0: 0.5, p1: 0.5, p2: 0.5,
+  density: 1, friction: 0.5, restitution: 0, isSensor: false,
+  categoryBits: 0xffffffff, maskBits: 0xffffffff, recreateShape: true
+});
+dynBackend.applyImpulse(firstHandle, 1, 0, 0);
+const moved = dynBackend.stepAndSync(1 / 60, 4).bodies.find(b => b.handle === firstHandle);
+if(!moved || moved.vx <= 0) throw new Error("Direct impulse failed");
+dynBackend.destroyBody(firstHandle);
+let staleHandleThrew = false;
+try {
+  dynBackend.setBodyState(firstHandle, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+} catch {
+  staleHandleThrew = true;
+}
+const recycledHandle = dynBackend.createBody({
+  entity: 9998,
+  type: "static",
+  px: 0,
+  py: -100,
+  pz: 0,
+  qx: 0,
+  qy: 0,
+  qz: 0,
+  qw: 1,
+  vx: 0,
+  vy: 0,
+  vz: 0,
+  avx: 0,
+  avy: 0,
+  avz: 0,
+  lockRotation: false,
+  linearDamping: 0,
+  angularDamping: 0,
+  gravityScale: 1,
+  shapeKind: "box",
+  p0: 1,
+  p1: 1,
+  p2: 1,
+  friction: 0.5,
+  restitution: 0,
+  density: 1,
+  isSensor: false,
+  categoryBits: 0xffffffff,
+  maskBits: 0xffffffff
+});
+const reusedSlotGenerationBumped =
+  (recycledHandle & 0xfff) === (firstHandle & 0xfff) &&
+  (recycledHandle >>> 12) !== (firstHandle >>> 12);
+
+dynBackend.queueCreateBody({
+  entity: 8888,
+  type: "static",
+  px: -500,
+  py: -500,
+  pz: 0,
+  qx: 0,
+  qy: 0,
+  qz: 0,
+  qw: 1,
+  vx: 0,
+  vy: 0,
+  vz: 0,
+  avx: 0,
+  avy: 0,
+  avz: 0,
+  lockRotation: false,
+  linearDamping: 0,
+  angularDamping: 0,
+  gravityScale: 1,
+  shapeKind: "box",
+  p0: 1,
+  p1: 1,
+  p2: 1,
+  friction: 0.5,
+  restitution: 0,
+  density: 1,
+  isSensor: false,
+  categoryBits: 0xffffffff,
+  maskBits: 0xffffffff
+});
+dynBackend.queueSetBodyState(firstHandle, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+let batchFailed = false;
+try {
+  dynBackend.stepAndSync(1 / 60, 4);
+} catch {
+  batchFailed = true;
+}
+const atomicBatchFailurePreservedState =
+  batchFailed && dynBackend.overlapPoint(-500, -500, 0, 0xffffffff, false).length === 0;
+
+const staleWorldBackend = new NativeBox3DBackend(addons, 0, 0, 0, 64);
+staleWorldBackend.destroy();
+let staleWorldHandleThrew = false;
+try {
+  staleWorldBackend.stepAndSync(1 / 60, 4);
+} catch {
+  staleWorldHandleThrew = true;
+}
+
 smallBackend.destroy();
+dynBackend.destroy();
+
+const capBackend = new NativeBox3DBackend(addons, 0, 0, 0, 64);
+const capHandles = [];
+for(let i = 0; i < 4096; i++) {
+  capBackend.queueCreateBody({
+    entity: i + 1,
+    type: "static",
+    px: i * 5,
+    py: 0,
+    pz: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    avx: 0,
+    avy: 0,
+    avz: 0,
+    lockRotation: false,
+    linearDamping: 0,
+    angularDamping: 0,
+    gravityScale: 1,
+    shapeKind: "box",
+    p0: 0.5,
+    p1: 0.5,
+    p2: 0.5,
+    friction: 0.5,
+    restitution: 0,
+    density: 1,
+    isSensor: false,
+    categoryBits: 0xffffffff,
+    maskBits: 0xffffffff
+  });
+}
+for(const h of capBackend.flushBatch()) capHandles.push(h);
+let capExceededThrew = false;
+try {
+  capBackend.createBody({
+    entity: 5000,
+    type: "static",
+    px: 0,
+    py: 100,
+    pz: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    avx: 0,
+    avy: 0,
+    avz: 0,
+    lockRotation: false,
+    linearDamping: 0,
+    angularDamping: 0,
+    gravityScale: 1,
+    shapeKind: "box",
+    p0: 0.5,
+    p1: 0.5,
+    p2: 0.5,
+    friction: 0.5,
+    restitution: 0,
+    density: 1,
+    isSensor: false,
+    categoryBits: 0xffffffff,
+    maskBits: 0xffffffff
+  });
+} catch {
+  capExceededThrew = true;
+}
+capBackend.queueDestroyBody(capHandles[0]);
+capBackend.queueCreateBody({
+  entity: 5001,
+  type: "static",
+  px: 0,
+  py: 100,
+  pz: 0,
+  qx: 0,
+  qy: 0,
+  qz: 0,
+  qw: 1,
+  vx: 0,
+  vy: 0,
+  vz: 0,
+  avx: 0,
+  avy: 0,
+  avz: 0,
+  lockRotation: false,
+  linearDamping: 0,
+  angularDamping: 0,
+  gravityScale: 1,
+  shapeKind: "box",
+  p0: 0.5,
+  p1: 0.5,
+  p2: 0.5,
+  friction: 0.5,
+  restitution: 0,
+  density: 1,
+  isSensor: false,
+  categoryBits: 0xffffffff,
+  maskBits: 0xffffffff
+});
+const recycledBatchHandles = capBackend.flushBatch();
+const capacityOverflowThrewAndRecycled = capExceededThrew && recycledBatchHandles.length === 1;
+capBackend.destroy();
 
 console.log(JSON.stringify({
   backend: spatial.backendName,
   sphereY,
   contacts,
   rayHit: hit !== null && hit.entity === sphere,
+  sameFrameSpawnImpulseMoved,
   kinematicXAfterTwoSteps,
   maskWithoutBit0RayHit: maskRay !== null && maskRay.entity === maskedBox,
   maskWithoutBit0OverlapHit: maskOverlap.includes(maskedBox),
@@ -620,9 +918,20 @@ console.log(JSON.stringify({
   despawnContactEnded,
   despawnContactEndCount,
   despawnSensorExitedOrderOk,
+  spawnStepFfiCalls,
+  steadyStepFfiCalls,
+  staticWritebacks,
+  sleepingWritebacks,
+  sleepingSettledSnappedExact,
+  staticOnlyStepBodies,
   overlapOver64Count: overlap80.length,
-  smallBufStepCount: stepRes.bodies.length,
-  invalidHandleThrew,
+  smallBufDynamicStepCount,
+  smallBufBatchCreateCount,
+  staleHandleThrew,
+  reusedSlotGenerationBumped,
+  staleWorldHandleThrew,
+  atomicBatchFailurePreservedState,
+  capacityOverflowThrewAndRecycled,
   worldsCreatedAndDestroyed
 }));
 `);
@@ -632,6 +941,7 @@ console.log(JSON.stringify({
     expect(result.sphereY).toBeLessThan(1.3);
     expect(result.contacts).toBeGreaterThan(0);
     expect(result.rayHit).toBe(true);
+    expect(result.sameFrameSpawnImpulseMoved).toBe(true);
     expect(result.kinematicXAfterTwoSteps).toBeCloseTo(21.0, 3);
     expect(result.maskWithoutBit0RayHit).toBe(true);
     expect(result.maskWithoutBit0OverlapHit).toBe(true);
@@ -650,9 +960,20 @@ console.log(JSON.stringify({
     expect(result.despawnContactEnded).toBe(true);
     expect(result.despawnContactEndCount).toBe(1);
     expect(result.despawnSensorExitedOrderOk).toBe(true);
+    expect(result.spawnStepFfiCalls).toBe(1);
+    expect(result.steadyStepFfiCalls).toBe(1);
+    expect(result.staticWritebacks).toBe(0);
+    expect(result.sleepingWritebacks).toBe(0);
+    expect(result.sleepingSettledSnappedExact).toBe(true);
+    expect(result.staticOnlyStepBodies).toBe(0);
     expect(result.overlapOver64Count).toBe(80);
-    expect(result.smallBufStepCount).toBe(80);
-    expect(result.invalidHandleThrew).toBe(true);
+    expect(result.smallBufDynamicStepCount).toBe(80);
+    expect(result.smallBufBatchCreateCount).toBe(80);
+    expect(result.staleHandleThrew).toBe(true);
+    expect(result.reusedSlotGenerationBumped).toBe(true);
+    expect(result.staleWorldHandleThrew).toBe(true);
+    expect(result.atomicBatchFailurePreservedState).toBe(true);
+    expect(result.capacityOverflowThrewAndRecycled).toBe(true);
     expect(result.worldsCreatedAndDestroyed).toBe(20);
   });
 });

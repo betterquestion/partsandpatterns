@@ -27,7 +27,8 @@ const PACKAGE_SOURCE_DIRS = [
   "packages/core/src",
   "packages/native/src",
   "packages/physics-2d/src",
-  "packages/physics-3d/src"
+  "packages/physics-3d/src",
+  "packages/physics-shared/src"
 ] as const;
 
 const BUN_SHEBANG_RE = /^#!\/usr\/bin\/env\s+bun\b/;

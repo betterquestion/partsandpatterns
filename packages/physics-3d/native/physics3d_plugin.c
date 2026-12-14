@@ -1,4 +1,5 @@
 #include "parts_and_patterns_plugin_abi.h"
+#include "physics_common.h"
 
 #include <box3d/box3d.h>
 #include <box3d/collision.h>
@@ -8,114 +9,30 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#define PARTS_AND_PATTERNS_PLUGIN_EXPORT __declspec(dllexport)
-#else
-#define PARTS_AND_PATTERNS_PLUGIN_EXPORT __attribute__((visibility("default")))
-#endif
-
-enum Physics3DOp {
-  OP_CREATE_WORLD = 1,
-  OP_DESTROY_WORLD = 2,
-  OP_CREATE_BODY = 3,
-  OP_DESTROY_BODY = 4,
-  OP_SET_BODY_STATE = 5,
-  OP_APPLY_IMPULSE = 6,
-  OP_STEP_AND_SYNC = 7,
-  OP_RAYCAST = 8,
-  OP_OVERLAP_POINT = 9,
-  OP_UPDATE_BODY = 10,
-  OP_READ_PENDING_STEP = 11
-};
-
-#define MAX_WORLDS 16
-#define MAX_BODIES 4096
-#define BODY_INDEX_BITS 12
-#define BODY_INDEX_MASK 0xFFFu
-#define BODY_GEN_MAX 0xFFFFFu
-
-#define ERR_UNKNOWN_OP -1
-#define ERR_INVALID_ARGS -2
-#define ERR_CAPACITY_EXCEEDED -3
-#define ERR_INVALID_HANDLE -4
-#define ERR_BUFFER_TOO_SMALL -5
-#define ERR_OUT_OF_MEMORY -6
-
-typedef struct BodySlot3D {
-  bool active;
-  uint32_t world_slot;
-  uint32_t generation;
-  uint32_t handle;
-  uint64_t entity_id;
-  b3BodyId body_id;
-  b3ShapeId shape_id;
-} BodySlot3D;
-
-typedef struct ActivePair3D {
-  uint32_t handle_a;
-  uint32_t handle_b;
-  uint64_t entity_a;
-  uint64_t entity_b;
-} ActivePair3D;
-
-typedef struct PendingEntityPair3D {
-  uint64_t entity_a;
-  uint64_t entity_b;
-} PendingEntityPair3D;
-
-typedef struct WorldSlot3D {
-  bool active;
-  b3WorldId world_id;
-  ActivePair3D *active_contacts;
-  size_t active_contact_count;
-  size_t active_contact_cap;
-  ActivePair3D *active_sensors;
-  size_t active_sensor_count;
-  size_t active_sensor_cap;
-  PendingEntityPair3D *pending_contact_ends;
-  size_t pending_contact_end_count;
-  size_t pending_contact_end_cap;
-  PendingEntityPair3D *pending_sensor_ends;
-  size_t pending_sensor_end_count;
-  size_t pending_sensor_end_cap;
-  uint8_t *pending_step_buf;
-  size_t pending_step_len;
-  size_t pending_step_cap;
-} WorldSlot3D;
+#define BODY3D_CREATE_PAYLOAD_BYTES 120u
+#define BODY3D_UPDATE_PAYLOAD_BYTES 68u
+#define BODY3D_SET_STATE_PAYLOAD_BYTES 56u
+#define BODY3D_IMPULSE_PAYLOAD_BYTES 16u
+#define BODY3D_SYNC_RECORD_BYTES 56u
 
 typedef struct Physics3DState {
-  WorldSlot3D worlds[MAX_WORLDS];
-  BodySlot3D bodies[MAX_BODIES];
+  PhysicsSlotPool pool;
+  b3WorldId world_ids[PHYSICS_MAX_WORLDS];
+  b3BodyId body_ids[PHYSICS_MAX_BODIES];
+  b3ShapeId shape_ids[PHYSICS_MAX_BODIES];
 } Physics3DState;
 
-static uint32_t rd_u32(const uint8_t *p) {
-  uint32_t v = 0;
-  memcpy(&v, p, 4);
-  return v;
-}
+static const PhysicsBatchLayout kBatchLayout3D = {
+  .create_payload_bytes = BODY3D_CREATE_PAYLOAD_BYTES,
+  .update_payload_bytes = BODY3D_UPDATE_PAYLOAD_BYTES,
+  .set_state_payload_bytes = BODY3D_SET_STATE_PAYLOAD_BYTES,
+  .impulse_payload_bytes = BODY3D_IMPULSE_PAYLOAD_BYTES,
+  .impulse_created_payload_bytes = BODY3D_IMPULSE_PAYLOAD_BYTES
+};
 
-static float rd_f32(const uint8_t *p) {
-  float v = 0.0f;
-  memcpy(&v, p, 4);
-  return v;
-}
-
-static double rd_f64(const uint8_t *p) {
-  double v = 0.0;
-  memcpy(&v, p, 8);
-  return v;
-}
-
-static void wr_u32(uint8_t *p, uint32_t v) {
-  memcpy(p, &v, 4);
-}
-
-static void wr_f32(uint8_t *p, float v) {
-  memcpy(p, &v, 4);
-}
-
-static void wr_f64(uint8_t *p, double v) {
-  memcpy(p, &v, 8);
+static bool is_body_valid_3d(void *ctx, uint32_t slot_idx) {
+  Physics3DState *st = (Physics3DState *)ctx;
+  return b3Body_IsValid(st->body_ids[slot_idx]);
 }
 
 static b3Quat safe_normalize_quat(float qx, float qy, float qz, float qw) {
@@ -123,162 +40,6 @@ static b3Quat safe_normalize_quat(float qx, float qy, float qz, float qw) {
     return b3Quat_identity;
   }
   return b3NormalizeQuat((b3Quat){ { qx, qy, qz }, qw });
-}
-
-static BodySlot3D *find_body(Physics3DState *st, uint32_t handle) {
-  if (handle == 0) return NULL;
-  uint32_t idx = handle & BODY_INDEX_MASK;
-  if (idx >= MAX_BODIES) return NULL;
-  BodySlot3D *slot = &st->bodies[idx];
-  if (!slot->active || slot->handle != handle) return NULL;
-  return slot;
-}
-
-static uint32_t next_body_handle(BodySlot3D *slot, uint32_t idx) {
-  uint32_t gen = slot->generation + 1u;
-  if (gen == 0u || gen > BODY_GEN_MAX) {
-    gen = 1u;
-  }
-  slot->generation = gen;
-  return (gen << BODY_INDEX_BITS) | (idx & BODY_INDEX_MASK);
-}
-
-static bool active_pair_push(
-  ActivePair3D **arr,
-  size_t *count,
-  size_t *cap,
-  uint32_t ha,
-  uint32_t hb,
-  uint64_t ea,
-  uint64_t eb,
-  bool ordered
-) {
-  for (size_t i = 0; i < *count; i++) {
-    ActivePair3D *p = &(*arr)[i];
-    if (ordered) {
-      if (p->handle_a == ha && p->handle_b == hb) return true;
-    } else {
-      if ((p->handle_a == ha && p->handle_b == hb) || (p->handle_a == hb && p->handle_b == ha)) {
-        return true;
-      }
-    }
-  }
-  if (*count == *cap) {
-    size_t new_cap = *cap == 0 ? 16 : (*cap * 2);
-    ActivePair3D *next = (ActivePair3D *)realloc(*arr, new_cap * sizeof(ActivePair3D));
-    if (!next) return false;
-    *arr = next;
-    *cap = new_cap;
-  }
-  (*arr)[(*count)++] = (ActivePair3D){ ha, hb, ea, eb };
-  return true;
-}
-
-static bool active_pair_remove(
-  ActivePair3D *arr,
-  size_t *count,
-  uint32_t ha,
-  uint32_t hb,
-  bool ordered
-) {
-  for (size_t i = 0; i < *count; i++) {
-    ActivePair3D *p = &arr[i];
-    bool match = ordered
-      ? (p->handle_a == ha && p->handle_b == hb)
-      : ((p->handle_a == ha && p->handle_b == hb) || (p->handle_a == hb && p->handle_b == ha));
-    if (match) {
-      arr[i] = arr[--(*count)];
-      return true;
-    }
-  }
-  return false;
-}
-
-static bool pending_end_push(
-  PendingEntityPair3D **arr,
-  size_t *count,
-  size_t *cap,
-  uint64_t ea,
-  uint64_t eb
-) {
-  if (*count == *cap) {
-    size_t new_cap = *cap == 0 ? 16 : (*cap * 2);
-    PendingEntityPair3D *next = (PendingEntityPair3D *)realloc(*arr, new_cap * sizeof(PendingEntityPair3D));
-    if (!next) return false;
-    *arr = next;
-    *cap = new_cap;
-  }
-  (*arr)[(*count)++] = (PendingEntityPair3D){ ea, eb };
-  return true;
-}
-
-static bool flush_body_pairs(WorldSlot3D *w, uint32_t handle) {
-  bool ok = true;
-  size_t i = 0;
-  while (i < w->active_contact_count) {
-    ActivePair3D p = w->active_contacts[i];
-    if (p.handle_a == handle || p.handle_b == handle) {
-      if (!pending_end_push(
-            &w->pending_contact_ends,
-            &w->pending_contact_end_count,
-            &w->pending_contact_end_cap,
-            p.entity_a,
-            p.entity_b
-          )) {
-        ok = false;
-      }
-      w->active_contacts[i] = w->active_contacts[--w->active_contact_count];
-    } else {
-      i++;
-    }
-  }
-
-  i = 0;
-  while (i < w->active_sensor_count) {
-    ActivePair3D p = w->active_sensors[i];
-    if (p.handle_a == handle || p.handle_b == handle) {
-      if (!pending_end_push(
-            &w->pending_sensor_ends,
-            &w->pending_sensor_end_count,
-            &w->pending_sensor_end_cap,
-            p.entity_a,
-            p.entity_b
-          )) {
-        ok = false;
-      }
-      w->active_sensors[i] = w->active_sensors[--w->active_sensor_count];
-    } else {
-      i++;
-    }
-  }
-  return ok;
-}
-
-static void free_world_buffers(WorldSlot3D *w) {
-  free(w->active_contacts);
-  w->active_contacts = NULL;
-  w->active_contact_count = 0;
-  w->active_contact_cap = 0;
-
-  free(w->active_sensors);
-  w->active_sensors = NULL;
-  w->active_sensor_count = 0;
-  w->active_sensor_cap = 0;
-
-  free(w->pending_contact_ends);
-  w->pending_contact_ends = NULL;
-  w->pending_contact_end_count = 0;
-  w->pending_contact_end_cap = 0;
-
-  free(w->pending_sensor_ends);
-  w->pending_sensor_ends = NULL;
-  w->pending_sensor_end_count = 0;
-  w->pending_sensor_end_cap = 0;
-
-  free(w->pending_step_buf);
-  w->pending_step_buf = NULL;
-  w->pending_step_len = 0;
-  w->pending_step_cap = 0;
 }
 
 static b3ShapeId create_body_shape(
@@ -304,10 +65,10 @@ static b3ShapeId create_body_shape(
   sdef.filter.categoryBits = (uint64_t)cat_bits;
   sdef.filter.maskBits = (uint64_t)mask_bits;
 
-  if (shape_kind == 1) {
+  if (shape_kind == 1u) {
     b3Sphere sphere = { { 0.0f, 0.0f, 0.0f }, p0 > 0.001f ? p0 : 0.5f };
     return b3CreateSphereShape(body_id, &sdef, &sphere);
-  } else if (shape_kind == 2) {
+  } else if (shape_kind == 2u) {
     float radius = p0 > 0.001f ? p0 : 0.25f;
     float half_h = p1 > 0.001f ? p1 : 0.5f;
     b3Capsule cap = { { 0.0f, -half_h, 0.0f }, { 0.0f, half_h, 0.0f }, radius };
@@ -320,6 +81,517 @@ static b3ShapeId create_body_shape(
     );
     return b3CreateHullShape(body_id, &sdef, &box.base);
   }
+}
+
+static int exec_create_body(
+  Physics3DState *st,
+  uint32_t world_idx,
+  const uint8_t *payload,
+  uint32_t *out_handle
+) {
+  /* Payload layout (120 bytes, starting at entityId):
+     0: f64 entityId
+     8: u32 bodyType (0=static, 1=kinematic, 2=dynamic)
+     12: f32 px, 16: f32 py, 20: f32 pz
+     24: f32 qx, 28: f32 qy, 32: f32 qz, 36: f32 qw
+     40: f32 vx, 44: f32 vy, 48: f32 vz
+     52: f32 avx, 56: f32 avy, 60: f32 avz
+     64: u32 lockRotation
+     68: f32 linearDamping, 72: f32 angularDamping, 76: f32 gravityScale
+     80: u32 shapeKind (0=box, 1=sphere, 2=capsule)
+     84: f32 p0, 88: f32 p1, 92: f32 p2
+     96: f32 friction, 100: f32 restitution, 104: f32 density
+     108: u32 isSensor, 112: u32 categoryBits, 116: u32 maskBits */
+  double entity_d = physics_rd_f64(payload + 0);
+  uint32_t btype = physics_rd_u32(payload + 8);
+  uint32_t slot_idx = 0u;
+  PhysicsBodyMeta *meta = physics_pool_alloc_body(
+    &st->pool,
+    world_idx,
+    (uint64_t)entity_d,
+    btype,
+    &slot_idx
+  );
+  if (!meta) return ERR_CAPACITY_EXCEEDED;
+
+  float px = physics_rd_f32(payload + 12);
+  float py = physics_rd_f32(payload + 16);
+  float pz = physics_rd_f32(payload + 20);
+  float qx = physics_rd_f32(payload + 24);
+  float qy = physics_rd_f32(payload + 28);
+  float qz = physics_rd_f32(payload + 32);
+  float qw = physics_rd_f32(payload + 36);
+  float vx = physics_rd_f32(payload + 40);
+  float vy = physics_rd_f32(payload + 44);
+  float vz = physics_rd_f32(payload + 48);
+  float avx = physics_rd_f32(payload + 52);
+  float avy = physics_rd_f32(payload + 56);
+  float avz = physics_rd_f32(payload + 60);
+  uint32_t lock_rot = physics_rd_u32(payload + 64);
+  float lin_damp = physics_rd_f32(payload + 68);
+  float ang_damp = physics_rd_f32(payload + 72);
+  float grav_scale = physics_rd_f32(payload + 76);
+  uint32_t shape_kind = physics_rd_u32(payload + 80);
+  float p0 = physics_rd_f32(payload + 84);
+  float p1 = physics_rd_f32(payload + 88);
+  float p2 = physics_rd_f32(payload + 92);
+  float friction = physics_rd_f32(payload + 96);
+  float restitution = physics_rd_f32(payload + 100);
+  float density = physics_rd_f32(payload + 104);
+  uint32_t is_sensor = physics_rd_u32(payload + 108);
+  uint32_t cat_bits = physics_rd_u32(payload + 112);
+  uint32_t mask_bits = physics_rd_u32(payload + 116);
+
+  b3BodyDef bdef = b3DefaultBodyDef();
+  bdef.type = btype == 0u ? b3_staticBody : (btype == 1u ? b3_kinematicBody : b3_dynamicBody);
+  bdef.position = (b3Pos){ px, py, pz };
+  bdef.rotation = safe_normalize_quat(qx, qy, qz, qw);
+  bdef.linearVelocity = (b3Vec3){ vx, vy, vz };
+  bdef.angularVelocity = (b3Vec3){ avx, avy, avz };
+  bdef.linearDamping = lin_damp;
+  bdef.angularDamping = ang_damp;
+  bdef.gravityScale = grav_scale;
+  if (lock_rot != 0u) {
+    bdef.motionLocks.angularX = true;
+    bdef.motionLocks.angularY = true;
+    bdef.motionLocks.angularZ = true;
+  }
+  bdef.userData = meta;
+
+  b3BodyId body_id = b3CreateBody(st->world_ids[world_idx], &bdef);
+  b3ShapeId shape_id = create_body_shape(
+    body_id,
+    shape_kind,
+    p0,
+    p1,
+    p2,
+    friction,
+    restitution,
+    density,
+    is_sensor != 0u,
+    cat_bits,
+    mask_bits
+  );
+
+  st->body_ids[slot_idx] = body_id;
+  st->shape_ids[slot_idx] = shape_id;
+  *out_handle = meta->handle;
+  return 0;
+}
+
+static int exec_destroy_body(Physics3DState *st, uint32_t world_idx, uint32_t handle) {
+  uint32_t slot_idx = 0u;
+  PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+  if (!meta) return 0;
+  if (meta->world_slot != world_idx) return ERR_INVALID_HANDLE;
+
+  bool flushed_ok = true;
+  if (meta->world_slot < PHYSICS_MAX_WORLDS && st->pool.worlds[meta->world_slot].active) {
+    flushed_ok = physics_flush_body_pairs(&st->pool.worlds[meta->world_slot], meta->handle);
+  }
+  if (b3Body_IsValid(st->body_ids[slot_idx])) {
+    b3DestroyBody(st->body_ids[slot_idx]);
+  }
+  st->body_ids[slot_idx] = b3_nullBodyId;
+  st->shape_ids[slot_idx] = b3_nullShapeId;
+  physics_pool_free_body(&st->pool, slot_idx);
+  return flushed_ok ? 0 : ERR_OUT_OF_MEMORY;
+}
+
+static int exec_set_body_state(Physics3DState *st, uint32_t world_idx, const uint8_t *payload) {
+  uint32_t handle = physics_rd_u32(payload + 0);
+  uint32_t slot_idx = 0u;
+  PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+  if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+
+  b3Pos pos = { physics_rd_f32(payload + 4), physics_rd_f32(payload + 8), physics_rd_f32(payload + 12) };
+  b3Quat rot = safe_normalize_quat(
+    physics_rd_f32(payload + 16),
+    physics_rd_f32(payload + 20),
+    physics_rd_f32(payload + 24),
+    physics_rd_f32(payload + 28)
+  );
+  b3Vec3 vel = { physics_rd_f32(payload + 32), physics_rd_f32(payload + 36), physics_rd_f32(payload + 40) };
+  b3Vec3 avel = { physics_rd_f32(payload + 44), physics_rd_f32(payload + 48), physics_rd_f32(payload + 52) };
+  b3BodyId bid = st->body_ids[slot_idx];
+  b3Body_SetTransform(bid, pos, rot);
+  b3Body_SetLinearVelocity(bid, vel);
+  b3Body_SetAngularVelocity(bid, avel);
+  if (meta->body_type != 0u) {
+    b3Body_SetAwake(bid, true);
+  }
+  return 0;
+}
+
+static int exec_update_body(Physics3DState *st, uint32_t world_idx, const uint8_t *payload) {
+  uint32_t handle = physics_rd_u32(payload + 0);
+  uint32_t slot_idx = 0u;
+  PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+  if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+
+  uint32_t btype = physics_rd_u32(payload + 4);
+  uint32_t lock_rot = physics_rd_u32(payload + 8);
+  float lin_damp = physics_rd_f32(payload + 12);
+  float ang_damp = physics_rd_f32(payload + 16);
+  float grav_scale = physics_rd_f32(payload + 20);
+  uint32_t shape_kind = physics_rd_u32(payload + 24);
+  float p0 = physics_rd_f32(payload + 28);
+  float p1 = physics_rd_f32(payload + 32);
+  float p2 = physics_rd_f32(payload + 36);
+  float friction = physics_rd_f32(payload + 40);
+  float restitution = physics_rd_f32(payload + 44);
+  float density = physics_rd_f32(payload + 48);
+  uint32_t is_sensor = physics_rd_u32(payload + 52);
+  uint32_t cat_bits = physics_rd_u32(payload + 56);
+  uint32_t mask_bits = physics_rd_u32(payload + 60);
+  uint32_t recreate_shape = physics_rd_u32(payload + 64);
+
+  b3BodyId bid = st->body_ids[slot_idx];
+  meta->body_type = btype;
+  b3Body_SetType(bid, btype == 0u ? b3_staticBody : (btype == 1u ? b3_kinematicBody : b3_dynamicBody));
+  b3MotionLocks locks = b3Body_GetMotionLocks(bid);
+  locks.angularX = lock_rot != 0u;
+  locks.angularY = lock_rot != 0u;
+  locks.angularZ = lock_rot != 0u;
+  b3Body_SetMotionLocks(bid, locks);
+  b3Body_SetLinearDamping(bid, lin_damp);
+  b3Body_SetAngularDamping(bid, ang_damp);
+  b3Body_SetGravityScale(bid, grav_scale);
+
+  bool flushed_ok = true;
+  if (recreate_shape != 0u || !b3Shape_IsValid(st->shape_ids[slot_idx])) {
+    if (meta->world_slot < PHYSICS_MAX_WORLDS && st->pool.worlds[meta->world_slot].active) {
+      flushed_ok = physics_flush_body_pairs(&st->pool.worlds[meta->world_slot], meta->handle);
+    }
+    if (b3Shape_IsValid(st->shape_ids[slot_idx])) {
+      b3DestroyShape(st->shape_ids[slot_idx], false);
+    }
+    st->shape_ids[slot_idx] = create_body_shape(
+      bid,
+      shape_kind,
+      p0,
+      p1,
+      p2,
+      friction,
+      restitution,
+      density,
+      is_sensor != 0u,
+      cat_bits,
+      mask_bits
+    );
+  } else {
+    b3ShapeId sid = st->shape_ids[slot_idx];
+    b3Shape_SetFriction(sid, friction);
+    b3Shape_SetRestitution(sid, restitution);
+    b3Shape_SetDensity(sid, density, true);
+    b3Filter filter = b3Shape_GetFilter(sid);
+    filter.categoryBits = (uint64_t)cat_bits;
+    filter.maskBits = (uint64_t)mask_bits;
+    b3Shape_SetFilter(sid, filter, true);
+  }
+
+  if (btype == 2u) {
+    b3Body_SetAwake(bid, true);
+  }
+  return flushed_ok ? 0 : ERR_OUT_OF_MEMORY;
+}
+
+static int exec_apply_impulse(Physics3DState *st, uint32_t world_idx, uint32_t handle, float ix, float iy, float iz) {
+  uint32_t slot_idx = 0u;
+  PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+  if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+  b3Body_ApplyLinearImpulseToCenter(st->body_ids[slot_idx], (b3Vec3){ ix, iy, iz }, true);
+  return 0;
+}
+
+static int exec_batch_commands(
+  Physics3DState *st,
+  uint32_t world_idx,
+  const uint8_t *in_bytes,
+  uint32_t cmd_count,
+  uint32_t *out_created_count
+) {
+  PhysicsWorldMeta *w = &st->pool.worlds[world_idx];
+  size_t cursor = PHYSICS_BATCH_HEADER_BYTES;
+  uint32_t created = 0u;
+
+  for (uint32_t i = 0; i < cmd_count; i++) {
+    uint32_t kind = physics_rd_u32(in_bytes + cursor);
+    cursor += 4u;
+    int rc = 0;
+
+    switch (kind) {
+      case BATCH_CMD_CREATE_BODY: {
+        uint32_t handle = 0u;
+        rc = exec_create_body(st, world_idx, in_bytes + cursor, &handle);
+        if (rc < 0) return rc;
+        w->batch_created_handles[created++] = handle;
+        cursor += BODY3D_CREATE_PAYLOAD_BYTES;
+        break;
+      }
+
+      case BATCH_CMD_DESTROY_BODY: {
+        uint32_t handle = physics_rd_u32(in_bytes + cursor);
+        rc = exec_destroy_body(st, world_idx, handle);
+        if (rc < 0) return rc;
+        cursor += 4u;
+        break;
+      }
+
+      case BATCH_CMD_UPDATE_BODY: {
+        rc = exec_update_body(st, world_idx, in_bytes + cursor);
+        if (rc < 0) return rc;
+        cursor += BODY3D_UPDATE_PAYLOAD_BYTES;
+        break;
+      }
+
+      case BATCH_CMD_SET_BODY_STATE: {
+        rc = exec_set_body_state(st, world_idx, in_bytes + cursor);
+        if (rc < 0) return rc;
+        cursor += BODY3D_SET_STATE_PAYLOAD_BYTES;
+        break;
+      }
+
+      case BATCH_CMD_APPLY_IMPULSE: {
+        uint32_t handle = physics_rd_u32(in_bytes + cursor);
+        float ix = physics_rd_f32(in_bytes + cursor + 4u);
+        float iy = physics_rd_f32(in_bytes + cursor + 8u);
+        float iz = physics_rd_f32(in_bytes + cursor + 12u);
+        rc = exec_apply_impulse(st, world_idx, handle, ix, iy, iz);
+        if (rc < 0) return rc;
+        cursor += BODY3D_IMPULSE_PAYLOAD_BYTES;
+        break;
+      }
+
+      case BATCH_CMD_APPLY_IMPULSE_CREATED: {
+        uint32_t create_idx = physics_rd_u32(in_bytes + cursor);
+        float ix = physics_rd_f32(in_bytes + cursor + 4u);
+        float iy = physics_rd_f32(in_bytes + cursor + 8u);
+        float iz = physics_rd_f32(in_bytes + cursor + 12u);
+        rc = exec_apply_impulse(st, world_idx, w->batch_created_handles[create_idx], ix, iy, iz);
+        if (rc < 0) return rc;
+        cursor += BODY3D_IMPULSE_PAYLOAD_BYTES;
+        break;
+      }
+
+      default:
+        return ERR_INVALID_ARGS;
+    }
+  }
+
+  *out_created_count = created;
+  return 0;
+}
+
+static int exec_step_and_serialize(
+  Physics3DState *st,
+  uint32_t world_idx,
+  float dt,
+  uint32_t substeps,
+  bool include_created_header,
+  uint32_t created_count,
+  uint8_t *out_bytes,
+  size_t out_cap,
+  size_t *out_len
+) {
+  PhysicsWorldMeta *w = &st->pool.worlds[world_idx];
+  b3WorldId world_id = st->world_ids[world_idx];
+  w->pending_step_len = 0u;
+
+  if (dt < 0.0f) dt = 0.0f;
+  b3World_Step(world_id, dt, substeps > 0u ? (int)substeps : 4);
+
+  b3BodyEvents be = b3World_GetBodyEvents(world_id);
+  uint32_t body_count = 0u;
+  for (int i = 0; i < be.moveCount; i++) {
+    b3BodyMoveEvent *ev = &be.moveEvents[i];
+    PhysicsBodyMeta *meta = (PhysicsBodyMeta *)ev->userData;
+    if (!meta || !meta->active || meta->world_slot != world_idx || meta->body_type == 0u) continue;
+    if (!b3Body_IsValid(ev->bodyId)) continue;
+    body_count++;
+  }
+
+  b3ContactEvents ce = b3World_GetContactEvents(world_id);
+  b3SensorEvents se = b3World_GetSensorEvents(world_id);
+
+  uint32_t cb_count = 0u;
+  for (int i = 0; i < ce.beginCount; i++) {
+    if (!b3Shape_IsValid(ce.beginEvents[i].shapeIdA) || !b3Shape_IsValid(ce.beginEvents[i].shapeIdB)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdA));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdB));
+    if (!a || !b || !a->active || !b->active) continue;
+    cb_count++;
+  }
+
+  uint32_t valid_ce_count = 0u;
+  for (int i = 0; i < ce.endCount; i++) {
+    if (!b3Shape_IsValid(ce.endEvents[i].shapeIdA) || !b3Shape_IsValid(ce.endEvents[i].shapeIdB)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdA));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdB));
+    if (!a || !b || !a->active || !b->active) continue;
+    valid_ce_count++;
+  }
+
+  uint32_t sb_count = 0u;
+  for (int i = 0; i < se.beginCount; i++) {
+    if (!b3Shape_IsValid(se.beginEvents[i].sensorShapeId) || !b3Shape_IsValid(se.beginEvents[i].visitorShapeId)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].sensorShapeId));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].visitorShapeId));
+    if (!a || !b || !a->active || !b->active) continue;
+    sb_count++;
+  }
+
+  uint32_t valid_se_count = 0u;
+  for (int i = 0; i < se.endCount; i++) {
+    if (!b3Shape_IsValid(se.endEvents[i].sensorShapeId) || !b3Shape_IsValid(se.endEvents[i].visitorShapeId)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].sensorShapeId));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].visitorShapeId));
+    if (!a || !b || !a->active || !b->active) continue;
+    valid_se_count++;
+  }
+
+  uint32_t total_ce_count = valid_ce_count + (uint32_t)w->pending_contact_end_count;
+  uint32_t total_se_count = valid_se_count + (uint32_t)w->pending_sensor_end_count;
+
+  size_t header_bytes = include_created_header ? 24u : 20u;
+  size_t created_bytes = include_created_header ? (size_t)created_count * 4u : 0u;
+  size_t required = header_bytes
+    + created_bytes
+    + (size_t)body_count * BODY3D_SYNC_RECORD_BYTES
+    + (size_t)(cb_count + total_ce_count + sb_count + total_se_count) * 16u;
+
+  bool overflow = false;
+  uint8_t *dst = physics_prepare_step_output(w, required, out_bytes, out_cap, &overflow);
+  if (!dst) return ERR_OUT_OF_MEMORY;
+
+  size_t cursor = header_bytes;
+  if (include_created_header) {
+    for (uint32_t i = 0; i < created_count; i++) {
+      physics_wr_u32(dst + cursor, w->batch_created_handles[i]);
+      cursor += 4u;
+    }
+  }
+
+  for (int i = 0; i < be.moveCount; i++) {
+    b3BodyMoveEvent *ev = &be.moveEvents[i];
+    PhysicsBodyMeta *meta = (PhysicsBodyMeta *)ev->userData;
+    if (!meta || !meta->active || meta->world_slot != world_idx || meta->body_type == 0u) continue;
+    if (!b3Body_IsValid(ev->bodyId)) continue;
+    b3Pos pos = ev->transform.p;
+    b3Quat rot = ev->transform.q;
+    b3Vec3 vel = b3Body_GetLinearVelocity(ev->bodyId);
+    b3Vec3 avel = b3Body_GetAngularVelocity(ev->bodyId);
+    physics_wr_u32(dst + cursor + 0u, meta->handle);
+    physics_wr_f32(dst + cursor + 4u, (float)pos.x);
+    physics_wr_f32(dst + cursor + 8u, (float)pos.y);
+    physics_wr_f32(dst + cursor + 12u, (float)pos.z);
+    physics_wr_f32(dst + cursor + 16u, rot.v.x);
+    physics_wr_f32(dst + cursor + 20u, rot.v.y);
+    physics_wr_f32(dst + cursor + 24u, rot.v.z);
+    physics_wr_f32(dst + cursor + 28u, rot.s);
+    physics_wr_f32(dst + cursor + 32u, vel.x);
+    physics_wr_f32(dst + cursor + 36u, vel.y);
+    physics_wr_f32(dst + cursor + 40u, vel.z);
+    physics_wr_f32(dst + cursor + 44u, avel.x);
+    physics_wr_f32(dst + cursor + 48u, avel.y);
+    physics_wr_f32(dst + cursor + 52u, avel.z);
+    cursor += BODY3D_SYNC_RECORD_BYTES;
+  }
+
+  for (int i = 0; i < ce.beginCount; i++) {
+    if (!b3Shape_IsValid(ce.beginEvents[i].shapeIdA) || !b3Shape_IsValid(ce.beginEvents[i].shapeIdB)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdA));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdB));
+    if (!a || !b || !a->active || !b->active) continue;
+    if (!physics_active_pair_push(
+          &w->active_contacts,
+          &w->active_contact_count,
+          &w->active_contact_cap,
+          a->handle,
+          b->handle,
+          a->entity_id,
+          b->entity_id,
+          false
+        )) {
+      return ERR_OUT_OF_MEMORY;
+    }
+    physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
+    physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
+    cursor += 16u;
+  }
+
+  for (int i = 0; i < ce.endCount; i++) {
+    if (!b3Shape_IsValid(ce.endEvents[i].shapeIdA) || !b3Shape_IsValid(ce.endEvents[i].shapeIdB)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdA));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdB));
+    if (!a || !b || !a->active || !b->active) continue;
+    physics_active_pair_remove(w->active_contacts, &w->active_contact_count, a->handle, b->handle, false);
+    physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
+    physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
+    cursor += 16u;
+  }
+  for (size_t i = 0; i < w->pending_contact_end_count; i++) {
+    physics_wr_f64(dst + cursor + 0u, (double)w->pending_contact_ends[i].entity_a);
+    physics_wr_f64(dst + cursor + 8u, (double)w->pending_contact_ends[i].entity_b);
+    cursor += 16u;
+  }
+  w->pending_contact_end_count = 0u;
+
+  for (int i = 0; i < se.beginCount; i++) {
+    if (!b3Shape_IsValid(se.beginEvents[i].sensorShapeId) || !b3Shape_IsValid(se.beginEvents[i].visitorShapeId)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].sensorShapeId));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].visitorShapeId));
+    if (!a || !b || !a->active || !b->active) continue;
+    if (!physics_active_pair_push(
+          &w->active_sensors,
+          &w->active_sensor_count,
+          &w->active_sensor_cap,
+          a->handle,
+          b->handle,
+          a->entity_id,
+          b->entity_id,
+          true
+        )) {
+      return ERR_OUT_OF_MEMORY;
+    }
+    physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
+    physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
+    cursor += 16u;
+  }
+
+  for (int i = 0; i < se.endCount; i++) {
+    if (!b3Shape_IsValid(se.endEvents[i].sensorShapeId) || !b3Shape_IsValid(se.endEvents[i].visitorShapeId)) continue;
+    PhysicsBodyMeta *a = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].sensorShapeId));
+    PhysicsBodyMeta *b = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].visitorShapeId));
+    if (!a || !b || !a->active || !b->active) continue;
+    physics_active_pair_remove(w->active_sensors, &w->active_sensor_count, a->handle, b->handle, true);
+    physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
+    physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
+    cursor += 16u;
+  }
+  for (size_t i = 0; i < w->pending_sensor_end_count; i++) {
+    physics_wr_f64(dst + cursor + 0u, (double)w->pending_sensor_ends[i].entity_a);
+    physics_wr_f64(dst + cursor + 8u, (double)w->pending_sensor_ends[i].entity_b);
+    cursor += 16u;
+  }
+  w->pending_sensor_end_count = 0u;
+
+  if (include_created_header) {
+    physics_wr_u32(dst + 0u, created_count);
+    physics_wr_u32(dst + 4u, body_count);
+    physics_wr_u32(dst + 8u, cb_count);
+    physics_wr_u32(dst + 12u, total_ce_count);
+    physics_wr_u32(dst + 16u, sb_count);
+    physics_wr_u32(dst + 20u, total_se_count);
+  } else {
+    physics_wr_u32(dst + 0u, body_count);
+    physics_wr_u32(dst + 4u, cb_count);
+    physics_wr_u32(dst + 8u, total_ce_count);
+    physics_wr_u32(dst + 12u, sb_count);
+    physics_wr_u32(dst + 16u, total_se_count);
+  }
+
+  return physics_finalize_step_output(w, overflow, cursor, out_bytes, out_len);
 }
 
 typedef struct RaycastClosest3DCtx {
@@ -378,12 +650,12 @@ static bool overlap_point_cb(b3ShapeId shape_id, void *context) {
   double dz = closest.z - ctx->point.z;
   if (dx * dx + dy * dy + dz * dz <= 1e-4) {
     b3BodyId bid = b3Shape_GetBody(shape_id);
-    BodySlot3D *slot = (BodySlot3D *)b3Body_GetUserData(bid);
-    if (slot) {
+    PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(bid);
+    if (meta && meta->active) {
       uint32_t idx = ctx->count++;
-      size_t off = 4 + (size_t)idx * 8;
-      if (off + 8 <= ctx->out_cap) {
-        wr_f64(ctx->out_bytes + off, (double)slot->entity_id);
+      size_t off = 4u + (size_t)idx * 8u;
+      if (off + 8u <= ctx->out_cap) {
+        physics_wr_f64(ctx->out_bytes + off, (double)meta->entity_id);
       }
     }
   }
@@ -404,537 +676,245 @@ static int physics3d_invoke(
 
   switch (op) {
     case OP_CREATE_WORLD: {
-      if (in_len < 12 || out_cap < 4) return ERR_INVALID_ARGS;
-      float gx = rd_f32(in_bytes + 0);
-      float gy = rd_f32(in_bytes + 4);
-      float gz = rd_f32(in_bytes + 8);
-      for (uint32_t i = 0; i < MAX_WORLDS; i++) {
-        if (!st->worlds[i].active) {
-          b3WorldDef wdef = b3DefaultWorldDef();
-          wdef.gravity = (b3Vec3){ gx, gy, gz };
-          st->worlds[i].world_id = b3CreateWorld(&wdef);
-          st->worlds[i].active = true;
-          wr_u32(out_bytes, i + 1);
-          *out_len = 4;
-          return 0;
-        }
-      }
-      return ERR_CAPACITY_EXCEEDED;
+      if (in_len < 12u || out_cap < 4u) return ERR_INVALID_ARGS;
+      float gx = physics_rd_f32(in_bytes + 0u);
+      float gy = physics_rd_f32(in_bytes + 4u);
+      float gz = physics_rd_f32(in_bytes + 8u);
+      uint32_t world_idx = 0u;
+      PhysicsWorldMeta *w = physics_pool_alloc_world(&st->pool, &world_idx);
+      if (!w) return ERR_CAPACITY_EXCEEDED;
+      b3WorldDef wdef = b3DefaultWorldDef();
+      wdef.gravity = (b3Vec3){ gx, gy, gz };
+      st->world_ids[world_idx] = b3CreateWorld(&wdef);
+      physics_wr_u32(out_bytes, w->handle);
+      *out_len = 4u;
+      return 0;
     }
 
     case OP_DESTROY_WORLD: {
-      if (in_len < 4) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-      for (int i = 0; i < MAX_BODIES; i++) {
-        if (st->bodies[i].active && st->bodies[i].world_slot == wid - 1) {
-          st->bodies[i].active = false;
-          st->bodies[i].handle = 0;
-        }
+      if (in_len < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes);
+      uint32_t world_idx = 0u;
+      PhysicsWorldMeta *w = physics_pool_find_world(&st->pool, wid, &world_idx);
+      if (!w) return ERR_INVALID_HANDLE;
+      uint32_t cur = w->body_head;
+      while (cur != PHYSICS_INVALID_INDEX) {
+        st->body_ids[cur] = b3_nullBodyId;
+        st->shape_ids[cur] = b3_nullShapeId;
+        cur = st->pool.bodies[cur].next_in_world;
       }
-      free_world_buffers(&st->worlds[wid - 1]);
-      b3DestroyWorld(st->worlds[wid - 1].world_id);
-      st->worlds[wid - 1].active = false;
+      b3DestroyWorld(st->world_ids[world_idx]);
+      st->world_ids[world_idx] = b3_nullWorldId;
+      physics_pool_release_world(&st->pool, world_idx);
       return 0;
     }
 
     case OP_CREATE_BODY: {
-      /* Layout (124 bytes):
-         0: u32 worldId
-         4: f64 entityId
-         12: u32 bodyType (0=static, 1=kinematic, 2=dynamic)
-         16: f32 px, 20: f32 py, 24: f32 pz
-         28: f32 qx, 32: f32 qy, 36: f32 qz, 40: f32 qw
-         44: f32 vx, 48: f32 vy, 52: f32 vz
-         56: f32 avx, 60: f32 avy, 64: f32 avz
-         68: u32 lockRotation
-         72: f32 linearDamping, 76: f32 angularDamping, 80: f32 gravityScale
-         84: u32 shapeKind (0=box, 1=sphere, 2=capsule)
-         88: f32 p0, 92: f32 p1, 96: f32 p2
-         100: f32 friction, 104: f32 restitution, 108: f32 density
-         112: u32 isSensor, 116: u32 categoryBits, 120: u32 maskBits */
-      if (in_len < 124 || out_cap < 4) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes + 0);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-
-      BodySlot3D *slot = NULL;
-      uint32_t slot_idx = 0;
-      for (uint32_t i = 0; i < MAX_BODIES; i++) {
-        if (!st->bodies[i].active) {
-          slot = &st->bodies[i];
-          slot_idx = i;
-          break;
-        }
-      }
-      if (!slot) return ERR_CAPACITY_EXCEEDED;
-
-      double entity_d = rd_f64(in_bytes + 4);
-      uint32_t btype = rd_u32(in_bytes + 12);
-      float px = rd_f32(in_bytes + 16);
-      float py = rd_f32(in_bytes + 20);
-      float pz = rd_f32(in_bytes + 24);
-      float qx = rd_f32(in_bytes + 28);
-      float qy = rd_f32(in_bytes + 32);
-      float qz = rd_f32(in_bytes + 36);
-      float qw = rd_f32(in_bytes + 40);
-      float vx = rd_f32(in_bytes + 44);
-      float vy = rd_f32(in_bytes + 48);
-      float vz = rd_f32(in_bytes + 52);
-      float avx = rd_f32(in_bytes + 56);
-      float avy = rd_f32(in_bytes + 60);
-      float avz = rd_f32(in_bytes + 64);
-      uint32_t lock_rot = rd_u32(in_bytes + 68);
-      float lin_damp = rd_f32(in_bytes + 72);
-      float ang_damp = rd_f32(in_bytes + 76);
-      float grav_scale = rd_f32(in_bytes + 80);
-      uint32_t shape_kind = rd_u32(in_bytes + 84);
-      float p0 = rd_f32(in_bytes + 88);
-      float p1 = rd_f32(in_bytes + 92);
-      float p2 = rd_f32(in_bytes + 96);
-      float friction = rd_f32(in_bytes + 100);
-      float restitution = rd_f32(in_bytes + 104);
-      float density = rd_f32(in_bytes + 108);
-      uint32_t is_sensor = rd_u32(in_bytes + 112);
-      uint32_t cat_bits = rd_u32(in_bytes + 116);
-      uint32_t mask_bits = rd_u32(in_bytes + 120);
-
-      b3BodyDef bdef = b3DefaultBodyDef();
-      bdef.type = btype == 0 ? b3_staticBody : (btype == 1 ? b3_kinematicBody : b3_dynamicBody);
-      bdef.position = (b3Pos){ px, py, pz };
-      bdef.rotation = safe_normalize_quat(qx, qy, qz, qw);
-      bdef.linearVelocity = (b3Vec3){ vx, vy, vz };
-      bdef.angularVelocity = (b3Vec3){ avx, avy, avz };
-      bdef.linearDamping = lin_damp;
-      bdef.angularDamping = ang_damp;
-      bdef.gravityScale = grav_scale;
-      if (lock_rot != 0) {
-        bdef.motionLocks.angularX = true;
-        bdef.motionLocks.angularY = true;
-        bdef.motionLocks.angularZ = true;
-      }
-      bdef.userData = slot;
-
-      b3BodyId body_id = b3CreateBody(st->worlds[wid - 1].world_id, &bdef);
-      b3ShapeId shape_id = create_body_shape(
-        body_id,
-        shape_kind,
-        p0,
-        p1,
-        p2,
-        friction,
-        restitution,
-        density,
-        is_sensor != 0,
-        cat_bits,
-        mask_bits
-      );
-
-      slot->active = true;
-      slot->world_slot = wid - 1;
-      slot->handle = next_body_handle(slot, slot_idx);
-      slot->entity_id = (uint64_t)entity_d;
-      slot->body_id = body_id;
-      slot->shape_id = shape_id;
-
-      wr_u32(out_bytes, slot->handle);
-      *out_len = 4;
+      if (in_len < 124u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = 0u;
+      int rc = exec_create_body(st, world_idx, in_bytes + 4u, &handle);
+      if (rc < 0) return rc;
+      physics_wr_u32(out_bytes, handle);
+      *out_len = 4u;
       return 0;
     }
 
     case OP_DESTROY_BODY: {
-      if (in_len < 4) return ERR_INVALID_ARGS;
-      uint32_t handle = rd_u32(in_bytes);
-      BodySlot3D *slot = find_body(st, handle);
-      if (!slot) return 0;
-      bool flushed_ok = true;
-      if (slot->world_slot < MAX_WORLDS && st->worlds[slot->world_slot].active) {
-        flushed_ok = flush_body_pairs(&st->worlds[slot->world_slot], slot->handle);
-      }
-      if (b3Body_IsValid(slot->body_id)) {
-        b3DestroyBody(slot->body_id);
-      }
-      slot->active = false;
-      slot->handle = 0;
-      return flushed_ok ? 0 : ERR_OUT_OF_MEMORY;
+      if (in_len < 8u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      return exec_destroy_body(st, world_idx, physics_rd_u32(in_bytes + 4u));
     }
 
     case OP_SET_BODY_STATE: {
-      /* 56 bytes: u32 handle, 3 pos, 4 quat, 3 vel, 3 avel */
-      if (in_len < 56) return ERR_INVALID_ARGS;
-      uint32_t handle = rd_u32(in_bytes + 0);
-      BodySlot3D *slot = find_body(st, handle);
-      if (!slot || !b3Body_IsValid(slot->body_id)) return ERR_INVALID_HANDLE;
-      b3Pos pos = { rd_f32(in_bytes + 4), rd_f32(in_bytes + 8), rd_f32(in_bytes + 12) };
-      b3Quat rot = safe_normalize_quat(
-        rd_f32(in_bytes + 16),
-        rd_f32(in_bytes + 20),
-        rd_f32(in_bytes + 24),
-        rd_f32(in_bytes + 28)
-      );
-      b3Vec3 vel = { rd_f32(in_bytes + 32), rd_f32(in_bytes + 36), rd_f32(in_bytes + 40) };
-      b3Vec3 avel = { rd_f32(in_bytes + 44), rd_f32(in_bytes + 48), rd_f32(in_bytes + 52) };
-      b3Body_SetTransform(slot->body_id, pos, rot);
-      b3Body_SetLinearVelocity(slot->body_id, vel);
-      b3Body_SetAngularVelocity(slot->body_id, avel);
-      b3Body_SetAwake(slot->body_id, true);
-      return 0;
+      if (in_len < 4u + BODY3D_SET_STATE_PAYLOAD_BYTES) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      return exec_set_body_state(st, world_idx, in_bytes + 4u);
     }
 
     case OP_UPDATE_BODY: {
-      /* Layout (68 bytes):
-         0: u32 handle
-         4: u32 bodyType
-         8: u32 lockRotation
-         12: f32 linearDamping, 16: f32 angularDamping, 20: f32 gravityScale
-         24: u32 shapeKind, 28: f32 p0, 32: f32 p1, 36: f32 p2
-         40: f32 friction, 44: f32 restitution, 48: f32 density
-         52: u32 isSensor, 56: u32 categoryBits, 60: u32 maskBits
-         64: u32 recreateShape */
-      if (in_len < 68) return ERR_INVALID_ARGS;
-      uint32_t handle = rd_u32(in_bytes + 0);
-      BodySlot3D *slot = find_body(st, handle);
-      if (!slot || !b3Body_IsValid(slot->body_id)) return ERR_INVALID_HANDLE;
-
-      uint32_t btype = rd_u32(in_bytes + 4);
-      uint32_t lock_rot = rd_u32(in_bytes + 8);
-      float lin_damp = rd_f32(in_bytes + 12);
-      float ang_damp = rd_f32(in_bytes + 16);
-      float grav_scale = rd_f32(in_bytes + 20);
-      uint32_t shape_kind = rd_u32(in_bytes + 24);
-      float p0 = rd_f32(in_bytes + 28);
-      float p1 = rd_f32(in_bytes + 32);
-      float p2 = rd_f32(in_bytes + 36);
-      float friction = rd_f32(in_bytes + 40);
-      float restitution = rd_f32(in_bytes + 44);
-      float density = rd_f32(in_bytes + 48);
-      uint32_t is_sensor = rd_u32(in_bytes + 52);
-      uint32_t cat_bits = rd_u32(in_bytes + 56);
-      uint32_t mask_bits = rd_u32(in_bytes + 60);
-      uint32_t recreate_shape = rd_u32(in_bytes + 64);
-
-      b3Body_SetType(slot->body_id, btype == 0 ? b3_staticBody : (btype == 1 ? b3_kinematicBody : b3_dynamicBody));
-      b3MotionLocks locks = b3Body_GetMotionLocks(slot->body_id);
-      locks.angularX = lock_rot != 0;
-      locks.angularY = lock_rot != 0;
-      locks.angularZ = lock_rot != 0;
-      b3Body_SetMotionLocks(slot->body_id, locks);
-      b3Body_SetLinearDamping(slot->body_id, lin_damp);
-      b3Body_SetAngularDamping(slot->body_id, ang_damp);
-      b3Body_SetGravityScale(slot->body_id, grav_scale);
-
-      bool flushed_ok = true;
-      if (recreate_shape != 0 || !b3Shape_IsValid(slot->shape_id)) {
-        if (slot->world_slot < MAX_WORLDS && st->worlds[slot->world_slot].active) {
-          flushed_ok = flush_body_pairs(&st->worlds[slot->world_slot], slot->handle);
-        }
-        if (b3Shape_IsValid(slot->shape_id)) {
-          b3DestroyShape(slot->shape_id, false);
-        }
-        slot->shape_id = create_body_shape(
-          slot->body_id,
-          shape_kind,
-          p0,
-          p1,
-          p2,
-          friction,
-          restitution,
-          density,
-          is_sensor != 0,
-          cat_bits,
-          mask_bits
-        );
-      } else {
-        b3Shape_SetFriction(slot->shape_id, friction);
-        b3Shape_SetRestitution(slot->shape_id, restitution);
-        b3Shape_SetDensity(slot->shape_id, density, true);
-        b3Filter filter = b3Shape_GetFilter(slot->shape_id);
-        filter.categoryBits = (uint64_t)cat_bits;
-        filter.maskBits = (uint64_t)mask_bits;
-        b3Shape_SetFilter(slot->shape_id, filter, true);
-      }
-
-      if (btype == 2) {
-        b3Body_SetAwake(slot->body_id, true);
-      }
-      return flushed_ok ? 0 : ERR_OUT_OF_MEMORY;
+      if (in_len < 4u + BODY3D_UPDATE_PAYLOAD_BYTES) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      return exec_update_body(st, world_idx, in_bytes + 4u);
     }
 
     case OP_APPLY_IMPULSE: {
-      if (in_len < 16) return ERR_INVALID_ARGS;
-      uint32_t handle = rd_u32(in_bytes + 0);
-      BodySlot3D *slot = find_body(st, handle);
-      if (!slot || !b3Body_IsValid(slot->body_id)) return ERR_INVALID_HANDLE;
-      b3Vec3 imp = { rd_f32(in_bytes + 4), rd_f32(in_bytes + 8), rd_f32(in_bytes + 12) };
-      b3Body_ApplyLinearImpulseToCenter(slot->body_id, imp, true);
-      return 0;
+      if (in_len < 4u + BODY3D_IMPULSE_PAYLOAD_BYTES) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      return exec_apply_impulse(
+        st,
+        world_idx,
+        physics_rd_u32(in_bytes + 4u),
+        physics_rd_f32(in_bytes + 8u),
+        physics_rd_f32(in_bytes + 12u),
+        physics_rd_f32(in_bytes + 16u)
+      );
     }
 
     case OP_STEP_AND_SYNC: {
-      if (in_len < 12 || out_cap < 4) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes + 0);
-      float dt = rd_f32(in_bytes + 4);
-      uint32_t substeps = rd_u32(in_bytes + 8);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-      WorldSlot3D *w = &st->worlds[wid - 1];
-      b3WorldId world_id = w->world_id;
-      w->pending_step_len = 0;
-
-      b3World_Step(world_id, dt, substeps > 0 ? (int)substeps : 4);
-
-      uint32_t body_count = 0;
-      for (int i = 0; i < MAX_BODIES; i++) {
-        if (st->bodies[i].active && st->bodies[i].world_slot == wid - 1) {
-          body_count++;
-        }
-      }
-
-      b3ContactEvents ce = b3World_GetContactEvents(world_id);
-      b3SensorEvents se = b3World_GetSensorEvents(world_id);
-
-      uint32_t cb_count = 0;
-      for (int i = 0; i < ce.beginCount; i++) {
-        if (!b3Shape_IsValid(ce.beginEvents[i].shapeIdA) || !b3Shape_IsValid(ce.beginEvents[i].shapeIdB)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdA));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdB));
-        if (!a || !b) continue;
-        cb_count++;
-      }
-
-      uint32_t valid_ce_count = 0;
-      for (int i = 0; i < ce.endCount; i++) {
-        if (!b3Shape_IsValid(ce.endEvents[i].shapeIdA) || !b3Shape_IsValid(ce.endEvents[i].shapeIdB)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdA));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdB));
-        if (!a || !b) continue;
-        valid_ce_count++;
-      }
-
-      uint32_t sb_count = 0;
-      for (int i = 0; i < se.beginCount; i++) {
-        if (!b3Shape_IsValid(se.beginEvents[i].sensorShapeId) || !b3Shape_IsValid(se.beginEvents[i].visitorShapeId)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].sensorShapeId));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].visitorShapeId));
-        if (!a || !b) continue;
-        sb_count++;
-      }
-
-      uint32_t valid_se_count = 0;
-      for (int i = 0; i < se.endCount; i++) {
-        if (!b3Shape_IsValid(se.endEvents[i].sensorShapeId) || !b3Shape_IsValid(se.endEvents[i].visitorShapeId)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].sensorShapeId));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].visitorShapeId));
-        if (!a || !b) continue;
-        valid_se_count++;
-      }
-
-      uint32_t total_ce_count = valid_ce_count + (uint32_t)w->pending_contact_end_count;
-      uint32_t total_se_count = valid_se_count + (uint32_t)w->pending_sensor_end_count;
-
-      size_t required = 20
-        + (size_t)body_count * 56
-        + (size_t)(cb_count + total_ce_count + sb_count + total_se_count) * 16;
-
-      uint8_t *dst = out_bytes;
-      bool overflow = required > out_cap;
-      if (overflow) {
-        if (required > w->pending_step_cap) {
-          uint8_t *next = (uint8_t *)realloc(w->pending_step_buf, required);
-          if (!next) return ERR_OUT_OF_MEMORY;
-          w->pending_step_buf = next;
-          w->pending_step_cap = required;
-        }
-        dst = w->pending_step_buf;
-      }
-
-      size_t cursor = 20;
-      for (int i = 0; i < MAX_BODIES; i++) {
-        BodySlot3D *s = &st->bodies[i];
-        if (!s->active || s->world_slot != wid - 1) continue;
-        b3Pos pos = b3Body_GetPosition(s->body_id);
-        b3Quat rot = b3Body_GetRotation(s->body_id);
-        b3Vec3 vel = b3Body_GetLinearVelocity(s->body_id);
-        b3Vec3 avel = b3Body_GetAngularVelocity(s->body_id);
-        wr_u32(dst + cursor + 0, s->handle);
-        wr_f32(dst + cursor + 4, (float)pos.x);
-        wr_f32(dst + cursor + 8, (float)pos.y);
-        wr_f32(dst + cursor + 12, (float)pos.z);
-        wr_f32(dst + cursor + 16, rot.v.x);
-        wr_f32(dst + cursor + 20, rot.v.y);
-        wr_f32(dst + cursor + 24, rot.v.z);
-        wr_f32(dst + cursor + 28, rot.s);
-        wr_f32(dst + cursor + 32, vel.x);
-        wr_f32(dst + cursor + 36, vel.y);
-        wr_f32(dst + cursor + 40, vel.z);
-        wr_f32(dst + cursor + 44, avel.x);
-        wr_f32(dst + cursor + 48, avel.y);
-        wr_f32(dst + cursor + 52, avel.z);
-        cursor += 56;
-      }
-
-      for (int i = 0; i < ce.beginCount; i++) {
-        if (!b3Shape_IsValid(ce.beginEvents[i].shapeIdA) || !b3Shape_IsValid(ce.beginEvents[i].shapeIdB)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdA));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.beginEvents[i].shapeIdB));
-        if (!a || !b) continue;
-        if (!active_pair_push(
-              &w->active_contacts,
-              &w->active_contact_count,
-              &w->active_contact_cap,
-              a->handle,
-              b->handle,
-              a->entity_id,
-              b->entity_id,
-              false
-            )) {
-          return ERR_OUT_OF_MEMORY;
-        }
-        wr_f64(dst + cursor + 0, (double)a->entity_id);
-        wr_f64(dst + cursor + 8, (double)b->entity_id);
-        cursor += 16;
-      }
-
-      for (int i = 0; i < ce.endCount; i++) {
-        if (!b3Shape_IsValid(ce.endEvents[i].shapeIdA) || !b3Shape_IsValid(ce.endEvents[i].shapeIdB)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdA));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ce.endEvents[i].shapeIdB));
-        if (!a || !b) continue;
-        active_pair_remove(w->active_contacts, &w->active_contact_count, a->handle, b->handle, false);
-        wr_f64(dst + cursor + 0, (double)a->entity_id);
-        wr_f64(dst + cursor + 8, (double)b->entity_id);
-        cursor += 16;
-      }
-      for (size_t i = 0; i < w->pending_contact_end_count; i++) {
-        wr_f64(dst + cursor + 0, (double)w->pending_contact_ends[i].entity_a);
-        wr_f64(dst + cursor + 8, (double)w->pending_contact_ends[i].entity_b);
-        cursor += 16;
-      }
-      w->pending_contact_end_count = 0;
-
-      for (int i = 0; i < se.beginCount; i++) {
-        if (!b3Shape_IsValid(se.beginEvents[i].sensorShapeId) || !b3Shape_IsValid(se.beginEvents[i].visitorShapeId)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].sensorShapeId));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.beginEvents[i].visitorShapeId));
-        if (!a || !b) continue;
-        if (!active_pair_push(
-              &w->active_sensors,
-              &w->active_sensor_count,
-              &w->active_sensor_cap,
-              a->handle,
-              b->handle,
-              a->entity_id,
-              b->entity_id,
-              true
-            )) {
-          return ERR_OUT_OF_MEMORY;
-        }
-        wr_f64(dst + cursor + 0, (double)a->entity_id);
-        wr_f64(dst + cursor + 8, (double)b->entity_id);
-        cursor += 16;
-      }
-
-      for (int i = 0; i < se.endCount; i++) {
-        if (!b3Shape_IsValid(se.endEvents[i].sensorShapeId) || !b3Shape_IsValid(se.endEvents[i].visitorShapeId)) continue;
-        BodySlot3D *a = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].sensorShapeId));
-        BodySlot3D *b = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(se.endEvents[i].visitorShapeId));
-        if (!a || !b) continue;
-        active_pair_remove(w->active_sensors, &w->active_sensor_count, a->handle, b->handle, true);
-        wr_f64(dst + cursor + 0, (double)a->entity_id);
-        wr_f64(dst + cursor + 8, (double)b->entity_id);
-        cursor += 16;
-      }
-      for (size_t i = 0; i < w->pending_sensor_end_count; i++) {
-        wr_f64(dst + cursor + 0, (double)w->pending_sensor_ends[i].entity_a);
-        wr_f64(dst + cursor + 8, (double)w->pending_sensor_ends[i].entity_b);
-        cursor += 16;
-      }
-      w->pending_sensor_end_count = 0;
-
-      wr_u32(dst + 0, body_count);
-      wr_u32(dst + 4, cb_count);
-      wr_u32(dst + 8, total_ce_count);
-      wr_u32(dst + 12, sb_count);
-      wr_u32(dst + 16, total_se_count);
-
-      if (overflow) {
-        w->pending_step_len = cursor;
-        wr_u32(out_bytes + 0, (uint32_t)cursor);
-        return ERR_BUFFER_TOO_SMALL;
-      }
-      *out_len = cursor;
-      return 0;
+      if (in_len < 12u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      float dt = physics_rd_f32(in_bytes + 4u);
+      uint32_t substeps = physics_rd_u32(in_bytes + 8u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      return exec_step_and_serialize(st, world_idx, dt, substeps, false, 0u, out_bytes, out_cap, out_len);
     }
 
-    case OP_READ_PENDING_STEP: {
-      if (in_len < 4 || out_cap < 4) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes + 0);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-      WorldSlot3D *w = &st->worlds[wid - 1];
-      if (w->pending_step_len == 0) return ERR_INVALID_HANDLE;
-      if (out_cap < w->pending_step_len) {
-        wr_u32(out_bytes + 0, (uint32_t)w->pending_step_len);
-        return ERR_BUFFER_TOO_SMALL;
-      }
-      memcpy(out_bytes, w->pending_step_buf, w->pending_step_len);
-      *out_len = w->pending_step_len;
-      w->pending_step_len = 0;
-      return 0;
+    case OP_BATCH_STEP: {
+      if (in_len < PHYSICS_BATCH_HEADER_BYTES || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      float dt = physics_rd_f32(in_bytes + 4u);
+      uint32_t substeps = physics_rd_u32(in_bytes + 8u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+
+      uint32_t cmd_count = 0u;
+      uint32_t create_count = 0u;
+      size_t total_bytes = 0u;
+      int vrc = physics_validate_batch(
+        &st->pool,
+        world_idx,
+        in_bytes,
+        in_len,
+        &kBatchLayout3D,
+        is_body_valid_3d,
+        st,
+        &cmd_count,
+        &create_count,
+        &total_bytes
+      );
+      if (vrc < 0) return vrc;
+
+      uint32_t actual_created = 0u;
+      int erc = exec_batch_commands(st, world_idx, in_bytes, cmd_count, &actual_created);
+      if (erc < 0) return erc;
+
+      return exec_step_and_serialize(
+        st,
+        world_idx,
+        dt,
+        substeps,
+        true,
+        actual_created,
+        out_bytes,
+        out_cap,
+        out_len
+      );
     }
+
+    case OP_BATCH_COMMANDS: {
+      if (in_len < PHYSICS_BATCH_HEADER_BYTES || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      PhysicsWorldMeta *w = physics_pool_find_world(&st->pool, wid, &world_idx);
+      if (!w) return ERR_INVALID_HANDLE;
+
+      uint32_t cmd_count = 0u;
+      uint32_t create_count = 0u;
+      size_t total_bytes = 0u;
+      int vrc = physics_validate_batch(
+        &st->pool,
+        world_idx,
+        in_bytes,
+        in_len,
+        &kBatchLayout3D,
+        is_body_valid_3d,
+        st,
+        &cmd_count,
+        &create_count,
+        &total_bytes
+      );
+      if (vrc < 0) return vrc;
+
+      uint32_t actual_created = 0u;
+      int erc = exec_batch_commands(st, world_idx, in_bytes, cmd_count, &actual_created);
+      if (erc < 0) return erc;
+
+      size_t required = 4u + (size_t)actual_created * 4u;
+      bool overflow = false;
+      uint8_t *dst = physics_prepare_step_output(w, required, out_bytes, out_cap, &overflow);
+      if (!dst) return ERR_OUT_OF_MEMORY;
+      physics_wr_u32(dst + 0u, actual_created);
+      for (uint32_t i = 0; i < actual_created; i++) {
+        physics_wr_u32(dst + 4u + (size_t)i * 4u, w->batch_created_handles[i]);
+      }
+      return physics_finalize_step_output(w, overflow, required, out_bytes, out_len);
+    }
+
+    case OP_READ_PENDING_STEP:
+      return physics_handle_read_pending_step(&st->pool, in_bytes, in_len, out_bytes, out_cap, out_len);
 
     case OP_RAYCAST: {
-      /* 36 bytes in: u32 wid, 3 origin, 3 translation, u32 mask, u32 includeSensors */
-      if (in_len < 36 || out_cap < 40) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes + 0);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-      b3Pos origin = { rd_f32(in_bytes + 4), rd_f32(in_bytes + 8), rd_f32(in_bytes + 12) };
-      b3Vec3 translation = { rd_f32(in_bytes + 16), rd_f32(in_bytes + 20), rd_f32(in_bytes + 24) };
-      uint32_t mask_bits = rd_u32(in_bytes + 28);
-      uint32_t include_sensors = rd_u32(in_bytes + 32);
+      if (in_len < 36u || out_cap < 40u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b3Pos origin = { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) };
+      b3Vec3 translation = {
+        physics_rd_f32(in_bytes + 16u),
+        physics_rd_f32(in_bytes + 20u),
+        physics_rd_f32(in_bytes + 24u)
+      };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 28u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 32u);
       b3QueryFilter filter = b3DefaultQueryFilter();
       filter.categoryBits = UINT64_MAX;
       filter.maskBits = (uint64_t)mask_bits;
       RaycastClosest3DCtx ctx = {
-        .include_sensors = include_sensors != 0,
+        .include_sensors = include_sensors != 0u,
         .hit = false,
         .shape_id = b3_nullShapeId,
         .point = { 0.0, 0.0, 0.0 },
         .normal = { 0.0f, 0.0f, 0.0f },
         .fraction = 1.0f
       };
-      b3World_CastRay(st->worlds[wid - 1].world_id, origin, translation, filter, raycast_closest_cb, &ctx);
+      b3World_CastRay(st->world_ids[world_idx], origin, translation, filter, raycast_closest_cb, &ctx);
       if (!ctx.hit || !b3Shape_IsValid(ctx.shape_id)) {
-        wr_u32(out_bytes + 0, 0);
-        *out_len = 4;
+        physics_wr_u32(out_bytes + 0u, 0u);
+        *out_len = 4u;
         return 0;
       }
-      BodySlot3D *slot = (BodySlot3D *)b3Body_GetUserData(b3Shape_GetBody(ctx.shape_id));
-      wr_u32(out_bytes + 0, 1);
-      wr_f64(out_bytes + 4, slot ? (double)slot->entity_id : 0.0);
-      wr_f32(out_bytes + 12, (float)ctx.point.x);
-      wr_f32(out_bytes + 16, (float)ctx.point.y);
-      wr_f32(out_bytes + 20, (float)ctx.point.z);
-      wr_f32(out_bytes + 24, ctx.normal.x);
-      wr_f32(out_bytes + 28, ctx.normal.y);
-      wr_f32(out_bytes + 32, ctx.normal.z);
-      wr_f32(out_bytes + 36, ctx.fraction);
-      *out_len = 40;
+      PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ctx.shape_id));
+      physics_wr_u32(out_bytes + 0u, 1u);
+      physics_wr_f64(out_bytes + 4u, (meta && meta->active) ? (double)meta->entity_id : 0.0);
+      physics_wr_f32(out_bytes + 12u, (float)ctx.point.x);
+      physics_wr_f32(out_bytes + 16u, (float)ctx.point.y);
+      physics_wr_f32(out_bytes + 20u, (float)ctx.point.z);
+      physics_wr_f32(out_bytes + 24u, ctx.normal.x);
+      physics_wr_f32(out_bytes + 28u, ctx.normal.y);
+      physics_wr_f32(out_bytes + 32u, ctx.normal.z);
+      physics_wr_f32(out_bytes + 36u, ctx.fraction);
+      *out_len = 40u;
       return 0;
     }
 
     case OP_OVERLAP_POINT: {
-      if (in_len < 24 || out_cap < 4) return ERR_INVALID_ARGS;
-      uint32_t wid = rd_u32(in_bytes + 0);
-      if (wid == 0 || wid > MAX_WORLDS || !st->worlds[wid - 1].active) return ERR_INVALID_HANDLE;
-      float px = rd_f32(in_bytes + 4);
-      float py = rd_f32(in_bytes + 8);
-      float pz = rd_f32(in_bytes + 12);
-      uint32_t mask_bits = rd_u32(in_bytes + 16);
-      uint32_t include_sensors = rd_u32(in_bytes + 20);
+      if (in_len < 24u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      float px = physics_rd_f32(in_bytes + 4u);
+      float py = physics_rd_f32(in_bytes + 8u);
+      float pz = physics_rd_f32(in_bytes + 12u);
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 16u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 20u);
       OverlapPoint3DCtx ctx = {
         .point = { px, py, pz },
-        .include_sensors = include_sensors != 0,
+        .include_sensors = include_sensors != 0u,
         .out_bytes = out_bytes,
         .out_cap = out_cap,
-        .count = 0
+        .count = 0u
       };
       b3AABB aabb = {
         { px - 0.001f, py - 0.001f, pz - 0.001f },
@@ -943,13 +923,13 @@ static int physics3d_invoke(
       b3QueryFilter filter = b3DefaultQueryFilter();
       filter.categoryBits = UINT64_MAX;
       filter.maskBits = (uint64_t)mask_bits;
-      b3World_OverlapAABB(st->worlds[wid - 1].world_id, aabb, filter, overlap_point_cb, &ctx);
-      size_t required = 4 + (size_t)ctx.count * 8;
+      b3World_OverlapAABB(st->world_ids[world_idx], aabb, filter, overlap_point_cb, &ctx);
+      size_t required = 4u + (size_t)ctx.count * 8u;
       if (required > out_cap) {
-        wr_u32(out_bytes + 0, (uint32_t)required);
+        physics_wr_u32(out_bytes + 0u, (uint32_t)required);
         return ERR_BUFFER_TOO_SMALL;
       }
-      wr_u32(out_bytes + 0, ctx.count);
+      physics_wr_u32(out_bytes + 0u, ctx.count);
       *out_len = required;
       return 0;
     }
@@ -962,11 +942,10 @@ static int physics3d_invoke(
 static void physics3d_shutdown(void *user_data) {
   Physics3DState *st = (Physics3DState *)user_data;
   if (!st) return;
-  for (int i = 0; i < MAX_WORLDS; i++) {
-    if (st->worlds[i].active) {
-      free_world_buffers(&st->worlds[i]);
-      b3DestroyWorld(st->worlds[i].world_id);
-      st->worlds[i].active = false;
+  for (uint32_t i = 0; i < PHYSICS_MAX_WORLDS; i++) {
+    if (st->pool.worlds[i].active) {
+      b3DestroyWorld(st->world_ids[i]);
+      physics_pool_release_world(&st->pool, i);
     }
   }
   free(st);
@@ -978,6 +957,7 @@ PARTS_AND_PATTERNS_PLUGIN_EXPORT int parts_and_patterns_plugin_init_v1(const Par
   }
   Physics3DState *st = (Physics3DState *)calloc(1, sizeof(Physics3DState));
   if (!st) return -2;
+  physics_pool_init(&st->pool);
   if (api->register_js_addon("physics3d", physics3d_invoke, physics3d_shutdown, st) != 0) {
     free(st);
     return -3;

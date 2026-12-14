@@ -33,6 +33,7 @@ add_library(parts_and_patterns_physics2d SHARED
 target_include_directories(parts_and_patterns_physics2d PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/include
   ${CMAKE_CURRENT_SOURCE_DIR}/../native/generated
+  ${CMAKE_CURRENT_SOURCE_DIR}/../physics-shared/native
 )
 
 target_link_libraries(parts_and_patterns_physics2d PRIVATE box2d)
