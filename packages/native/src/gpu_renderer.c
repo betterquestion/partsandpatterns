@@ -1,5 +1,6 @@
 #include "parts_and_patterns_gpu.h"
 #include "shaders_embed.h"
+#include "gpu_profile.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -921,6 +922,7 @@ void parts_and_patterns_gpu_set_vsync(bool enabled) {
 }
 
 void parts_and_patterns_gpu_shutdown(void) {
+  pp_profile_shutdown();
   if (g_gpu.pending_gizmo_verts) {
     free(g_gpu.pending_gizmo_verts);
     g_gpu.pending_gizmo_verts = NULL;
@@ -1480,6 +1482,8 @@ static void run_post_fullscreen_pass(
 
   SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &cinfo, 1, NULL);
   if (!pass) return;
+  pp_profile_start_pass(cmd, post_uniform_8[0] == 0 ? "Bloom extract" :
+    post_uniform_8[0] == 1 ? "Blur X" : post_uniform_8[0] == 2 ? "Blur Y" : "Composite");
   SDL_BindGPUGraphicsPipeline(pass, pipeline);
   SDL_PushGPUFragmentUniformData(cmd, 0, post_uniform_8, 8 * sizeof(float));
   SDL_GPUTexture *texs[2] = {
@@ -1489,6 +1493,7 @@ static void run_post_fullscreen_pass(
   SDL_BindGPUFragmentStorageTextures(pass, 0, texs, 2);
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
   SDL_EndGPURenderPass(pass);
+  pp_profile_end_pass(cmd);
 }
 
 static void render_gizmos_in_pass(
@@ -1547,6 +1552,8 @@ void parts_and_patterns_gpu_end_frame(void) {
     SDL_CancelGPUCommandBuffer(cmd);
     goto reset_frame;
   }
+
+  pp_profile_begin(g_gpu.device, cmd);
 
   // Upload dynamic gizmo + UI overlay vertices BEFORE starting render passes (reusing persistent transfer buffers)
   uint32_t gizmo_vert_count = (uint32_t)(g_gpu.pending_gizmo_floats / 7);
@@ -1639,6 +1646,7 @@ void parts_and_patterns_gpu_end_frame(void) {
 
       SDL_GPURenderPass *sh_pass = SDL_BeginGPURenderPass(cmd, &sh_color, 1, &sh_depth);
       if (sh_pass) {
+        pp_profile_start_pass(cmd, "Shadow");
         SDL_PushGPUVertexUniformData(cmd, 0, cam->vs_uniform + 16, 16 * sizeof(float));
 
         SDL_GPUGraphicsPipeline *last_sh_pipe = NULL;
@@ -1671,6 +1679,7 @@ void parts_and_patterns_gpu_end_frame(void) {
           SDL_DrawGPUIndexedPrimitives(sh_pass, slot->index_count, 1, 0, 0, 0);
         }
         SDL_EndGPURenderPass(sh_pass);
+        pp_profile_end_pass(cmd);
       }
     }
 
@@ -1708,6 +1717,7 @@ void parts_and_patterns_gpu_end_frame(void) {
       depth_info.load_op = SDL_GPU_LOADOP_CLEAR;
       depth_info.store_op = draw_gizmos_now ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
 
+      pp_profile_start_pass(cmd, "HDR");
       SDL_GPURenderPass *hdr_pass = SDL_BeginGPURenderPass(cmd, &hdr_color, 1, &depth_info);
       if (!hdr_pass) {
         SDL_CancelGPUCommandBuffer(cmd);
@@ -1715,6 +1725,7 @@ void parts_and_patterns_gpu_end_frame(void) {
       }
       render_camera_meshes(cmd, hdr_pass, cam, true);
       SDL_EndGPURenderPass(hdr_pass);
+      pp_profile_end_pass(cmd);
 
       // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
       const float zero_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1770,6 +1781,7 @@ void parts_and_patterns_gpu_end_frame(void) {
 
         SDL_GPURenderPass *ov_pass = SDL_BeginGPURenderPass(cmd, &ov_color, 1, &ov_depth);
         if (ov_pass) {
+          pp_profile_start_pass(cmd, "Overlay");
           if (draw_gizmos_now) {
             render_gizmos_in_pass(cmd, ov_pass, cam->vs_uniform, gizmo_vert_count);
           }
@@ -1777,6 +1789,7 @@ void parts_and_patterns_gpu_end_frame(void) {
             render_ui_in_pass(cmd, ov_pass, swap_w, swap_h);
           }
           SDL_EndGPURenderPass(ov_pass);
+          pp_profile_end_pass(cmd);
         }
       }
     } else {
@@ -1798,6 +1811,7 @@ void parts_and_patterns_gpu_end_frame(void) {
       depth_info.load_op = SDL_GPU_LOADOP_CLEAR;
       depth_info.store_op = SDL_GPU_STOREOP_DONT_CARE;
 
+      pp_profile_start_pass(cmd, "Main");
       SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color_info, 1, &depth_info);
       if (!pass) {
         SDL_CancelGPUCommandBuffer(cmd);
@@ -1815,12 +1829,14 @@ void parts_and_patterns_gpu_end_frame(void) {
       }
 
       SDL_EndGPURenderPass(pass);
+      pp_profile_end_pass(cmd);
     }
   }
 
-  (void)SDL_SubmitGPUCommandBuffer(cmd);
+  pp_profile_submit(cmd);
 
 reset_frame:
+  pp_profile_cancel();
   g_gpu.camera_count = 0;
   g_gpu.draw_count = 0;
   g_gpu.pending_gizmo_floats = 0;

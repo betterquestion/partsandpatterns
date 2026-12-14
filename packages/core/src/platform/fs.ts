@@ -295,7 +295,14 @@ export interface NativeHostAddonsBinding {
   ): number
 }
 
+export interface NativeGpuProfile {
+  readonly frame: number,
+  readonly passes: ReadonlyArray<{ name: string, durationMs: number }>
+}
+
 export interface NativeHostGpuBinding {
+  profileFrame?(frame: number): void,
+  pollProfile?(wait: boolean): NativeGpuProfile | null,
   isAvailable(): boolean,
   uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
   uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,

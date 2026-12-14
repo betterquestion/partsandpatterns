@@ -1,0 +1,88 @@
+// This translation unit replaces the pinned SDL Vulkan TU without modifying the
+// vendor checkout. Only this adapter depends on private VulkanCommandBuffer fields.
+#include "@SDL3_SOURCE_DIR@/src/gpu/vulkan/SDL_gpu_vulkan.c"
+#include "@CMAKE_CURRENT_SOURCE_DIR@/src/vulkan_timestamps.h"
+
+#ifdef SDL_GPU_VULKAN
+struct PPQueries {
+    VkDevice device;
+    VkQueryPool pool;
+    Uint64 mask;
+    double msPerTick;
+    PFN_vkDestroyQueryPool destroy;
+    PFN_vkCmdResetQueryPool reset;
+    PFN_vkCmdWriteTimestamp write;
+    PFN_vkGetQueryPoolResults read;
+};
+
+PPQueries *pp_queries_create(SDL_GPUCommandBuffer *cmd, Uint32 capacity)
+{
+    VulkanRenderer *r = ((VulkanCommandBuffer *)cmd)->renderer;
+    Uint32 count = 0;
+    r->vkGetPhysicalDeviceQueueFamilyProperties(r->physicalDevice, &count, NULL);
+    VkQueueFamilyProperties *props = SDL_calloc(count, sizeof(*props));
+    if (!props) return NULL;
+    r->vkGetPhysicalDeviceQueueFamilyProperties(r->physicalDevice, &count, props);
+    Uint32 bits = r->queueFamilyIndex < count ? props[r->queueFamilyIndex].timestampValidBits : 0;
+    SDL_free(props);
+    if (!bits || bits > 64) return NULL;
+
+    PPQueries *q = SDL_calloc(1, sizeof(*q));
+    if (!q) return NULL;
+    q->device = r->logicalDevice;
+    q->mask = SDL_MAX_UINT64 >> (64 - bits);
+    q->msPerTick = r->physicalDeviceProperties.properties.limits.timestampPeriod / 1000000.0;
+#define PP_LOAD(name) (PFN_##name)r->vkGetDeviceProcAddr(q->device, #name)
+    PFN_vkCreateQueryPool create = PP_LOAD(vkCreateQueryPool);
+    q->destroy = PP_LOAD(vkDestroyQueryPool);
+    q->reset = PP_LOAD(vkCmdResetQueryPool);
+    q->write = PP_LOAD(vkCmdWriteTimestamp);
+    q->read = PP_LOAD(vkGetQueryPoolResults);
+#undef PP_LOAD
+    VkQueryPoolCreateInfo info = {0};
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    info.queryCount = capacity;
+    if (!create || !q->destroy || !q->reset || !q->write || !q->read ||
+        create(q->device, &info, NULL, &q->pool) != VK_SUCCESS) {
+        SDL_free(q);
+        return NULL;
+    }
+    return q;
+}
+
+void pp_queries_reset(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 capacity)
+{
+    q->reset(((VulkanCommandBuffer *)cmd)->commandBuffer, q->pool, 0, capacity);
+}
+
+void pp_queries_stamp(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 index)
+{
+    q->write(((VulkanCommandBuffer *)cmd)->commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, q->pool, index);
+}
+
+bool pp_queries_read(PPQueries *q, Uint32 pairs, double *ms)
+{
+    Uint64 ticks[2 * PP_MAX_PASSES];
+    if (!pairs || pairs > PP_MAX_PASSES ||
+        q->read(q->device, q->pool, 0, pairs * 2, sizeof(ticks), ticks, sizeof(Uint64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+        return false;
+    }
+    for (Uint32 i = 0; i < pairs; ++i) {
+        ms[i] = ((ticks[2 * i + 1] - ticks[2 * i]) & q->mask) * q->msPerTick;
+    }
+    return true;
+}
+
+void pp_queries_destroy(PPQueries *q)
+{
+    q->destroy(q->device, q->pool, NULL);
+    SDL_free(q);
+}
+#else
+PPQueries *pp_queries_create(SDL_GPUCommandBuffer *cmd, Uint32 capacity) { return NULL; }
+void pp_queries_reset(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 capacity) {}
+void pp_queries_stamp(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 index) {}
+bool pp_queries_read(PPQueries *q, Uint32 pairs, double *ms) { return false; }
+void pp_queries_destroy(PPQueries *q) {}
+#endif
