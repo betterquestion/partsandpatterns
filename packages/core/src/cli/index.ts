@@ -256,6 +256,7 @@ async function main(): Promise<void> {
     diagImport,
     renderImport,
     profile: args.profile,
+    profileHud: args.profileHud,
     printSummary: args.printSummary
   });
 
@@ -387,6 +388,7 @@ async function main(): Promise<void> {
 
     // Dev watch mode: watch src/ and assets/ and push live hot-reloads to the running host
     const reloadResetFlag = join(outDir, "__partsandpatterns_reload_reset.ts");
+    const capture = args.profileHud ? "ProfilerHud" : "Profiler";
     const reloadBootstrap = join(outDir, "__partsandpatterns_reload.ts");
     const reloadBundle = join(outDir, "reload.bundle.js");
     const assetSignal = join(outDir, "asset.signal");
@@ -400,7 +402,7 @@ async function main(): Promise<void> {
       `import "./__partsandpatterns_reload_reset.ts";
 import * as nextEntry from ${JSON.stringify(entryAbs)};
 const nextGame = nextEntry.default;
-${args.profile ? "import { Profiler } from \"partsandpatterns/diagnostics\"; nextGame.use(Profiler);" : ""}
+${args.profile ? "import { " + capture + " } from \"partsandpatterns/diagnostics\"; nextGame.use(" + capture + ");" : ""}
 if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndPatternsApp.onHotReload === "function") {
   const forceReset = Boolean(globalThis.__partsandpatternsDevRegistry && globalThis.__partsandpatternsDevRegistry.needsFullReset);
   const res = globalThis.__partsAndPatternsApp.onHotReload(nextGame, { forceReset });

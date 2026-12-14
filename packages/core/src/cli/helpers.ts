@@ -16,6 +16,7 @@ export interface CliArgs {
   readonly maxFps?: number,
   readonly plugins: string[],
   readonly profile?: boolean,
+  readonly profileHud?: boolean,
   readonly printSummary: boolean,
   readonly watch: boolean
 }
@@ -48,6 +49,7 @@ export function formatHelpText(): string {
     "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
     "  --plugin <path>    Load a native plugin shared library (repeatable)",
     "  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)",
+    "  --profile-hud      Show the profiler overlay (F3 to toggle) and save a trace",
     "  --profile          Save the last 120 frames to profile.trace.json in the save directory",
     "  --summary          Print JSON diagnostics summary on shutdown",
     "  -h, --help         Show this help"
@@ -94,6 +96,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
   let maxFps: number | undefined;
   let printSummary = false;
   let profile = false;
+  let profileHud = false;
   let watchMode = false;
   const plugins: string[] = [];
 
@@ -148,7 +151,8 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       i++;
     } else if(arg === "--watch") {
       watchMode = true;
-    } else if(arg === "--profile") {
+    } else if(arg === "--profile" || arg === "--profile-hud") {
+      if(arg === "--profile-hud") profileHud = true;
       if(command === "build") throw new CliUsageError("--profile is available with run or dev");
       profile = true;
     } else if(arg === "--summary") {
@@ -174,6 +178,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       maxFps,
       plugins,
       profile,
+      profileHud,
       printSummary,
       watch: watchMode
     }
@@ -253,6 +258,7 @@ export interface BootstrapSourceOptions {
   readonly diagImport: string,
   readonly renderImport: string,
   readonly profile?: boolean,
+  readonly profileHud?: boolean,
   readonly printSummary: boolean
 }
 
@@ -260,7 +266,7 @@ export function createBootstrapSource(options: BootstrapSourceOptions): string {
   const invalidEntryMessage = `Invalid partsandpatterns entrypoint (${options.entryRel}): module must default-export a Game instance created with createGame().`;
   return `import * as entryModule from ${JSON.stringify(options.entryAbs)};
 import { mountNativeApp } from ${JSON.stringify(options.appImport)};
-import { Diagnostics, Profiler } from ${JSON.stringify(options.diagImport)};
+import { Diagnostics, Profiler, ProfilerHud } from ${JSON.stringify(options.diagImport)};
 import { RenderBackendResource } from ${JSON.stringify(options.renderImport)};
 
 const game = entryModule.default;
@@ -270,7 +276,7 @@ if(!game || typeof game !== "object" || typeof game.start !== "function" || type
   );
 }
 
-${options.profile ? "game.use(Profiler);" : ""}
+${options.profileHud ? "game.use(ProfilerHud);" : options.profile ? "game.use(Profiler);" : ""}
 const hooks = mountNativeApp(game);
 ${options.profile ? `
 const shutdown = hooks.onShutdown;

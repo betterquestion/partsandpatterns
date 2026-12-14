@@ -20,7 +20,7 @@ export const ALLOWED_DEPS: Record<string, readonly string[]> = {
   audio: ["app", "ecs", "assets", "transform", "platform"],
   ui: ["app", "ecs", "math", "input", "render", "transform", "platform"],
   animation: ["app", "ecs", "math", "time", "assets", "transform", "render"],
-  diagnostics: ["app", "ecs", "math", "time", "render", "platform"]
+  diagnostics: ["app", "ecs", "math", "time", "render", "platform", "input", "ui", "transform"]
 };
 
 const PACKAGE_SOURCE_DIRS = [
