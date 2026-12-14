@@ -105,6 +105,11 @@ const game = createGame({ mode: "release" })
       // Upload test clips directly to native mixer
       const shortSamples = new Float32Array(240); // 5ms at 48kHz
       shortSamples.fill(0.5);
+      for(let id = 500; id < 800; id++) {
+        if(!audio.uploadClip(id, shortSamples, 48000, 1) || !audio.freeClip(id) || audio.freeClip(id)) {
+          throw new Error("Clip slot recycling failed at " + id);
+        }
+      }
       audio.uploadClip(SHORT_CLIP_ID, shortSamples, 48000, 1);
 
       const longMono = new Float32Array(48000 * 2); // 2s at 48kHz

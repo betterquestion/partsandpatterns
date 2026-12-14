@@ -28,6 +28,8 @@ bool parts_and_patterns_audio_init(void);
 void parts_and_patterns_audio_shutdown(void);
 bool parts_and_patterns_audio_is_available(void);
 
+bool parts_and_patterns_audio_free_clip(uint32_t clip_id);
+
 bool parts_and_patterns_audio_upload_clip(
   uint32_t clip_id,
   const float *samples,

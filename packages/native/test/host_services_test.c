@@ -61,7 +61,12 @@ static int test_audio(void) {
   CHECK(parts_and_patterns_audio_upload_clip(8, samples, 2, 48000, 1));
   CHECK(parts_and_patterns_audio_play_voice(7, 8, 1, 1, 0, true));
   CHECK(parts_and_patterns_audio_is_voice_playing(7));
-  parts_and_patterns_audio_stop_voice(7);
+  parts_and_patterns_audio_pause_voice(7);
+  CHECK(parts_and_patterns_audio_play_voice(9, 8, 1, 1, 0, true));
+  CHECK(parts_and_patterns_audio_free_clip(8));
+  CHECK(!parts_and_patterns_audio_free_clip(8));
+  CHECK(!parts_and_patterns_audio_is_voice_playing(9));
+  CHECK(!parts_and_patterns_audio_play_voice(7, 8, 1, 1, 0, true));
   CHECK(!parts_and_patterns_audio_is_voice_playing(7));
   parts_and_patterns_audio_shutdown();
   SDL_Quit();

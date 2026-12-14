@@ -423,6 +423,7 @@ export interface NativeHostGltfBinding {
 
 export interface NativeHostAudioBinding {
   isAvailable(): boolean,
+  freeClip?(clipId: number): boolean,
   uploadClip(clipId: number, samples: Float32Array, sampleRate: number, channels: number): boolean,
   decodeWav(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
   play(voiceId: number, clipId: number, volume: number, pitch: number, pan: number, loop: boolean): boolean,

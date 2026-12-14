@@ -738,10 +738,13 @@ describe("partsandpatterns/render", () => {
     expect(spriteQuadAttempts).toBe(2);
     expect(spriteDraws).toBe(2);
 
-    // Remove assets from stores -> next frame invokes backend deleteMesh / deleteTexture hooks!
-    expect(meshStore.remove(cubeH)).toBe(true);
+    // Deletion is synchronous even when the renderer never runs another frame.
+    meshStore.retain(cubeH);
+    expect(meshStore.release(cubeH)).toBe(false);
+    expect(deletedMeshes).toEqual([]);
+    expect(meshStore.release(cubeH)).toBe(true);
     expect(texStore.remove(texH)).toBe(true);
-    game.frame(1 / 60);
+    game.destroy();
     expect(deletedMeshes).toEqual([cubeH]);
     expect(deletedTextures).toEqual([texH]);
   });

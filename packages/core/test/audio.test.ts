@@ -19,6 +19,47 @@ import { AppLifecyclePhase, PlatformResource } from "../src/platform/index.ts";
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
 describe("partsandpatterns/audio", () => {
+  it("retries failed uploads and releases clips on the owning backend immediately", () => {
+    const first = new HeadlessAudioBackend();
+    const second = new HeadlessAudioBackend();
+    const upload = first.uploadClip.bind(first);
+    let failed = false;
+    first.uploadClip = (handle, data) => {
+      if(!failed) {
+        failed = true;
+        return false;
+      }
+      return upload(handle, data);
+    };
+    const game = createGame().use(AssetFeature).use(TransformFeature).insertResource(AudioBackendResource, first).use(AudioFeature);
+    game.start();
+    const clips = game.world.requireResource(AssetServer).ensureStore(AudioClip);
+    const a = clips.add(createToneClip(440, 0.1));
+    const b = clips.add(createToneClip(880, 0.1));
+    const player = game.world.spawn(AudioPlayer({ clip: a, mode: "loop" }));
+    game.world.spawn(AudioPlayer({ clip: b, mode: "loop" }));
+    game.frame(1 / 60);
+    expect(first.uploadedClips.has(a)).toBe(false);
+    game.frame(1 / 60);
+    expect(first.voices.size).toBe(2);
+    game.world.get(player, AudioPlayer)!.paused = true;
+    game.frame(1 / 60);
+    clips.retain(a);
+    expect(clips.release(a)).toBe(false);
+    expect(first.voices.size).toBe(2);
+    expect(clips.release(a)).toBe(true);
+    expect(first.voices.size).toBe(1);
+    expect([...first.uploadedClips.keys()]).toEqual([b]);
+
+    game.world.insertResource(AudioBackendResource, second);
+    game.frame(1 / 60);
+    expect(first.voices.size + first.uploadedClips.size).toBe(0);
+    expect(second.voices.size).toBe(1);
+    expect([...second.uploadedClips.keys()]).toEqual([b]);
+    game.destroy();
+    expect(second.voices.size + second.uploadedClips.size).toBe(0);
+  });
+
   it("generates procedural tone and chord clips with valid PCM bounds", () => {
     const tone = createToneClip(440, 0.1, { sampleRate: 48000, waveform: "sine", gain: 0.5 });
     expect(tone.sampleRate).toBe(48000);
