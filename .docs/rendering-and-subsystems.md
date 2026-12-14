@@ -119,3 +119,11 @@ commands.spawn(camera3D({
 The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for a softer highlight roll-off or add `Fxaa()` to a camera for edge smoothing. Each option enables the HDR composite independently. The bloom blur runs only for positive bloom intensity. UI and gizmos are composited afterwards.
 
 The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).
+
+### Material textures
+
+`StandardMaterial` and glTF scenes share the same texture bindings. Base color and emission are decoded from sRGB. Roughness multiplies green, metallic multiplies blue, and occlusion uses red to attenuate indirect light. Normal maps use a tangent frame derived from position and UV gradients, with geometric normals for degenerate UVs. Use `normalScale` for bump strength and `occlusionStrength` for occlusion. Set the metallic and emissive factors above zero when using those maps.
+
+`alphaMode: "mask"` discards fragments below `alphaCutoff` (default 0.5) in both the surface and directional shadow passes. `"opaque"` ignores coverage, and `"blend"` retains transparency without writing depth.
+
+Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/maps --width 960 --height 640` and press Space. The four spheres demonstrate normal, metallic/roughness, occlusion and emission maps from left to right. The foreground card switches between solid and masked.

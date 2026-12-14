@@ -22,6 +22,7 @@ typedef struct PendingMeshDraw {
   uint32_t flags;
   GpuMeshSlot *mesh_slot;
   GpuTexSlot *tex_slot;
+  GpuTexSlot *maps[4];
   float model[16];
   float material[PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS];
 } PendingMeshDraw;
@@ -612,7 +613,7 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
 
   // --- PBR Pipelines (4 swapchain variants + 4 HDR variants sharing the same shaders) ---
   SDL_GPUShader *pbr_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 2, 0);
-  SDL_GPUShader *pbr_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 2);
+  SDL_GPUShader *pbr_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 6);
   if (!pbr_vs || !pbr_fs) {
     fprintf(stderr, "Failed to create PBR shaders: %s\n", SDL_GetError());
     if (pbr_vs) SDL_ReleaseGPUShader(device, pbr_vs);
@@ -748,7 +749,7 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   pbr_attrs[2].location = 2; pbr_attrs[2].buffer_slot = 0; pbr_attrs[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; pbr_attrs[2].offset = 24;
 
   SDL_GPUShader *sh_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_SHADOW_VS, 2, 0);
-  SDL_GPUShader *sh_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_SHADOW_FS, 0, 0);
+  SDL_GPUShader *sh_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_SHADOW_FS, 1, 1);
   if (sh_vs && sh_fs && g_gpu.shadow_depth_tex) {
     SDL_GPUGraphicsPipelineCreateInfo sh_pipe_info;
     memset(&sh_pipe_info, 0, sizeof(sh_pipe_info));
@@ -1021,6 +1022,9 @@ bool parts_and_patterns_gpu_delete_texture(uint32_t tex_id) {
   }
   if (g_gpu.frame_active) {
     for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
+      for (unsigned j = 0; j < 4; j++) {
+        if (g_gpu.draws[i].maps[j] == slot) g_gpu.draws[i].maps[j] = NULL;
+      }
       if (g_gpu.draws[i].tex_slot == slot) {
         g_gpu.draws[i].tex_slot = NULL;
       }
@@ -1196,14 +1200,19 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   d->mesh_slot = find_mesh_slot(mesh_id, false);
   d->tex_slot = base_tex_id != 0 ? find_tex_slot(base_tex_id, false) : NULL;
   memcpy(d->model, model_16, 16 * sizeof(float));
-  if (material_float_count >= PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS) {
-    memcpy(d->material, material, PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS * sizeof(float));
-  } else {
-    memcpy(d->material, material, 12 * sizeof(float));
-    d->material[12] = 0.0f;
-    d->material[13] = 0.0f;
-    d->material[14] = 1.0f;
-    d->material[15] = 1.0f;
+  memset(d->maps, 0, sizeof(d->maps));
+  memset(d->material, 0, sizeof(d->material));
+  d->material[14] = d->material[15] = 1.0f;
+  d->material[18] = (draw_flags & PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND) ? -2.0f : -1.0f;
+  size_t floats = material_float_count >= 20 ? 20 : material_float_count >= 16 ? 16 : 12;
+  memcpy(d->material, material, floats * sizeof(float));
+  if (material_float_count >= 24) {
+    // Generational handles use all 32 bits. Do not convert them through float.
+    uint32_t ids[4];
+    memcpy(ids, material + 20, sizeof(ids));
+    for (unsigned j = 0; j < 4; j++) {
+      if (ids[j]) d->maps[j] = find_tex_slot(ids[j], false);
+    }
   }
   if (d->tex_slot && d->tex_slot->depth) d->material[11] += 2.0f;
   cam->draw_count++;
@@ -1291,6 +1300,7 @@ static void render_camera_meshes(
   GpuMeshSlot *last_mesh = NULL;
   SDL_GPUTexture *last_tex = NULL;
   bool last_atlas = false;
+  GpuTexSlot *last_maps[4] = {0};
 
   uint32_t end_idx = cam->draw_start + cam->draw_count;
   for (uint32_t i = cam->draw_start; i < end_idx; i++) {
@@ -1310,17 +1320,27 @@ static void render_camera_meshes(
     }
 
     SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
+    uint32_t mask = 0;
+    for (unsigned j = 0; j < 4; j++) {
+      if (d->maps[j] && d->maps[j] != cam->target) mask |= 1u << j;
+    }
+    d->material[19] = (float)mask;
     SDL_PushGPUFragmentUniformData(cmd, 1, d->material, sizeof(d->material));
 
     SDL_GPUTexture *bound_tex = (d->tex_slot && d->tex_slot->texture) ? d->tex_slot->texture : g_gpu.white_texture;
     bool atlas = d->material[11] > 0.5f;
-    if (bound_tex && bound_shadow && (bound_tex != last_tex || atlas != last_atlas)) {
+    if (bound_tex && bound_shadow && (bound_tex != last_tex || atlas != last_atlas || memcmp(last_maps, d->maps, sizeof(last_maps)))) {
       last_atlas = atlas;
-      SDL_GPUTextureSamplerBinding bindings[2] = {
+      SDL_GPUTextureSamplerBinding bindings[6] = {
         { bound_tex, atlas ? g_gpu.clamp_sampler : g_gpu.repeat_sampler },
         { bound_shadow, g_gpu.shadow_sampler }
       };
-      SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
+      for (unsigned j = 0; j < 4; j++) {
+        bindings[2+j].texture = mask & (1u << j) ? d->maps[j]->texture : g_gpu.white_texture;
+        bindings[2+j].sampler = g_gpu.repeat_sampler;
+      }
+      memcpy(last_maps, d->maps, sizeof(last_maps));
+      SDL_BindGPUFragmentSamplers(pass, 0, bindings, 6);
       last_tex = bound_tex;
     }
 
@@ -1546,6 +1566,12 @@ void parts_and_patterns_gpu_end_frame(void) {
           }
 
           SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
+          float alpha[4] = { d->material[3], d->material[18], 0, 0 };
+          SDL_PushGPUFragmentUniformData(cmd, 0, alpha, sizeof(alpha));
+          SDL_GPUTextureSamplerBinding base = {
+            d->tex_slot ? d->tex_slot->texture : g_gpu.white_texture, g_gpu.repeat_sampler
+          };
+          SDL_BindGPUFragmentSamplers(sh_pass, 0, &base, 1);
           if (slot != last_sh_mesh) {
             SDL_GPUBufferBinding vb_bind = { .buffer = slot->vertex_buf, .offset = 0 };
             SDL_GPUBufferBinding ib_bind = { .buffer = slot->index_buf, .offset = 0 };

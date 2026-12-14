@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createGame } from "../src/app/index.ts";
 import { AssetFeature, Assets, AssetServer } from "../src/assets/index.ts";
-import { query } from "../src/ecs/index.ts";
+import { query, type Handle } from "../src/ecs/index.ts";
 import { Color, Mat4, Quat, Vec2, Vec3, Vec4 } from "../src/math/index.ts";
 import {
   Bloom,
@@ -42,6 +42,7 @@ import {
   Sprite,
   StandardMaterial,
   Texture,
+  type TextureData,
   Tonemapping,
   Visibility,
   type NativeHostGpuBinding
@@ -899,4 +900,47 @@ describe("partsandpatterns/render", () => {
     expect(orthoRay.direction.y).toBeCloseTo(0, 5);
     expect(orthoRay.direction.z).toBeCloseTo(-1, 5);
   });
+});
+
+it("delivers full-width material map handles and resets mask state before drawing a sprite", () => {
+  const packets: Float32Array[] = [];
+  const backend = new NativeGpuRenderBackend({
+    isAvailable: () => true,
+    uploadMesh: () => true,
+    uploadTexture: () => true,
+    beginFrame: () => true,
+    drawMesh(_id, _model, mat) {
+      packets.push(mat.slice());
+    },
+    drawGizmoLines() {},
+    endFrame() {}
+  });
+  const game = createGame({ mode: "test" })
+    .insertResource(RenderBackendResource, backend)
+    .use(AssetFeature)
+    .use(TransformFeature)
+    .use(RenderFeature)
+    .start();
+  const assets = game.world.requireResource(AssetServer);
+  const mesh = assets.add(Mesh, createCubeMesh(1));
+  const ids = [0xedeffedd, 0x12345678, 42, 0x8100fffe] as Array<Handle<TextureData>>;
+  const material = assets.add(Material, StandardMaterial({
+    normalTexture: ids[0],
+    metallicRoughnessTexture: ids[1],
+    occlusionTexture: ids[2],
+    emissiveTexture: ids[3],
+    alphaMode: "mask",
+    normalScale: 0.25,
+    occlusionStrength: 0.75
+  }));
+  game.world.spawn(Camera3D(), Transform.fromXYZ(0, 0, 5));
+  game.world.spawn(Mesh3D({ mesh }), MeshMaterial({ material }));
+  game.world.spawn(Sprite());
+  game.frame(1 / 60);
+  expect(packets.length).toBe(2);
+  expect(Array.from(packets[0]!.slice(16, 19))).toEqual([0.25, 0.75, 0.5]);
+  expect(Array.from(new Uint32Array(packets[0]!.buffer, 80))).toEqual(ids);
+  expect(packets[1]![18]).toBe(-2);
+  expect(Array.from(packets[1]!.slice(20))).toEqual([0, 0, 0, 0]);
+  game.destroy();
 });
