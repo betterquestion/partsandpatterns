@@ -4,9 +4,9 @@ struct PostUniforms {
   // z = exposure
   // w = saturation
   params0: vec4<f32>,
-  // x = tonemap_mode (0=none, 1=reinhard, 2=aces)
+  // x = tonemap_mode (0=none, 1=reinhard, 2=aces, 3=agx)
   // y = is_overlay (0=opaque target, 1=overlay blend)
-  // z = reserved
+  // z = fxaa
   // w = reserved
   params1: vec4<f32>,
 };
@@ -45,6 +45,53 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   let d = 0.59;
   let e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// AgX base look, Rec.2020 primaries. Polynomial fit of the sigmoid by
+// Benjamin Wrensch (https://iolite-engine.com/blog_posts/minimal_agx_implementation).
+fn agx(rgb: vec3<f32>) -> vec3<f32> {
+  let to_wide = mat3x3<f32>(
+    vec3<f32>(0.6274, 0.0691, 0.0164), vec3<f32>(0.3293, 0.9195, 0.0880), vec3<f32>(0.0433, 0.0113, 0.8956));
+  let to_srgb = mat3x3<f32>(
+    vec3<f32>(1.6605, -0.1246, -0.0182), vec3<f32>(-0.5876, 1.1329, -0.1006), vec3<f32>(-0.0728, -0.0083, 1.1187));
+  let inset = mat3x3<f32>(
+    vec3<f32>(0.856627, 0.137319, 0.111898), vec3<f32>(0.095121, 0.761242, 0.076799), vec3<f32>(0.048252, 0.101439, 0.811302));
+  let outset = mat3x3<f32>(
+    vec3<f32>(1.127101, -0.141330, -0.141330), vec3<f32>(-0.110607, 1.157824, -0.110607), vec3<f32>(-0.016494, -0.016494, 1.251936));
+  let ev = log2(max(inset * (to_wide * rgb), vec3<f32>(1e-10)));
+  let x = saturate((ev + vec3<f32>(12.47393)) / 16.5);
+  let x2 = x * x;
+  let x4 = x2 * x2;
+  let y = x4 * (15.5 * x2 - 40.14 * x + vec3<f32>(31.96))
+        + x2 * (vec3<f32>(0.4298) - 6.868 * x) + 0.1191 * x - vec3<f32>(0.00232);
+  return saturate(to_srgb * pow(max(outset * y, vec3<f32>(0.0)), vec3<f32>(2.2)));
+}
+
+// Compress HDR luminance for edge detection. Filter RGBA together so
+// transparent camera overlays retain their edge coverage.
+fn edge_luma(c: vec4<f32>) -> f32 {
+  let y = max(0.0, dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  return sqrt(y / (1.0 + y));
+}
+
+fn fxaa(center: vec4<f32>, px: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+  let hi = dims - vec2<i32>(1);
+  let nw = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(-1,-1), vec2<i32>(0), hi), 0));
+  let ne = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(1,-1), vec2<i32>(0), hi), 0));
+  let sw = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(-1,1), vec2<i32>(0), hi), 0));
+  let se = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(1,1), vec2<i32>(0), hi), 0));
+  let low = min(edge_luma(center), min(min(nw, ne), min(sw, se)));
+  let high = max(edge_luma(center), max(max(nw, ne), max(sw, se)));
+  if (high - low < max(0.03125, high * 0.125)) { return center; }
+  let gradient = vec2<f32>((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+  let reduce = max((nw + ne + sw + se) / 32.0, 1.0 / 128.0);
+  let scale = min(abs(gradient.x), abs(gradient.y)) + reduce;
+  let dir = clamp(gradient / scale, vec2<f32>(-8.0), vec2<f32>(8.0)) / vec2<f32>(dims);
+  let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / vec2<f32>(dims);
+  let near = 0.5 * (textureSampleLevel(u_tex0, u_linear, uv - dir / 6.0, 0.0) + textureSampleLevel(u_tex0, u_linear, uv + dir / 6.0, 0.0));
+  let wide = 0.5 * near + 0.25 * (textureSampleLevel(u_tex0, u_linear, uv - dir * 0.5, 0.0) + textureSampleLevel(u_tex0, u_linear, uv + dir * 0.5, 0.0));
+  let y = edge_luma(wide);
+  return select(wide, near, y < low || y > high);
 }
 
 @fragment
@@ -91,7 +138,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   // Mode 3: Composite HDR + Bloom -> Exposure -> Saturation -> Tonemap -> sRGB
   let hdr_dims = vec2<i32>(textureDimensions(u_tex0, 0));
   let hdr_max = max(hdr_dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
-  let hdr = textureLoad(u_tex0, clamp(px, vec2<i32>(0, 0), hdr_max), 0);
+  var hdr = textureLoad(u_tex0, clamp(px, vec2<i32>(0, 0), hdr_max), 0);
+  if (u_post.params1.z > 0.5) { hdr = fxaa(hdr, px, hdr_dims); }
   let bloom = textureSampleLevel(u_tex1, u_linear, in.uv, 0.0).rgb;
 
   let bloom_intensity = max(u_post.params0.y, 0.0);
@@ -106,7 +154,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   color = max(mix(vec3<f32>(luma), color, saturation), vec3<f32>(0.0));
 
   var mapped = color;
-  if (tonemap_mode > 1.5) {
+  if (tonemap_mode > 2.5) {
+    mapped = agx(color);
+  } else if (tonemap_mode > 1.5) {
     mapped = aces_tonemap(color);
   } else if (tonemap_mode > 0.5) {
     mapped = color / (color + vec3<f32>(1.0));

@@ -202,7 +202,9 @@ export const ColorGrading = Component.Struct(
   }
 );
 
-export type TonemappingMode = "none" | "reinhard" | "aces";
+export const Fxaa = Component.Tag("Fxaa");
+
+export type TonemappingMode = "none" | "reinhard" | "aces" | "agx";
 
 export const Tonemapping = Component.Struct(
   "Tonemapping",
@@ -224,6 +226,7 @@ export interface Camera3DBundleOptions {
   readonly active?: boolean,
   readonly bloom?: { readonly intensity?: number, readonly threshold?: number },
   readonly colorGrading?: { readonly exposure?: number, readonly saturation?: number },
+  readonly fxaa?: boolean,
   readonly tonemapping?: TonemappingMode
 }
 
@@ -258,6 +261,7 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
       saturation: options.colorGrading.saturation ?? 1.0
     }));
   }
+  if(options.fxaa) components.push(Fxaa());
   if(options.tonemapping) {
     components.push(Tonemapping({ mode: options.tonemapping }));
   }

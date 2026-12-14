@@ -261,8 +261,8 @@ export function createSphereMesh(radius = 0.5, segments = 24, rings = 16): MeshD
     for(let s = 0; s < segments; s++) {
       const a = r * stride + s;
       const b = a + stride;
-      idx.push(a, b, a + 1);
-      idx.push(b, b + 1, a + 1);
+      idx.push(a, a + 1, b);
+      idx.push(b, a + 1, b + 1);
     }
   }
 

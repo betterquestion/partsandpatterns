@@ -34,6 +34,7 @@ typedef struct PendingCameraPass {
   float fs_lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS];
   // [0]=bloom_intensity, [1]=bloom_threshold, [2]=exposure, [3]=saturation, [4]=tonemap_mode
   float post_fx[5];
+  bool fxaa;
   uint32_t draw_start;
   uint32_t draw_count;
 } PendingCameraPass;
@@ -385,9 +386,9 @@ static bool ensure_depth_texture(uint32_t w, uint32_t h) {
   return true;
 }
 
-static bool ensure_post_targets(uint32_t w, uint32_t h) {
+static bool ensure_post_targets(uint32_t w, uint32_t h, bool bloom) {
   if (w == 0 || h == 0) return false;
-  if (g_gpu.hdr_color_tex && g_gpu.bloom_tex_a && g_gpu.bloom_tex_b && g_gpu.post_w == w && g_gpu.post_h == h) {
+  if (g_gpu.hdr_color_tex && (!bloom || (g_gpu.bloom_tex_a && g_gpu.bloom_tex_b)) && g_gpu.post_w == w && g_gpu.post_h == h) {
     return true;
   }
   uint32_t bw = w > 1u ? w / 2u : 1u;
@@ -410,14 +411,14 @@ static bool ensure_post_targets(uint32_t w, uint32_t h) {
   bloom_info.width = bw;
   bloom_info.height = bh;
 
-  SDL_GPUTexture *new_ba = SDL_CreateGPUTexture(g_gpu.device, &bloom_info);
-  if (!new_ba) {
+  SDL_GPUTexture *new_ba = bloom ? SDL_CreateGPUTexture(g_gpu.device, &bloom_info) : NULL;
+  if (bloom && !new_ba) {
     SDL_ReleaseGPUTexture(g_gpu.device, new_hdr);
     return false;
   }
 
-  SDL_GPUTexture *new_bb = SDL_CreateGPUTexture(g_gpu.device, &bloom_info);
-  if (!new_bb) {
+  SDL_GPUTexture *new_bb = bloom ? SDL_CreateGPUTexture(g_gpu.device, &bloom_info) : NULL;
+  if (bloom && !new_bb) {
     SDL_ReleaseGPUTexture(g_gpu.device, new_ba);
     SDL_ReleaseGPUTexture(g_gpu.device, new_hdr);
     return false;
@@ -1118,7 +1119,8 @@ void parts_and_patterns_gpu_set_camera_post_fx(
   float bloom_threshold,
   float exposure,
   float saturation,
-  uint32_t tonemap_mode
+  uint32_t tonemap_mode,
+  bool fxaa
 ) {
   if (!g_gpu.frame_active || g_gpu.camera_count == 0) return;
   PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
@@ -1126,7 +1128,8 @@ void parts_and_patterns_gpu_set_camera_post_fx(
   cam->post_fx[1] = bloom_threshold;
   cam->post_fx[2] = exposure;
   cam->post_fx[3] = saturation;
-  cam->post_fx[4] = (float)(tonemap_mode <= 2u ? tonemap_mode : PARTS_AND_PATTERNS_TONEMAP_ACES);
+  cam->fxaa = fxaa;
+  cam->post_fx[4] = (float)(tonemap_mode <= PARTS_AND_PATTERNS_TONEMAP_AGX ? tonemap_mode : PARTS_AND_PATTERNS_TONEMAP_ACES);
   cam->fs_lights[12] = exposure;
   cam->fs_lights[13] = saturation;
   cam->fs_lights[14] = cam->post_fx[4];
@@ -1510,14 +1513,15 @@ void parts_and_patterns_gpu_end_frame(void) {
     if (!shadow_ready) cam->fs_lights[11] = -1.0f;
 
     // --- Main Camera Pass (HDR + Bloom pipeline OR direct swapchain pass) ---
-    bool use_bloom = (cam->post_fx[0] > 0.0001f) &&
+    bool use_bloom = cam->post_fx[0] > 0.0001f;
+    bool use_hdr = (use_bloom || cam->fxaa || cam->post_fx[4] == PARTS_AND_PATTERNS_TONEMAP_AGX) &&
                      g_gpu.pbr_hdr_opaque_cull != NULL &&
                      g_gpu.post_hdr_pipeline != NULL &&
                      g_gpu.post_composite_pipeline != NULL &&
                      g_gpu.post_composite_overlay_pipeline != NULL &&
-                     ensure_post_targets(swap_w, swap_h);
+                     ensure_post_targets(swap_w, swap_h, use_bloom);
 
-    if (use_bloom) {
+    if (use_hdr) {
       // 1. Render camera meshes into linear HDR target
       SDL_GPUColorTargetInfo hdr_color;
       memset(&hdr_color, 0, sizeof(hdr_color));
@@ -1553,30 +1557,32 @@ void parts_and_patterns_gpu_end_frame(void) {
       SDL_EndGPURenderPass(hdr_pass);
       pp_profile_end_pass(cmd);
 
-      // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
-      const float zero_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-      float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
-      run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.hdr_color_tex, g_gpu.white_texture, extract_u);
+      if (use_bloom) {
+        // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
+        const float zero_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.hdr_color_tex, g_gpu.white_texture, extract_u);
 
-      // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
-      float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-      float blur_v1[8] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-      float blur_h2[8] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-      float blur_v2[8] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-      run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
-      run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
-      run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
-      run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
+        // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
+        float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v1[8] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_h2[8] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v2[8] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
+      }
 
       // 4. Composite HDR + Bloom -> Grading -> Tonemapping -> sRGB onto swapchain
       float comp_u[8] = {
         3.0f,
-        cam->post_fx[0],
+        use_bloom ? cam->post_fx[0] : 0.0f,
         cam->post_fx[2],
         cam->post_fx[3],
         cam->post_fx[4],
         cam->clear_color_target ? 0.0f : 1.0f,
-        0.0f,
+        cam->fxaa ? 1.0f : 0.0f,
         0.0f
       };
       run_post_fullscreen_pass(
@@ -1586,7 +1592,7 @@ void parts_and_patterns_gpu_end_frame(void) {
         cam->clear_color,
         cam->clear_color_target ? g_gpu.post_composite_pipeline : g_gpu.post_composite_overlay_pipeline,
         g_gpu.hdr_color_tex,
-        g_gpu.bloom_tex_a,
+        use_bloom ? g_gpu.bloom_tex_a : g_gpu.white_texture,
         comp_u
       );
 

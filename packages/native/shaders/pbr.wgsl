@@ -140,6 +140,29 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
   return lit / 9.0;
 }
 
+// Cook-Torrance with GGX distribution, height-correlated Smith visibility
+// and Schlick Fresnel. Return reflected radiance for unit incident radiance.
+fn direct_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+  let nv = clamp(dot(n, v), 0.0, 1.0);
+  let nl = clamp(dot(n, l), 0.0, 1.0);
+  if (nv <= 0.0 || nl <= 0.0) { return vec3<f32>(0.0); }
+
+  let h = safe_normalize(l + v, n);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = clamp(dot(v, h), 0.0, 1.0);
+  let alpha = roughness * roughness;
+  let a2 = alpha * alpha;
+  let inv_pi = 0.31830988618;
+  let denom = (1.0 - nh * nh) + nh * nh * a2;
+  let distribution = inv_pi * a2 / (denom * denom);
+  let lambda_v = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+  let lambda_l = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+  let visibility = 0.5 / max(lambda_v + lambda_l, 1e-6);
+  let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
+  let lambert = diffuse * (vec3<f32>(1.0) - fresnel) * inv_pi;
+  return nl * (lambert + fresnel * (distribution * visibility));
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
   let u0 = u_material.uv_rect.x;
@@ -183,8 +206,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   let n_raw = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
   let n = select(-n_raw, n_raw, front_facing);
   let v = safe_normalize(u_lights.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
-  let shininess = mix(128.0, 4.0, roughness * roughness);
-  let spec_scale = 1.0 - roughness * 0.6;
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
   let diffuse_albedo = albedo * (1.0 - metallic);
 
@@ -202,13 +223,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let dir_radiance = u_lights.dir_color[i].rgb * dir_strength;
     let ndotl = max(dot(n, l_dir), 0.0);
     if (ndotl > 0.0) {
-      let h_dir = safe_normalize(l_dir + v, vec3<f32>(0.0, 0.0, 0.0));
-      let spec_dir = pow(max(dot(n, h_dir), 0.0), shininess) * spec_scale;
       var shadow = 1.0;
       if (receive_shadows > 0.5 && i == shadow_dir_idx) {
         shadow = sample_shadow_pcf(in.light_clip_pos, ndotl);
       }
-      color += (diffuse_albedo * ndotl + f0 * spec_dir * ndotl) * dir_radiance * shadow;
+      color += direct_brdf(n, v, l_dir, diffuse_albedo, f0, roughness) * dir_radiance * shadow;
     }
   }
 
@@ -228,10 +247,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
         let ndotl_pt = max(dot(n, l_pt), 0.0);
         if (ndotl_pt > 0.0) {
-          let h_pt = safe_normalize(l_pt + v, vec3<f32>(0.0, 0.0, 0.0));
-          let spec_pt = pow(max(dot(n, h_pt), 0.0), shininess) * spec_scale;
           let pt_radiance = u_lights.point_color[i].rgb * (pt_intensity * atten * atten);
-          color += (diffuse_albedo * ndotl_pt + f0 * spec_pt * ndotl_pt) * pt_radiance;
+          color += direct_brdf(n, v, l_pt, diffuse_albedo, f0, roughness) * pt_radiance;
         }
       }
     }
@@ -258,10 +275,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let ndotl_s = max(dot(n, l_spot), 0.0);
         if (ndotl_s > 0.0) {
           let atten = clamp(1.0 - dist / spot_range, 0.0, 1.0);
-          let h_s = safe_normalize(l_spot + v, vec3<f32>(0.0, 0.0, 0.0));
-          let spec_s = pow(max(dot(n, h_s), 0.0), shininess) * spec_scale;
           let spot_radiance = u_lights.spot_color_outer[i].rgb * (atten * atten * smooth_cone);
-          color += (diffuse_albedo * ndotl_s + f0 * spec_s * ndotl_s) * spot_radiance;
+          color += direct_brdf(n, v, l_spot, diffuse_albedo, f0, roughness) * spot_radiance;
         }
       }
     }

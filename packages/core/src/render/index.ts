@@ -36,6 +36,7 @@ export {
   RenderLayers,
   SpotLight,
   Sprite,
+  Fxaa,
   Tonemapping,
   Visibility,
   type AmbientLightState,
