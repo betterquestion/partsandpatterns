@@ -301,6 +301,8 @@ export interface NativeGpuProfile {
 }
 
 export interface NativeHostGpuBinding {
+  beginUploads?(): boolean,
+  endUploads?(commit: boolean): boolean,
   profileFrame?(frame: number): void,
   pollProfile?(wait: boolean): NativeGpuProfile | null,
   isAvailable(): boolean,

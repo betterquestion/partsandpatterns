@@ -22,6 +22,8 @@ void parts_and_patterns_gpu_set_vsync(bool enabled);
 void parts_and_patterns_gpu_shutdown(void);
 bool parts_and_patterns_gpu_is_available(void);
 
+bool parts_and_patterns_gpu_begin_uploads(void);
+bool parts_and_patterns_gpu_end_uploads(bool commit);
 bool parts_and_patterns_gpu_upload_mesh(
   uint32_t mesh_id,
   const float *vertices,

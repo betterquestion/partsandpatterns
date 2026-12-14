@@ -136,6 +136,8 @@ export const RenderStats = defineResource<RenderStatsData>("RenderStats", () => 
 export type RenderStats = Readonly<RenderStatsData>;
 
 export interface RenderBackend {
+  beginUploads?(): boolean,
+  endUploads?(commit: boolean): boolean,
   readonly name: string,
   uploadMesh(handle: Handle<MeshData>, mesh: MeshData): boolean,
   uploadTexture(handle: Handle<TextureData>, texture: TextureData): boolean,
@@ -489,6 +491,23 @@ export class NativeGpuRenderBackend implements RenderBackend {
   private readonly gpu: NativeHostGpuBinding;
   private readonly meshTris = new Map<number, number>();
   private spriteQuadUploaded = false;
+  private batching = false;
+  private readonly stagedTris = new Map<number, number>();
+
+  beginUploads() {
+    this.batching = !!this.gpu.endUploads && !!this.gpu.beginUploads?.();
+    return this.batching;
+  }
+
+  endUploads(commit: boolean) {
+    this.batching = false;
+    const ok = !!this.gpu.endUploads?.(commit);
+    if(ok) {
+      for(const [handle, tris] of this.stagedTris) this.meshTris.set(handle, tris);
+    }
+    this.stagedTris.clear();
+    return ok;
+  }
 
   constructor(gpu: NativeHostGpuBinding) {
     this.gpu = gpu;
@@ -499,7 +518,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     const packed = packMeshVertices(mesh);
     const ok = this.gpu.uploadMesh(handle, packed, mesh.indices);
     if(ok) {
-      this.meshTris.set(handle, Math.floor(mesh.indexCount / 3));
+      (this.batching ? this.stagedTris : this.meshTris).set(handle, Math.floor(mesh.indexCount / 3));
     }
     return ok;
   }

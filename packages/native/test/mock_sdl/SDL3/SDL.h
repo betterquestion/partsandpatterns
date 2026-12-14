@@ -18,6 +18,27 @@ typedef struct SDL_GPURenderPass { int id; } SDL_GPURenderPass;
 
 typedef uint32_t SDL_GPUShaderFormat;
 #define SDL_GPU_SHADERFORMAT_SPIRV 1u
+#define SDL_GPU_SHADERFORMAT_MSL 2u
+#define SDL_GPU_SHADERFORMAT_DXIL 4u
+#define SDL_GPU_FILTER_LINEAR 1
+#define SDL_GPU_FILTER_NEAREST 0
+#define SDL_GPU_SAMPLERMIPMAPMODE_LINEAR 1
+#define SDL_GPU_SAMPLERMIPMAPMODE_NEAREST 0
+#define SDL_GPU_SAMPLERADDRESSMODE_REPEAT 0
+#define SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE 1
+#define SDL_GPU_TEXTUREUSAGE_SAMPLER (1u << 3)
+typedef struct SDL_GPUSamplerCreateInfo {
+  int min_filter, mag_filter, mipmap_mode, address_mode_u, address_mode_v, address_mode_w;
+  float max_lod, max_anisotropy;
+  bool enable_anisotropy, enable_compare;
+  int compare_op;
+} SDL_GPUSamplerCreateInfo;
+typedef SDL_GPUSamplerCreateInfo SDL_GPUSampler;
+typedef struct { SDL_GPUTexture *texture; SDL_GPUSampler *sampler; } SDL_GPUTextureSamplerBinding;
+SDL_GPUShaderFormat SDL_GetGPUShaderFormats(SDL_GPUDevice *device);
+SDL_GPUSampler *SDL_CreateGPUSampler(SDL_GPUDevice *device, const SDL_GPUSamplerCreateInfo *info);
+void SDL_ReleaseGPUSampler(SDL_GPUDevice *device, SDL_GPUSampler *sampler);
+void SDL_GenerateMipmapsForGPUTexture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *texture);
 
 typedef enum SDL_GPUShaderStage {
   SDL_GPU_SHADERSTAGE_VERTEX = 0,
@@ -127,7 +148,7 @@ typedef struct SDL_GPUShaderCreateInfo {
   SDL_GPUShaderFormat format;
   SDL_GPUShaderStage stage;
   uint32_t num_uniform_buffers;
-  uint32_t num_storage_textures;
+  uint32_t num_samplers;
 } SDL_GPUShaderCreateInfo;
 
 typedef struct SDL_GPUTextureCreateInfo {
@@ -297,7 +318,7 @@ SDL_GPURenderPass *SDL_BeginGPURenderPass(SDL_GPUCommandBuffer *command_buffer, 
 void SDL_BindGPUGraphicsPipeline(SDL_GPURenderPass *render_pass, SDL_GPUGraphicsPipeline *graphics_pipeline);
 void SDL_PushGPUVertexUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length);
 void SDL_PushGPUFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length);
-void SDL_BindGPUFragmentStorageTextures(SDL_GPURenderPass *render_pass, uint32_t first_slot, SDL_GPUTexture *const *storage_textures, uint32_t num_bindings);
+void SDL_BindGPUFragmentSamplers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUTextureSamplerBinding *bindings, uint32_t num_bindings);
 void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings);
 void SDL_BindGPUIndexBuffer(SDL_GPURenderPass *render_pass, const SDL_GPUBufferBinding *binding, SDL_GPUIndexElementSize index_element_size);
 void SDL_DrawGPUIndexedPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_indices, uint32_t num_instances, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance);

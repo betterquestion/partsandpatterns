@@ -363,8 +363,19 @@ export class RenderFeature extends Feature {
         }) => {
           const backend = game.world.requireResource(RenderBackendResource);
           // 1. Upload new, modified or previously failed resources.
-          meshUploads.sync(backend);
-          textureUploads.sync(backend);
+          const batch = !!backend.endUploads && !!backend.beginUploads?.();
+          let ready = false;
+          try {
+            meshUploads.sync(backend, batch);
+            textureUploads.sync(backend, batch);
+            ready = true;
+          } finally {
+            if(batch) {
+              const committed = !!backend.endUploads?.(ready);
+              meshUploads.finish(committed);
+              textureUploads.finish(committed);
+            }
+          }
           materials.clearDirty();
 
           // 2. Extract active cameras (3D + 2D), RenderLayers, and Post-FX components

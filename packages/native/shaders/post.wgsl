@@ -13,6 +13,7 @@ struct PostUniforms {
 
 @group(2) @binding(0) var u_tex0: texture_2d<f32>;
 @group(2) @binding(1) var u_tex1: texture_2d<f32>;
+@group(2) @binding(2) var u_linear: sampler;
 @group(3) @binding(0) var<uniform> u_post: PostUniforms;
 
 struct VertexOutput {
@@ -44,30 +45,6 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   let d = 0.59;
   let e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn sample_bilinear_clamped(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-  let dims_i = vec2<i32>(textureDimensions(tex, 0));
-  let dims = vec2<f32>(dims_i);
-  let max_coord = max(dims_i - vec2<i32>(1, 1), vec2<i32>(0, 0));
-  let clamped = clamp(uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
-  let fcoord = clamped * dims - vec2<f32>(0.5, 0.5);
-  let base = vec2<i32>(floor(fcoord));
-  let frac = fract(fcoord);
-
-  let c00 = clamp(base, vec2<i32>(0, 0), max_coord);
-  let c10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord);
-  let c01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord);
-  let c11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0, 0), max_coord);
-
-  let t00 = textureLoad(tex, c00, 0);
-  let t10 = textureLoad(tex, c10, 0);
-  let t01 = textureLoad(tex, c01, 0);
-  let t11 = textureLoad(tex, c11, 0);
-
-  let top = mix(t00, t10, frac.x);
-  let bot = mix(t01, t11, frac.x);
-  return mix(top, bot, frac.y);
 }
 
 @fragment
@@ -115,7 +92,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let hdr_dims = vec2<i32>(textureDimensions(u_tex0, 0));
   let hdr_max = max(hdr_dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
   let hdr = textureLoad(u_tex0, clamp(px, vec2<i32>(0, 0), hdr_max), 0);
-  let bloom = sample_bilinear_clamped(u_tex1, in.uv).rgb;
+  let bloom = textureSampleLevel(u_tex1, u_linear, in.uv, 0.0).rgb;
 
   let bloom_intensity = max(u_post.params0.y, 0.0);
   let exposure = max(u_post.params0.z, 0.0);
