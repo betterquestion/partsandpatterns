@@ -89,6 +89,18 @@ find_package(CURL QUIET)
 
 add_executable(partsandpatterns-host
   src/main.c
+  src/sandbox_fs.c
+  src/js_buffers.c
+  src/js_bindings_fs.c
+  src/js_bindings_http.c
+  src/js_bindings_gpu.c
+  src/js_bindings_image.c
+  src/js_bindings_gltf.c
+  src/js_bindings_audio.c
+  src/js_bindings_addons.c
+  src/js_bindings_window.c
+  src/js_host.c
+  src/event_loop.c
   src/audio_mixer.c
   src/gpu_renderer.c
   src/gltf_loader.c
