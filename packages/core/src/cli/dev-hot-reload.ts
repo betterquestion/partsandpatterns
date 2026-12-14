@@ -1,3 +1,4 @@
+import MagicString from "magic-string";
 import { readFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import type { Loader, Plugin as EsbuildPlugin } from "esbuild";
@@ -68,7 +69,7 @@ export function isPathWithinDir(filePath: string, dirPath: string): boolean {
  * with `__partsandpatternsDevBind("file#varName", () => ...)` so reloaded modules preserve
  * exact component/resource/slot identity regardless of debug names or ordering.
  */
-export function devTransformUserSource(source: string, relFile: string): string {
+export function devTransformUserSource(source: string, relFile: string, mapSource?: string): string {
   const normalizedFile = relFile.replaceAll("\\", "/");
   const sf = ts.createSourceFile(
     normalizedFile,
@@ -78,7 +79,7 @@ export function devTransformUserSource(source: string, relFile: string): string 
     scriptKindForPath(normalizedFile)
   );
 
-  const edits: Array<{ start: number, end: number, replacement: string }> = [];
+  const edits: Array<{ start: number, end: number, prefix: string }> = [];
 
   for(const stmt of sf.statements) {
     if(!ts.isVariableStatement(stmt)) continue;
@@ -89,27 +90,25 @@ export function devTransformUserSource(source: string, relFile: string): string 
 
       const start = callNode.getStart(sf);
       const end = callNode.getEnd();
-      const callExpr = source.slice(start, end);
       const key = `${normalizedFile}#${decl.name.text}`;
       edits.push({
         start,
         end,
-        replacement: `globalThis.__partsandpatternsDevBind(${JSON.stringify(key)}, () => ${callExpr})`
+        prefix: `globalThis.__partsandpatternsDevBind(${JSON.stringify(key)}, () => `
       });
     }
   }
 
   if(edits.length === 0) return source;
 
-  let out = "";
-  let cursor = 0;
+  const out = new MagicString(source);
   for(const edit of edits) {
-    out += source.slice(cursor, edit.start);
-    out += edit.replacement;
-    cursor = edit.end;
+    out.appendLeft(edit.start, edit.prefix);
+    out.appendLeft(edit.end, ")");
   }
-  out += source.slice(cursor);
-  return out;
+  if(!mapSource) return out.toString();
+  const map = out.generateMap({ source: mapSource, hires: true });
+  return out.toString() + "\n//# sourceMappingURL=" + map.toUrl();
 }
 
 /**
@@ -237,7 +236,7 @@ export function createDevEsbuildPlugins(
         }
         const raw = readFileSync(args.path, "utf8");
         const rel = relative(rootDir, args.path);
-        const transformed = devTransformUserSource(raw, rel);
+        const transformed = devTransformUserSource(raw, rel, args.path);
         if(transformed === raw) return null;
         return {
           contents: transformed,

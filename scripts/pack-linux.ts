@@ -54,6 +54,7 @@ try {
     imports: { "#native-host": "./native-runtime/src/index.ts" },
     dependencies: {
       esbuild: core.dependencies.esbuild,
+      "magic-string": core.dependencies["magic-string"],
       typescript: core.dependencies.typescript
     },
     os: ["linux"],

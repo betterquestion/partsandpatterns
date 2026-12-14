@@ -17,13 +17,21 @@ function rethrowHandler(err: unknown): void {
   throw err;
 }
 
+function reportError(prefix: string, source: ErrorSource, err: unknown) {
+  const label = source.kind === "commands" ? source.schedule : source.name;
+  const stack = err instanceof Error ? err.stack : undefined;
+  // QuickJS stringifies objects and omits the error message from its stack.
+  const detail = stack && !stack.includes(String(err)) ? String(err) + "\n" + stack : stack ?? err;
+  console.error(prefix, source.kind, label, detail);
+}
+
 function logHandler(err: unknown, source: ErrorSource): void {
-  console.error(`[partsandpatterns] Error in ${source.kind}:`, source, err);
+  reportError("[partsandpatterns] Error in", source, err);
 }
 
 const devOverlayHandler = Object.assign(
   function handleDevOverlayError(err: unknown, source: ErrorSource): void {
-    console.error(`[partsandpatterns:devOverlay] Simulation paused due to error in ${source.kind}:`, source, err);
+    reportError("[partsandpatterns:devOverlay] Simulation paused due to error in", source, err);
   },
   { __devOverlay: true as const }
 );
