@@ -15,6 +15,22 @@ import {
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
 describe("partsandpatterns/diagnostics", () => {
+  it("clears undrained primitives after each headless frame", () => {
+    const game = createGame({ mode: "test" }).use(DiagnosticsFeature);
+    game.start();
+    const drawer = game.world.requireResource(Gizmos);
+    for(let i = 0; i < 100; i++) {
+      drawer.axes().box([0, 0, 0], [1, 1, 1]).rect([0, 0, 0], 1, 1);
+      drawer.circle([0, 0, 0], 1).sphere([0, 0, 0], 1).ray([1, 2, 3], [0, 2, 0], 3);
+      expect(drawer.segmentCount).toBe(116);
+      game.frame(1 / 60);
+      expect(drawer.segmentCount).toBe(0);
+    }
+    drawer.ray([1, 2, 3], [0, 2, 0], 3);
+    expect(drawer.drainVertices().slice(7, 10)).toEqual(new Float32Array([1, 5, 3]));
+    game.destroy();
+  });
+
   it("records Diagnostics stats and feeds Gizmos vertices into RenderFeature", () => {
     const backend = new HeadlessRenderBackend();
     const game = createGame({ mode: "test", fixedDt: 1 / 60 })

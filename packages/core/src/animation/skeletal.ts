@@ -64,13 +64,22 @@ export function createEvaluatedPose(skeleton: SkeletonData): EvaluatedPose {
   };
 }
 
+const interval = { i0: 0, i1: 0, alpha: 0 };
+const qa = new Quat();
+const qb = new Quat();
+const interpolated = new Quat();
+
 function findKeyframeInterval(times: Float32Array, time: number): { i0: number, i1: number, alpha: number } {
   const count = times.length;
   if(count <= 1 || time <= times[0]!) {
-    return { i0: 0, i1: 0, alpha: 0 };
+    interval.i0 = interval.i1 = 0;
+    interval.alpha = 0;
+    return interval;
   }
   if(time >= times[count - 1]!) {
-    return { i0: count - 1, i1: count - 1, alpha: 0 };
+    interval.i0 = interval.i1 = count - 1;
+    interval.alpha = 0;
+    return interval;
   }
   let lo = 0;
   let hi = count - 1;
@@ -82,7 +91,10 @@ function findKeyframeInterval(times: Float32Array, time: number): { i0: number, 
   const t0 = times[lo]!;
   const t1 = times[hi]!;
   const span = t1 - t0;
-  return { i0: lo, i1: hi, alpha: span > 1e-8 ? (time - t0) / span : 0 };
+  interval.i0 = lo;
+  interval.i1 = hi;
+  interval.alpha = span > 1e-8 ? (time - t0) / span : 0;
+  return interval;
 }
 
 export function sampleChannelVec3(
@@ -123,9 +135,9 @@ export function sampleChannelQuat(
     return;
   }
   const o1 = i1 * 4;
-  const qa = new Quat(v[o0]!, v[o0 + 1]!, v[o0 + 2]!, v[o0 + 3]!);
-  const qb = new Quat(v[o1]!, v[o1 + 1]!, v[o1 + 2]!, v[o1 + 3]!);
-  const q = qa.slerp(qb, alpha);
+  qa.set(v[o0]!, v[o0 + 1]!, v[o0 + 2]!, v[o0 + 3]!);
+  qb.set(v[o1]!, v[o1 + 1]!, v[o1 + 2]!, v[o1 + 3]!);
+  const q = qa.slerpInto(qb, alpha, interpolated);
   out[outOffset] = q.x;
   out[outOffset + 1] = q.y;
   out[outOffset + 2] = q.z;

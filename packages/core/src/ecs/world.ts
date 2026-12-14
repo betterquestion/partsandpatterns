@@ -346,16 +346,21 @@ export class World {
     const idx = entityIndex(entity);
     const arch = this.entityArchetypes[idx]!;
     if(!arch.has(def.id)) return undefined;
+    const location = {
+      arch,
+      cols: arch.columns.get(def.id)!,
+      row: this.entityRows[idx]!,
+      onWrite: () => location.arch.markChanged(def.id, location.row, this._changeTick)
+    };
     return createEntityCursorView(def, () => {
       if(!this.alive(entity)) return undefined;
-      const curArch = this.entityArchetypes[idx];
-      if(!curArch || !curArch.has(def.id)) return undefined;
-      const curRow = this.entityRows[idx]!;
-      return {
-        cols: curArch.columns.get(def.id)!,
-        row: curRow,
-        onWrite: () => { curArch.markChanged(def.id, curRow, this._changeTick); }
-      };
+      const current = this.entityArchetypes[idx];
+      const cols = current?.columns.get(def.id);
+      if(!current || !cols) return undefined;
+      location.arch = current;
+      location.cols = cols;
+      location.row = this.entityRows[idx]!;
+      return location;
     }) as ViewOf<C>;
   }
 
@@ -556,6 +561,15 @@ export class World {
     for(const listener of listeners) {
       listener(entity);
     }
+  }
+
+  /** Internal live relation views. Use sources/targets for snapshots during mutation. */
+  _sources(target: Entity, relation: RelationDef): ReadonlySet<Entity> | undefined {
+    return this.incomingRelations.get(relation.id)?.get(target);
+  }
+
+  _firstTarget(source: Entity, relation: RelationDef): Entity | undefined {
+    return this.outgoingRelations.get(relation.id)?.get(source)?.values().next().value;
   }
 
   targets(source: Entity, relation: RelationDef): readonly Entity[] {
