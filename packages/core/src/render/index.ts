@@ -117,3 +117,4 @@ export {
 export { Shader, StorageBuffer, ComputePass, type ShaderData, type CustomMaterialOptions, type ComputePassOptions } from "./shader.ts";
 export { CustomMaterial } from "./material.ts";
 export { RenderFeature } from "./feature.ts";
+export { bakeEnvironment, type EnvironmentSampler } from "./environment.ts";

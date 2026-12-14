@@ -576,6 +576,11 @@ describe("partsandpatterns/render", () => {
     game.world.spawn(
       ...camera3D({
         transform: Transform.fromXYZ(0, 2, 6).lookingAt(0, 0, 0),
+        msaa: true,
+        shadowDistance: 72,
+        environment: 0xfa012345,
+        environmentIntensity: 0.75,
+        skybox: false,
         colorGrading: { exposure: 1.4, saturation: 0.75 },
         tonemapping: "aces"
       })
@@ -597,13 +602,13 @@ describe("partsandpatterns/render", () => {
       Transform.fromXYZ(-3, 2, 0)
     );
     game.world.spawn(
-      PointLight({ color: Color.linear(0.1, 0.3, 1.0), intensity: 800, range: 18 }),
+      PointLight({ color: Color.linear(0.1, 0.3, 1.0), intensity: 800, range: 18, shadows: true }),
       Transform.fromXYZ(3, 2, 0)
     );
 
     // 1 colored spot light pointing straight down -Y (non-collinear up vector [0, 0, 1])
     game.world.spawn(
-      SpotLight({ color: Color.linear(0.2, 1.0, 0.3), intensity: 1600, range: 20, innerAngle: 0.3, outerAngle: 0.5 }),
+      SpotLight({ color: Color.linear(0.2, 1.0, 0.3), intensity: 1600, range: 20, innerAngle: 0.3, outerAngle: 0.5, shadows: true }),
       Transform.fromXYZ(0, 5, 0).lookingAt(0, 0, 0, [0, 0, 1])
     );
 
@@ -643,6 +648,17 @@ describe("partsandpatterns/render", () => {
     expect(capturedLights![177]).toBeCloseTo(2.0, 4); // 1.0 * 2
     expect(capturedLights![178]).toBeCloseTo(0.6, 4); // 0.3 * 2
     expect(capturedLights![179]).toBeCloseTo(Math.cos(0.5), 4);
+
+    expect(new Uint32Array(capturedLights!.buffer)[208]).toBe(0xfa012345);
+    expect(Array.from(capturedLights!.subarray(209, 212))).toEqual([0.75, 0, 1]);
+    // Three cascades, six faces for the second point light and the first spot.
+    expect(Array.from(capturedLights!.subarray(228, 232))).toEqual([10, 4, 1, 0]);
+    expect(capturedLights![232]).toBeLessThan(capturedLights![233]!);
+    expect(capturedLights![233]).toBeLessThan(capturedLights![234]!);
+    expect(capturedLights![234]).toBeCloseTo(72);
+    const views = Array.from({ length: 10 }, (_, i) => capturedLights!.slice(240 + i * 16, 256 + i * 16));
+    expect(views.every(view => view.every(Number.isFinite))).toBe(true);
+    expect(new Set(views.map(view => view.join(","))).size).toBe(10);
 
     // Off-frustum caster submitted as SHADOW_ONLY
     expect(capturedFlags).toContain(GPU_DRAW_FLAG_SHADOW_ONLY);

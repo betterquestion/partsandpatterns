@@ -22,6 +22,12 @@ struct LightUniforms {
   spot_pos: array<vec4<f32>, 8>,
   spot_dir_inner: array<vec4<f32>, 8>,
   spot_color_outer: array<vec4<f32>, 8>,
+  environment: vec4<f32>,
+  inverse_vp: mat4x4<f32>,
+  atlas: vec4<f32>,
+  splits: vec4<f32>,
+  forward: vec4<f32>,
+  shadows: array<mat4x4<f32>, 10>,
 };
 
 struct MaterialUniforms {
@@ -43,12 +49,14 @@ struct MaterialUniforms {
 @group(2) @binding(3) var u_mr: texture_2d<f32>;
 @group(2) @binding(4) var u_ao: texture_2d<f32>;
 @group(2) @binding(5) var u_emission: texture_2d<f32>;
-@group(2) @binding(6) var u_base_sampler: sampler;
-@group(2) @binding(7) var u_shadow_sampler: sampler_comparison;
-@group(2) @binding(8) var u_normal_sampler: sampler;
-@group(2) @binding(9) var u_mr_sampler: sampler;
-@group(2) @binding(10) var u_ao_sampler: sampler;
-@group(2) @binding(11) var u_emission_sampler: sampler;
+@group(2) @binding(6) var u_env: texture_2d<f32>;
+@group(2) @binding(13) var u_env_sampler: sampler;
+@group(2) @binding(7) var u_base_sampler: sampler;
+@group(2) @binding(8) var u_shadow_sampler: sampler_comparison;
+@group(2) @binding(9) var u_normal_sampler: sampler;
+@group(2) @binding(10) var u_mr_sampler: sampler;
+@group(2) @binding(11) var u_ao_sampler: sampler;
+@group(2) @binding(12) var u_emission_sampler: sampler;
 
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
@@ -64,7 +72,6 @@ struct VertexOutput {
   @location(0) world_pos: vec3<f32>,
   @location(1) world_normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
-  @location(3) light_clip_pos: vec4<f32>,
 };
 
 fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -78,6 +85,12 @@ fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
   var out: VertexOutput;
+  // The reserved fullscreen quad has a zero model matrix.
+  if (u_draw.model[3].w == 0.0) {
+    out.clip_position = vec4<f32>(in.position.xy * 2.0, 0.999999, 1.0);
+    out.world_pos = out.clip_position.xyz;
+    return out;
+  }
   let world = u_draw.model * vec4<f32>(in.position, 1.0);
   out.clip_position = u_frame.view_proj * world;
   out.world_pos = world.xyz;
@@ -93,7 +106,6 @@ fn vs_main(in: VertexInput) -> VertexOutput {
   let normal_world = (normal_mat * in.normal) * det_sign;
   out.world_normal = safe_normalize(normal_world, vec3<f32>(0.0, 1.0, 0.0));
   out.uv = in.uv;
-  out.light_clip_pos = u_frame.light_view_proj * world;
   return out;
 }
 
@@ -126,7 +138,39 @@ fn apply_grading_and_tonemap(linear_color: vec3<f32>) -> vec3<f32> {
   return pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
 
-fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
+fn cube_face(d: vec3<f32>) -> i32 {
+  let a = abs(d);
+  if (a.x >= max(a.y, a.z)) { return select(1, 0, d.x >= 0.0); }
+  if (a.y >= a.z) { return select(3, 2, d.y >= 0.0); }
+  return select(5, 4, d.z >= 0.0);
+}
+
+fn env_uv(tile: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
+  let size = f32(textureDimensions(u_env).x) / 6.0;
+  let side = select(max(8.0, floor(size / exp2(min(tile.y, 2.0)))), size, tile.y == 6.0);
+  let pixel = clamp(uv * side, vec2<f32>(0.5), vec2<f32>(side - 0.5));
+  return (tile + pixel / size) / vec2<f32>(6.0, 7.0);
+}
+
+fn radiance(d: vec3<f32>, level: f32) -> vec3<f32> {
+  let face = cube_face(d);
+  var p: vec2<f32>;
+  switch face {
+    case 0: { p = vec2<f32>(-d.z, -d.y); }
+    case 1: { p = vec2<f32>(d.z, -d.y); }
+    case 2: { p = d.xz; }
+    case 3: { p = vec2<f32>(d.x, -d.z); }
+    case 4: { p = vec2<f32>(d.x, -d.y); }
+    default: { p = -d.xy; }
+  }
+  let uv = p * (0.5 / max(max(abs(d.x), abs(d.y)), max(abs(d.z), 1e-6))) + vec2<f32>(0.5);
+  let rgb = textureSampleLevel(u_env, u_env_sampler, env_uv(vec2<f32>(f32(face), level), uv), 0.0).rgb;
+  return rgb * rgb * (16.0 * u_lights.environment.y);
+}
+
+fn sample_shadow_pcf(tile: i32, pos: vec3<f32>, ndotl: f32) -> f32 {
+  if (tile < 0 || tile >= i32(u_lights.atlas.x)) { return 1.0; }
+  let light_clip = u_lights.shadows[tile] * vec4<f32>(pos, 1.0);
   if (light_clip.w <= 1e-6) {
     return 1.0;
   }
@@ -136,13 +180,21 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
     return 1.0;
   }
   let dims = vec2<i32>(textureDimensions(u_shadow_map, 0));
-  let bias = 0.002 + 0.004 * (1.0 - ndotl);
+  let grid = max(1, i32(u_lights.atlas.y));
+  let origin = vec2<f32>(f32(tile % grid), f32(tile / grid));
+  // Native viewport dimensions use integer division, including three-wide atlases.
+  let tile_size = vec2<f32>(dims / vec2<i32>(grid));
+  let step_uv = vec2<f32>(1.0) / tile_size;
+  let local = tile >= 3 || u_lights.counts_and_shadow.w < 0.0;
+  let bias = select(0.00045, 0.00008 / light_clip.w, local)
+    + select(0.0015, 0.0008 / light_clip.w, local) * (1.0 - ndotl);
   let current_depth = ndc.z - bias;
 
   var lit = 0.0;
   for (var dy = -1; dy <= 1; dy = dy + 1) {
     for (var dx = -1; dx <= 1; dx = dx + 1) {
-      let coord = uv + vec2<f32>(f32(dx), f32(dy)) / vec2<f32>(dims);
+      let tap = uv + vec2<f32>(f32(dx), f32(dy)) * step_uv;
+      let coord = (origin + clamp(tap, 0.5 * step_uv, vec2<f32>(1.0) - 0.5 * step_uv)) * tile_size / vec2<f32>(dims);
       lit += textureSampleCompareLevel(u_shadow_map, u_shadow_sampler, coord, current_depth);
     }
   }
@@ -174,6 +226,12 @@ fn direct_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, diffuse: vec3<f32>, f0:
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+  if (u_material.roughness_unlit_shadows.y < 0.0) {
+    let a = u_lights.inverse_vp * vec4<f32>(in.world_pos.xy, 0.0, 1.0);
+    let b = u_lights.inverse_vp * vec4<f32>(in.world_pos.xy, 0.5, 1.0);
+    let sky = radiance(b.xyz / b.w - a.xyz / a.w, 0.0);
+    return vec4<f32>(select(apply_grading_and_tonemap(sky), sky, u_lights.post_grading.w > 0.5), 1.0);
+  }
   let u0 = u_material.uv_rect.x;
   let v0 = u_material.uv_rect.y;
   let u1 = u_material.uv_rect.z;
@@ -266,7 +324,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (ndotl > 0.0) {
       var shadow = 1.0;
       if (receive_shadows > 0.5 && i == shadow_dir_idx) {
-        shadow = sample_shadow_pcf(in.light_clip_pos, ndotl);
+        let z = dot(in.world_pos - u_lights.camera_pos.xyz, u_lights.forward.xyz);
+        let tile = select(0, 1, z > u_lights.splits.x) + select(0, 1, z > u_lights.splits.y);
+        if (z <= u_lights.splits.z) { shadow = sample_shadow_pcf(tile, in.world_pos, ndotl); }
       }
       color += direct_brdf(n, v, l_dir, diffuse_albedo, f0, roughness) * dir_radiance * shadow;
     }
@@ -288,8 +348,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
         let ndotl_pt = max(dot(n, l_pt), 0.0);
         if (ndotl_pt > 0.0) {
+          var visibility = 1.0;
+          if (receive_shadows > 0.5 && i == i32(u_lights.atlas.z)) {
+            let tile = select(0, 3, shadow_dir_idx >= 0) + cube_face(-to_pt);
+            visibility = sample_shadow_pcf(tile, in.world_pos, ndotl_pt);
+          }
           let pt_radiance = u_lights.point_color[i].rgb * (pt_intensity * atten * atten);
-          color += direct_brdf(n, v, l_pt, diffuse_albedo, f0, roughness) * pt_radiance;
+          color += direct_brdf(n, v, l_pt, diffuse_albedo, f0, roughness) * pt_radiance * visibility;
         }
       }
     }
@@ -316,11 +381,25 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let ndotl_s = max(dot(n, l_spot), 0.0);
         if (ndotl_s > 0.0) {
           let atten = clamp(1.0 - dist / spot_range, 0.0, 1.0);
+          var visibility = 1.0;
+          if (receive_shadows > 0.5 && i == i32(u_lights.atlas.w)) {
+            visibility = sample_shadow_pcf(i32(u_lights.atlas.x) - 1, in.world_pos, ndotl_s);
+          }
           let spot_radiance = u_lights.spot_color_outer[i].rgb * (atten * atten * smooth_cone);
-          color += direct_brdf(n, v, l_spot, diffuse_albedo, f0, roughness) * spot_radiance;
+          color += direct_brdf(n, v, l_spot, diffuse_albedo, f0, roughness) * spot_radiance * visibility;
         }
       }
     }
+  }
+
+  if (u_lights.environment.y > 0.0) {
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let lut = textureSampleLevel(u_env, u_env_sampler, env_uv(vec2<f32>(0.0, 6.0), vec2<f32>(nv, roughness)), 0.0).rg;
+    let r = reflect(-v, n);
+    let lod = roughness * 4.0;
+    let spec = mix(radiance(r, floor(lod)), radiance(r, ceil(lod)), fract(lod));
+    let brdf = f0 * lut.x + vec3<f32>(lut.y);
+    color += (radiance(n, 5.0) * diffuse_albedo * (vec3<f32>(1.0) - brdf) + spec * brdf) * occlusion;
   }
 
   // Hemisphere-tinted ambient + emissive

@@ -428,6 +428,11 @@ export class RenderFeature extends Feature {
               entity,
               kind: "3d",
               target: cam.target,
+              msaa: cam.msaa,
+              environment: cam.environment,
+              environmentIntensity: cam.environmentIntensity,
+              skybox: cam.skybox,
+              shadowDistance: cam.shadowDistance,
               order: cam.order,
               viewMatrix: viewMat,
               projectionMatrix: projMat,
@@ -465,6 +470,7 @@ export class RenderFeature extends Feature {
               entity,
               kind: "2d",
               target: cam.target,
+              msaa: cam.msaa,
               order: cam.order,
               viewMatrix: viewMat,
               projectionMatrix: projMat,
@@ -717,6 +723,7 @@ export class RenderFeature extends Feature {
               color: l.color.toColor(),
               intensity: l.intensity,
               range: l.range,
+              shadows: l.shadows,
               layers: readRenderLayers(entity, DEFAULT_LIGHT_LAYERS)
             });
           }

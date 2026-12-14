@@ -1,3 +1,4 @@
+import { cascadeSplits, localShadowViews } from "./shadows.ts";
 import { bindShader, uploadShader, type ShaderData, type ComputePassOptions } from "./shader.ts";
 import { RenderGraph } from "./graph.ts";
 export { RenderGraph, type RenderNode } from "./graph.ts";
@@ -19,6 +20,11 @@ export interface ExtractedColorGrading {
 }
 
 export interface ExtractedCamera {
+  readonly msaa?: boolean,
+  readonly environment?: Handle<TextureData>,
+  readonly environmentIntensity?: number,
+  readonly skybox?: boolean,
+  readonly shadowDistance?: number,
   readonly target?: Handle<TextureData>,
   readonly entity?: Entity,
   readonly kind: "3d" | "2d",
@@ -76,6 +82,7 @@ export interface ExtractedDirectionalLight {
 }
 
 export interface ExtractedPointLight {
+  readonly shadows?: boolean,
   readonly position: Vec3,
   readonly color: Color,
   readonly intensity: number,
@@ -271,7 +278,7 @@ export const GPU_DRAW_FLAG_DOUBLE_SIDED = 1 << 0;
 export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
 
-export const GPU_LIGHTS_FLOAT_COUNT = 208;
+export const GPU_LIGHTS_FLOAT_COUNT = 400;
 export const GPU_MATERIAL_FLOAT_COUNT = 24;
 
 const MAX_DIR_LIGHTS = 4;
@@ -279,7 +286,7 @@ const MAX_POINT_LIGHTS = 8;
 const MAX_SPOT_LIGHTS = 8;
 
 const scratchCameraPos = new Float32Array(4);
-// Extended light uniform layout (208 floats / 832 bytes):
+// Extended light uniform layout (400 floats / 1600 bytes):
 // [0..3]:     cameraPos.xyz, 1
 // [4..7]:     ambientColor.rgb, ambientBrightness
 // [8..11]:    dirCount, pointCount, spotCount, shadowDirIndex (-1 if none)
@@ -291,6 +298,9 @@ const scratchCameraPos = new Float32Array(4);
 // [112..143]: spot_pos[8]         (xyz=pos, w=range)
 // [144..175]: spot_dir_inner[8]   (xyz=dir, w=cos(innerAngle))
 // [176..207]: spot_color_outer[8] (rgb=color*(intensity/800), w=cos(outerAngle))
+// [208..227]: environment handle bits, intensity, skybox, MSAA and inverse view-projection
+// [228..239]: atlas counts and light indices, cascade splits, camera forward
+// [240..399]: three directional, six point and one spot projection (packed consecutively)
 const scratchLights = new Float32Array(GPU_LIGHTS_FLOAT_COUNT);
 // Material packet (20 uniform floats followed by 4 raw handle words):
 // [0..3]:   baseColor.rgba
@@ -298,6 +308,8 @@ const scratchLights = new Float32Array(GPU_LIGHTS_FLOAT_COUNT);
 // [8..11]:  roughness, unlit, receiveShadows, uvClampMode
 // [12..15]: uvRect (u0, v0, u1, v1 with flipX/flipY baked in)
 // [16..19]: normal scale, AO strength, mask cutoff (-1 opaque, -2 blend), map bits set by backend
+const lightWords = new Uint32Array(scratchLights.buffer);
+const skyModel = new Float32Array(16);
 const scratchMaterial = new Float32Array(GPU_MATERIAL_FLOAT_COUNT);
 const mapIds = new Uint32Array(scratchMaterial.buffer, 20 * 4, 4);
 
@@ -326,9 +338,9 @@ export function computeDirectionalShadowMatrix(
 
   let subProj = camera.projectionMatrix;
   if(camera.kind === "3d") {
-    const near = Math.max(0.05, camera.near ?? 0.1);
+    const near = Math.max(0.001, camera.near ?? 0.1);
     const camFar = camera.far ?? 1000;
-    const far = Math.min(camFar, Math.max(near + 1, maxShadowDistance));
+    const far = Math.min(camFar, Math.max(near + 0.001, maxShadowDistance));
     const aspect = camera.aspect && camera.aspect > 0 ? camera.aspect : 16 / 9;
     if(camera.fovY !== undefined) {
       subProj = Mat4.perspective(camera.fovY, aspect, near, far);
@@ -465,6 +477,14 @@ export class NativeGpuRenderBackend implements RenderBackend {
   private readonly gpu: NativeHostGpuBinding;
   private readonly meshTris = new Map<number, number>();
   private spriteQuadUploaded = false;
+
+  private ensureQuad() {
+    if(!this.spriteQuadUploaded) {
+      const quad = createQuadMesh(1, 1);
+      this.spriteQuadUploaded = this.gpu.uploadMesh(SPRITE_QUAD_MESH_ID, packMeshVertices(quad), quad.indices);
+    }
+    return this.spriteQuadUploaded;
+  }
   private batching = false;
   private readonly stagedTris = new Map<number, number>();
 
@@ -648,7 +668,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         scratchLights[cOff + 1] = dl.color.g;
         scratchLights[cOff + 2] = dl.color.b;
         scratchLights[cOff + 3] = dl.shadows ? 1 : 0;
-        if(dl.shadows && shadowDirIndex === -1) {
+        if(dl.shadows && dl.illuminance > 0 && shadowDirIndex === -1) {
           shadowDirIndex = dirCount;
           shadowDirLight = dl;
         }
@@ -656,6 +676,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
 
       // Pack colored point lights matching camera layers (up to 8)
+      let pointShadow: ExtractedPointLight | undefined;
+      let spotShadow: ExtractedSpotLight | undefined;
+      scratchLights[230] = -1;
+      scratchLights[231] = -1;
       let ptCount = 0;
       for(let i = 0; i < packet.pointLights.length && ptCount < MAX_POINT_LIGHTS; i++) {
         const pt = packet.pointLights[i]!;
@@ -671,6 +695,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
         scratchLights[cOff + 1] = pt.color.g;
         scratchLights[cOff + 2] = pt.color.b;
         scratchLights[cOff + 3] = pt.intensity / 800;
+        if(!pointShadow && pt.shadows && pt.intensity > 0 && pt.range > 0) {
+          pointShadow = pt;
+          scratchLights[230] = ptCount;
+        }
         ptCount++;
       }
 
@@ -699,6 +727,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
         scratchLights[cOff + 1] = sp.color.g * radianceScale;
         scratchLights[cOff + 2] = sp.color.b * radianceScale;
         scratchLights[cOff + 3] = Math.cos(outerAngle);
+        if(!spotShadow && sp.shadows && sp.intensity > 0 && sp.range > 0 && sp.outerAngle > 0 && sp.outerAngle < Math.PI / 2) {
+          spotShadow = sp;
+          scratchLights[231] = spotCount;
+        }
         spotCount++;
       }
 
@@ -707,10 +739,31 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchLights[10] = spotCount;
       scratchLights[11] = shadowDirIndex;
 
-      const shadowsEnabled = shadowDirLight !== null;
-      const lightViewProj = shadowDirLight
-        ? computeDirectionalShadowMatrix(cam, shadowDirLight.direction)
-        : Mat4.identity();
+      const matrices: Mat4[] = [];
+      if(shadowDirLight) {
+        const splits = cascadeSplits(cam);
+        scratchLights.set(splits, 232);
+        const view = cam.viewMatrix.data;
+        scratchLights.set([-view[2]!, -view[6]!, -view[10]!], 236);
+        for(const [i, far] of splits.entries()) {
+          const near = i === 0 ? cam.near : splits[i - 1];
+          matrices.push(computeDirectionalShadowMatrix({ ...cam, near }, shadowDirLight.direction, far));
+        }
+      }
+      if(pointShadow) matrices.push(...localShadowViews(pointShadow));
+      if(spotShadow) matrices.push(...localShadowViews(spotShadow));
+      scratchLights[228] = matrices.length;
+      scratchLights[229] = Math.ceil(Math.sqrt(matrices.length));
+      matrices.forEach((matrix, i) => scratchLights.set(matrix.data, 240 + 16 * i));
+      const shadowsEnabled = matrices.length > 0;
+      const lightViewProj = matrices[0] ?? Mat4.identity();
+      if(cam.environment) {
+        lightWords[208] = cam.environment;
+        scratchLights[209] = Math.max(0, cam.environmentIntensity ?? 1);
+        scratchLights[210] = cam.skybox === false ? 0 : 1;
+        scratchLights.set((cam.viewProjectionMatrix.invert() ?? Mat4.identity()).data, 212);
+      }
+      scratchLights[211] = cam.msaa ? 1 : 0;
 
       let passBegun = false;
       if(!frameBegun) {
@@ -747,6 +800,14 @@ export class NativeGpuRenderBackend implements RenderBackend {
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
       this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false);
 
+      if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
+        scratchMaterial.fill(0);
+        scratchMaterial[9] = -1; // skybox
+        scratchMaterial[18] = -1;
+        this.gpu.drawMesh(SPRITE_QUAD_MESH_ID, skyModel, scratchMaterial, 0, false, GPU_DRAW_FLAG_DOUBLE_SIDED);
+        draws++;
+        tris += 2;
+      }
       drawnOpaqueInPass.clear();
       for(let i = 0; i < pass.opaqueMeshes.length; i++) {
         const d = pass.opaqueMeshes[i]!;
@@ -808,11 +869,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
 
       if(pass.sprites.length > 0) {
-        if(!this.spriteQuadUploaded) {
-          const quad = createQuadMesh(1, 1);
-          this.spriteQuadUploaded = this.gpu.uploadMesh(SPRITE_QUAD_MESH_ID, packMeshVertices(quad), quad.indices);
-        }
-        if(this.spriteQuadUploaded) {
+        if(this.ensureQuad()) {
           scratchMaterial.fill(0, 16);
           scratchMaterial[18] = -2;
           const spriteFlags = GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND;
