@@ -8,6 +8,7 @@ export {
   createSphereMesh,
   Mesh,
   packMeshVertices,
+  RenderTexture,
   Texture,
   type MeshData,
   type TextureData

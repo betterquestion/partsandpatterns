@@ -349,6 +349,7 @@ export class RenderFeature extends Feature {
           platform,
           meshes,
           materials,
+          textures,
           ambient,
           renderGraph,
           stats,
@@ -380,7 +381,7 @@ export class RenderFeature extends Feature {
           materials.clearDirty();
 
           // 2. Extract active cameras (3D + 2D), RenderLayers, and Post-FX components
-          const aspect =
+          const windowAspect =
             platform.windowing.height > 0
               ? platform.windowing.width / platform.windowing.height
               : 16 / 9;
@@ -388,6 +389,9 @@ export class RenderFeature extends Feature {
           const cameras: ExtractedCamera[] = [];
           for(const [entity, { cam, gt }] of cameras3d) {
             if(!cam.active) continue;
+            const target = cam.target ? textures.get(cam.target) : undefined;
+            if(cam.target && !target?.renderTarget) continue;
+            const aspect = target ? target.width / target.height : windowAspect;
             const worldMat = gt.matrix.toMat4();
             const viewMat = worldMat.invert() ?? Mat4.identity();
             const isOrtho = cam.projectionType === "orthographic";
@@ -408,6 +412,7 @@ export class RenderFeature extends Feature {
             cameras.push({
               entity,
               kind: "3d",
+              target: cam.target,
               order: cam.order,
               viewMatrix: viewMat,
               projectionMatrix: projMat,
@@ -429,10 +434,13 @@ export class RenderFeature extends Feature {
 
           for(const [entity, { cam, gt }] of cameras2d) {
             if(!cam.active) continue;
+            const target = cam.target ? textures.get(cam.target) : undefined;
+            if(cam.target && !target?.renderTarget) continue;
+            const aspect = target ? target.width / target.height : windowAspect;
             const worldMat = gt.matrix.toMat4();
             const viewMat = worldMat.invert() ?? Mat4.identity();
-            const halfW = (platform.windowing.width * 0.5) / Math.max(0.001, cam.zoom);
-            const halfH = (platform.windowing.height * 0.5) / Math.max(0.001, cam.zoom);
+            const halfW = ((target?.width ?? platform.windowing.width) * 0.5) / Math.max(0.001, cam.zoom);
+            const halfH = ((target?.height ?? platform.windowing.height) * 0.5) / Math.max(0.001, cam.zoom);
             const projMat = Mat4.orthographic(-halfW, halfW, -halfH, halfH, cam.near, cam.far);
             const vp = projMat.multiply(viewMat);
             const pos = new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!);
@@ -441,6 +449,7 @@ export class RenderFeature extends Feature {
             cameras.push({
               entity,
               kind: "2d",
+              target: cam.target,
               order: cam.order,
               viewMatrix: viewMat,
               projectionMatrix: projMat,

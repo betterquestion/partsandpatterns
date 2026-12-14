@@ -17,7 +17,16 @@ export interface MeshData {
 export interface TextureData {
   readonly width: number,
   readonly height: number,
-  readonly pixels: Uint8Array
+  readonly pixels: Uint8Array,
+  readonly renderTarget?: true
+}
+
+/** Linear GPU color attachment with matching depth. Add it to Assets(Texture). */
+export function RenderTexture(width: number, height: number): TextureData {
+  if(!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 8192 || height > 8192) {
+    throw new RangeError("RenderTexture dimensions must be integers from 1 through 8192");
+  }
+  return { width, height, renderTarget: true, pixels: new Uint8Array(0) };
 }
 
 export const Mesh = defineAssetType<MeshData>("Mesh");

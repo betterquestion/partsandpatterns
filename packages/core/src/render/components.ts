@@ -10,6 +10,7 @@ import {
   u32,
   vec2,
   vec4,
+  type Handle,
   type ComponentInput
 } from "../ecs/index.ts";
 import {
@@ -99,6 +100,7 @@ const BaseCamera3D = Component.Struct(
     far: f32(1000),
     orthoScale: f32(10),
     clearColor: color(0.05, 0.06, 0.09, 1),
+    target: handle<TextureData>(),
     order: i32(0),
     active: bool(true)
   },
@@ -153,6 +155,7 @@ const BaseCamera2D = Component.Struct(
     near: f32(-1000),
     far: f32(1000),
     clearColor: color(0.05, 0.06, 0.09, 1),
+    target: handle<TextureData>(),
     order: i32(0),
     active: bool(true)
   },
@@ -222,6 +225,7 @@ export interface Camera3DBundleOptions {
     | { readonly type: "perspective", readonly fovY?: number, readonly near?: number, readonly far?: number }
     | { readonly type: "orthographic", readonly scale?: number, readonly near?: number, readonly far?: number },
   readonly clearColor?: Color,
+  readonly target?: Handle<TextureData>,
   readonly order?: number,
   readonly active?: boolean,
   readonly bloom?: { readonly intensity?: number, readonly threshold?: number },
@@ -241,6 +245,7 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
       near: proj?.near ?? 0.1,
       far: proj?.far ?? 1000,
       clearColor: options.clearColor ?? Color.linear(0.05, 0.06, 0.09, 1),
+      target: options.target,
       order: options.order ?? 0,
       active: options.active ?? true
     })

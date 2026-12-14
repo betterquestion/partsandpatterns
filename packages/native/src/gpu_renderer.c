@@ -27,6 +27,7 @@ typedef struct PendingMeshDraw {
 } PendingMeshDraw;
 
 typedef struct PendingCameraPass {
+  GpuTexSlot *target;
   bool clear_color_target;
   bool has_shadow_casters;
   float clear_color[4];
@@ -857,6 +858,7 @@ void parts_and_patterns_gpu_shutdown(void) {
   for (int i = 0; i < MAX_GPU_TEXTURES; i++) {
     if (g_gpu.textures[i].in_use) {
       if (g_gpu.textures[i].texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.textures[i].texture);
+      if (g_gpu.textures[i].depth) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.textures[i].depth);
       g_gpu.textures[i].in_use = false;
     }
   }
@@ -953,12 +955,42 @@ bool parts_and_patterns_gpu_upload_texture(
     return false;
   }
   GpuTexSlot *slot = find_tex_slot(tex_id, true);
-  if (!slot || slot->pending) return false;
+  if (!slot || slot->pending || (slot->depth && g_gpu.frame_active)) return false;
   if (!uploads_stage_texture(g_gpu.device, slot, width, height, rgba_pixels)) {
     if (!slot->texture) slot->in_use = false;
     return false;
   }
   return g_gpu.batching || uploads_finish(g_gpu.device, true);
+}
+
+bool parts_and_patterns_gpu_create_render_texture(uint32_t id, uint32_t width, uint32_t height) {
+  if (!id || !width || !height || width > 8192 || height > 8192 || g_gpu.frame_active ||
+      !g_gpu.pbr_hdr_opaque_cull || !g_gpu.pbr_hdr_opaque_double || !g_gpu.pbr_hdr_blend_cull || !g_gpu.pbr_hdr_blend_double) return false;
+  GpuTexSlot *slot = find_tex_slot(id, true);
+  if (!slot || slot->pending) return false;
+  if (!uploads_stage_target(g_gpu.device, slot, width, height, g_gpu.hdr_format, g_gpu.depth_format)) {
+    if (!slot->texture) slot->in_use = false;
+    return false;
+  }
+  return g_gpu.batching || uploads_finish(g_gpu.device, true);
+}
+
+bool parts_and_patterns_gpu_set_camera_target(uint32_t id) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count) return false;
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  if (cam->draw_count) return false;
+  GpuTexSlot *slot = find_tex_slot(id, false);
+  if (!slot || !slot->depth || slot->pending) {
+    // Never let an unavailable target redirect its pass to the window.
+    g_gpu.camera_count--;
+    return false;
+  }
+  cam->target = slot;
+  cam->clear_color_target = true;
+  for (uint32_t i = 0; i + 1 < g_gpu.camera_count; i++) {
+    if (g_gpu.cameras[i].target == slot) cam->clear_color_target = false;
+  }
+  return true;
 }
 
 bool parts_and_patterns_gpu_delete_mesh(uint32_t mesh_id) {
@@ -982,12 +1014,20 @@ bool parts_and_patterns_gpu_delete_texture(uint32_t tex_id) {
   if (!g_gpu.device || tex_id == 0) return false;
   GpuTexSlot *slot = find_tex_slot(tex_id, false);
   if (!slot || slot->pending) return false;
+  if (slot->depth) {
+    for (uint32_t i = 0; i < g_gpu.camera_count; i++) {
+      if (g_gpu.cameras[i].target == slot) return false;
+    }
+  }
   if (g_gpu.frame_active) {
     for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
       if (g_gpu.draws[i].tex_slot == slot) {
         g_gpu.draws[i].tex_slot = NULL;
       }
     }
+  }
+  if (slot->depth) {
+    SDL_ReleaseGPUTexture(g_gpu.device, slot->depth);
   }
   if (slot->texture) SDL_ReleaseGPUTexture(g_gpu.device, slot->texture);
   memset(slot, 0, sizeof(*slot));
@@ -1165,6 +1205,7 @@ void parts_and_patterns_gpu_draw_mesh_ex(
     d->material[14] = 1.0f;
     d->material[15] = 1.0f;
   }
+  if (d->tex_slot && d->tex_slot->depth) d->material[11] += 2.0f;
   cam->draw_count++;
   if (cast_shadows) {
     cam->has_shadow_casters = true;
@@ -1254,6 +1295,7 @@ static void render_camera_meshes(
   uint32_t end_idx = cam->draw_start + cam->draw_count;
   for (uint32_t i = cam->draw_start; i < end_idx; i++) {
     PendingMeshDraw *d = &g_gpu.draws[i];
+    if (cam->target && cam->target == d->tex_slot) continue; // Avoid read/write feedback.
     if ((d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY) != 0) continue;
     GpuMeshSlot *slot = d->mesh_slot;
     if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
@@ -1379,12 +1421,19 @@ void parts_and_patterns_gpu_end_frame(void) {
 
   SDL_GPUTexture *swap_tex = NULL;
   uint32_t swap_w = 0, swap_h = 0;
-  if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g_gpu.window, &swap_tex, &swap_w, &swap_h) || !swap_tex) {
+  uint32_t first_window = UINT32_MAX, last_window = UINT32_MAX;
+  for (uint32_t i = 0; i < g_gpu.camera_count; i++) {
+    if (g_gpu.cameras[i].target) continue;
+    if (first_window == UINT32_MAX) first_window = i;
+    last_window = i;
+  }
+  if (first_window != UINT32_MAX &&
+      (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g_gpu.window, &swap_tex, &swap_w, &swap_h) || !swap_tex)) {
     SDL_CancelGPUCommandBuffer(cmd);
     goto reset_frame;
   }
 
-  if (!ensure_depth_texture(swap_w, swap_h)) {
+  if (swap_tex && !ensure_depth_texture(swap_w, swap_h)) {
     SDL_CancelGPUCommandBuffer(cmd);
     goto reset_frame;
   }
@@ -1455,8 +1504,9 @@ void parts_and_patterns_gpu_end_frame(void) {
 
   for (uint32_t ci = 0; ci < g_gpu.camera_count; ci++) {
     PendingCameraPass *cam = &g_gpu.cameras[ci];
-    bool is_first_cam = (ci == 0);
-    bool is_last_cam = (ci == g_gpu.camera_count - 1);
+    bool is_first_cam = ci == first_window;
+    bool is_last_cam = ci == last_window;
+    if (is_first_cam) cam->clear_color_target = true;
     bool draw_gizmos_now = is_first_cam && upload_gizmo && gizmo_vert_count >= 2 && g_gpu.gizmo_buf;
     bool draw_ui_now = is_last_cam && upload_ui && g_gpu.ui_pipeline && g_gpu.ui_batch_count > 0 && g_gpu.ui_buf;
 
@@ -1511,6 +1561,28 @@ void parts_and_patterns_gpu_end_frame(void) {
     }
 
     if (!shadow_ready) cam->fs_lights[11] = -1.0f;
+
+    // Keep scene color linear. Display transforms belong to the consuming camera.
+    if (cam->target) {
+      SDL_GPUColorTargetInfo color = {
+        .texture = cam->target->texture,
+        .clear_color = { cam->clear_color[0], cam->clear_color[1], cam->clear_color[2], cam->clear_color[3] },
+        .load_op = cam->clear_color_target ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
+        .store_op = SDL_GPU_STOREOP_STORE
+      };
+      SDL_GPUDepthStencilTargetInfo depth = {
+        .texture = cam->target->depth, .clear_depth = 1.0f,
+        .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE
+      };
+      SDL_GPURenderPass *offscreen = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+      if (offscreen) {
+        pp_profile_start_pass(cmd, "RenderTexture");
+        render_camera_meshes(cmd, offscreen, cam, true);
+        SDL_EndGPURenderPass(offscreen);
+        pp_profile_end_pass(cmd);
+      }
+      continue;
+    }
 
     // --- Main Camera Pass (HDR + Bloom pipeline OR direct swapchain pass) ---
     bool use_bloom = cam->post_fx[0] > 0.0001f;

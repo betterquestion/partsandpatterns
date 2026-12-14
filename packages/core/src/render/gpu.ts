@@ -18,6 +18,7 @@ export interface ExtractedColorGrading {
 }
 
 export interface ExtractedCamera {
+  readonly target?: Handle<TextureData>,
   readonly entity?: Entity,
   readonly kind: "3d" | "2d",
   readonly order: number,
@@ -162,6 +163,7 @@ function isValidMeshData(mesh: MeshData): boolean {
 function isValidTextureData(texture: TextureData): boolean {
   if(!Number.isInteger(texture.width) || texture.width <= 0) return false;
   if(!Number.isInteger(texture.height) || texture.height <= 0) return false;
+  if(texture.renderTarget) return texture.width <= 8192 && texture.height <= 8192;
   const byteSize = texture.width * texture.height * 4;
   if(!Number.isSafeInteger(byteSize) || byteSize > 0xffffffff) return false;
   return texture.pixels.length >= byteSize;
@@ -489,6 +491,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
   uploadTexture(handle: Handle<TextureData>, texture: TextureData): boolean {
     if(handle === 0 || !isValidTextureData(texture)) return false;
+    if(texture.renderTarget) return this.gpu.createRenderTexture?.(handle, texture.width, texture.height) ?? false;
     return this.gpu.uploadTexture(handle, texture.width, texture.height, texture.pixels);
   }
 
@@ -552,6 +555,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     for(let ci = 0; ci < passes.length; ci++) {
       const pass = passes[ci]!;
       const cam = pass.camera;
+      if(cam.target && !this.gpu.setCameraTarget) continue;
       const camLayers = (cam.layers ?? 1) >>> 0;
 
       scratchCameraPos[0] = cam.position.x;
@@ -695,6 +699,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         break;
       }
 
+      if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
       this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false);
 
       drawnOpaqueInPass.clear();
@@ -801,6 +806,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
+    if(!frameBegun) return;
     const gizmoVerts = Math.floor(packet.gizmoVertices.length / 7);
     if(gizmoVerts >= 2) {
       this.gpu.drawGizmoLines(packet.gizmoVertices);
