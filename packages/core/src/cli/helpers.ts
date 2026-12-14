@@ -15,6 +15,7 @@ export interface CliArgs {
   readonly vsync: boolean,
   readonly maxFps?: number,
   readonly plugins: string[],
+  readonly profile?: boolean,
   readonly printSummary: boolean,
   readonly watch: boolean
 }
@@ -47,6 +48,7 @@ export function formatHelpText(): string {
     "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
     "  --plugin <path>    Load a native plugin shared library (repeatable)",
     "  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)",
+    "  --profile          Save the last 120 frames to profile.trace.json in the save directory",
     "  --summary          Print JSON diagnostics summary on shutdown",
     "  -h, --help         Show this help"
   ].join("\n");
@@ -91,6 +93,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
   let vsync = true;
   let maxFps: number | undefined;
   let printSummary = false;
+  let profile = false;
   let watchMode = false;
   const plugins: string[] = [];
 
@@ -145,6 +148,9 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       i++;
     } else if(arg === "--watch") {
       watchMode = true;
+    } else if(arg === "--profile") {
+      if(command === "build") throw new CliUsageError("--profile is available with run or dev");
+      profile = true;
     } else if(arg === "--summary") {
       printSummary = true;
     } else {
@@ -167,6 +173,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       vsync,
       maxFps,
       plugins,
+      profile,
       printSummary,
       watch: watchMode
     }
@@ -245,6 +252,7 @@ export interface BootstrapSourceOptions {
   readonly appImport: string,
   readonly diagImport: string,
   readonly renderImport: string,
+  readonly profile?: boolean,
   readonly printSummary: boolean
 }
 
@@ -252,7 +260,7 @@ export function createBootstrapSource(options: BootstrapSourceOptions): string {
   const invalidEntryMessage = `Invalid partsandpatterns entrypoint (${options.entryRel}): module must default-export a Game instance created with createGame().`;
   return `import * as entryModule from ${JSON.stringify(options.entryAbs)};
 import { mountNativeApp } from ${JSON.stringify(options.appImport)};
-import { Diagnostics } from ${JSON.stringify(options.diagImport)};
+import { Diagnostics, Profiler } from ${JSON.stringify(options.diagImport)};
 import { RenderBackendResource } from ${JSON.stringify(options.renderImport)};
 
 const game = entryModule.default;
@@ -262,7 +270,19 @@ if(!game || typeof game !== "object" || typeof game.start !== "function" || type
   );
 }
 
+${options.profile ? "game.use(Profiler);" : ""}
 const hooks = mountNativeApp(game);
+${options.profile ? `
+const shutdown = hooks.onShutdown;
+hooks.onShutdown = () => {
+  try {
+    hooks.getActiveGame().frameObserver.saveTrace();
+    console.log("[partsandpatterns] Saved profile.trace.json in the save directory");
+  } finally {
+    shutdown();
+  }
+};
+` : ""}
 ${options.printSummary ? `
 const origShutdown = hooks.onShutdown;
 let framesRun = 0;

@@ -255,6 +255,7 @@ async function main(): Promise<void> {
     appImport,
     diagImport,
     renderImport,
+    profile: args.profile,
     printSummary: args.printSummary
   });
 
@@ -399,6 +400,7 @@ async function main(): Promise<void> {
       `import "./__partsandpatterns_reload_reset.ts";
 import * as nextEntry from ${JSON.stringify(entryAbs)};
 const nextGame = nextEntry.default;
+${args.profile ? "import { Profiler } from \"partsandpatterns/diagnostics\"; nextGame.use(Profiler);" : ""}
 if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndPatternsApp.onHotReload === "function") {
   const forceReset = Boolean(globalThis.__partsandpatternsDevRegistry && globalThis.__partsandpatternsDevRegistry.needsFullReset);
   const res = globalThis.__partsAndPatternsApp.onHotReload(nextGame, { forceReset });

@@ -60,6 +60,14 @@ interface StoredSetConfig {
   readonly conditions: RunCondition[]
 }
 
+/** Optional instrumentation supplied by the diagnostics package. Times are milliseconds. */
+export interface FrameObserver {
+  beginFrame(): void,
+  now(): number,
+  record(kind: "schedule" | "system" | "render", name: string, start: number): void,
+  endFrame(): void
+}
+
 export interface GameOptions {
   readonly fixedDt?: number,
   readonly maxFrameDelta?: number,
@@ -683,6 +691,16 @@ export class Game {
     return this;
   }
 
+  private observer?: FrameObserver;
+
+  get frameObserver() {
+    return this.observer;
+  }
+
+  setFrameObserver(observer?: FrameObserver) {
+    this.observer = observer;
+  }
+
   frame(elapsedSeconds: number): void {
     if(!this.started) {
       throw new Error("game.frame() called before game.start()");
@@ -691,6 +709,17 @@ export class Game {
       return;
     }
 
+    const observer = this.observer;
+    if(!observer) return this.advanceFrame(elapsedSeconds);
+    observer.beginFrame();
+    try {
+      this.advanceFrame(elapsedSeconds);
+    } finally {
+      observer.endFrame();
+    }
+  }
+
+  private advanceFrame(elapsedSeconds: number) {
     const safeDelta = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? elapsedSeconds : 0;
     const clamped = Math.min(safeDelta, this.maxFrameDelta);
     const real = this.world.requireResource(RealTime);
@@ -830,33 +859,42 @@ export class Game {
     const compiled = this.compiledSchedules.get(schedule);
     if(!compiled || compiled.length === 0) return;
 
-    for(let i = 0; i < compiled.length; i++) {
-      if(this.pausedOnError) return;
-      const sys = compiled[i]!;
+    const observer = this.observer;
+    const scheduleStart = observer?.now();
+    try {
+      for(let i = 0; i < compiled.length; i++) {
+        if(this.pausedOnError) return;
+        const sys = compiled[i]!;
 
-      let shouldRun = true;
-      for(let c = 0; c < sys.conditions.length; c++) {
-        if(!sys.conditions[c]!(this.world)) {
-          shouldRun = false;
-          break;
+        let shouldRun = true;
+        for(let c = 0; c < sys.conditions.length; c++) {
+          if(!sys.conditions[c]!(this.world)) {
+            shouldRun = false;
+            break;
+          }
         }
+        if(!shouldRun) continue;
+
+        this.world.advanceTick();
+        const tickAtStart = this.world.changeTick;
+
+        const start = observer?.now();
+        try {
+          sys.def.run(sys.resolvedParams);
+        } catch (err) {
+          this.handleRuntimeError(err, { kind: "system", name: sys.def.name, schedule });
+        } finally {
+          if(start !== undefined) observer!.record("system", sys.def.name, start);
+        }
+
+        for(let q = 0; q < sys.queries.length; q++) {
+          sys.queries[q]!._setLastRunTick(tickAtStart);
+        }
+
+        this.flushCommands(schedule);
       }
-      if(!shouldRun) continue;
-
-      this.world.advanceTick();
-      const tickAtStart = this.world.changeTick;
-
-      try {
-        sys.def.run(sys.resolvedParams);
-      } catch (err) {
-        this.handleRuntimeError(err, { kind: "system", name: sys.def.name, schedule });
-      }
-
-      for(let q = 0; q < sys.queries.length; q++) {
-        sys.queries[q]!._setLastRunTick(tickAtStart);
-      }
-
-      this.flushCommands(schedule);
+    } finally {
+      if(scheduleStart !== undefined) observer!.record("schedule", schedule, scheduleStart);
     }
   }
 
