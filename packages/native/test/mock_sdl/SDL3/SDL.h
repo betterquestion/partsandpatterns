@@ -122,7 +122,8 @@ typedef enum SDL_GPULoadOp {
 
 typedef enum SDL_GPUStoreOp {
   SDL_GPU_STOREOP_STORE = 1,
-  SDL_GPU_STOREOP_DONT_CARE = 2
+  SDL_GPU_STOREOP_DONT_CARE = 2,
+  SDL_GPU_STOREOP_RESOLVE = 3
 } SDL_GPUStoreOp;
 
 typedef enum SDL_GPUIndexElementSize {
@@ -153,7 +154,11 @@ typedef struct SDL_GPUShaderCreateInfo {
   uint32_t num_samplers;
 } SDL_GPUShaderCreateInfo;
 
+typedef struct { float x, y, w, h, min_depth, max_depth; } SDL_GPUViewport;
+typedef struct { int x, y, w, h; } SDL_Rect;
+typedef enum { SDL_GPU_SAMPLECOUNT_1, SDL_GPU_SAMPLECOUNT_2, SDL_GPU_SAMPLECOUNT_4 } SDL_GPUSampleCount;
 typedef struct SDL_GPUTextureCreateInfo {
+  SDL_GPUSampleCount sample_count;
   SDL_GPUTextureType type;
   SDL_GPUTextureFormat format;
   SDL_GPUTextureUsageFlags usage;
@@ -228,6 +233,7 @@ typedef struct SDL_GPUGraphicsPipelineTargetInfo {
 } SDL_GPUGraphicsPipelineTargetInfo;
 
 typedef struct SDL_GPUGraphicsPipelineCreateInfo {
+  struct { SDL_GPUSampleCount sample_count; } multisample_state;
   SDL_GPUShader *vertex_shader;
   SDL_GPUShader *fragment_shader;
   SDL_GPUVertexInputState vertex_input_state;
@@ -261,6 +267,7 @@ typedef struct SDL_GPUTextureRegion {
 } SDL_GPUTextureRegion;
 
 typedef struct SDL_GPUColorTargetInfo {
+  SDL_GPUTexture *resolve_texture;
   SDL_GPUTexture *texture;
   SDL_FColor clear_color;
   SDL_GPULoadOp load_op;
@@ -284,6 +291,9 @@ SDL_GPUDevice *SDL_CreateGPUDevice(SDL_GPUShaderFormat format_flags, bool debug_
 void SDL_DestroyGPUDevice(SDL_GPUDevice *device);
 bool SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device, SDL_Window *window);
 void SDL_ReleaseWindowFromGPUDevice(SDL_GPUDevice *device, SDL_Window *window);
+void SDL_SetGPUViewport(SDL_GPURenderPass *, const SDL_GPUViewport *);
+void SDL_SetGPUScissor(SDL_GPURenderPass *, const SDL_Rect *);
+bool SDL_GPUTextureSupportsSampleCount(SDL_GPUDevice *, SDL_GPUTextureFormat, SDL_GPUSampleCount);
 bool SDL_GPUTextureSupportsFormat(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage);
 SDL_GPUTextureFormat SDL_GetGPUSwapchainTextureFormat(SDL_GPUDevice *device, SDL_Window *window);
 bool SDL_WindowSupportsGPUPresentMode(SDL_GPUDevice *device, SDL_Window *window, SDL_GPUPresentMode present_mode);

@@ -12,7 +12,7 @@ Gameplay code describes **what** exists in the world via ECS components; `Render
   - Custom plugin effects attach directly as components (`CustomBlur(...)`) with `requires: [Camera3D]`.
 - **3D Meshes:** `Mesh3D`, `MeshMaterial`, `CastShadows`, `ReceiveShadows`, `Visibility` / `InheritedVisibility`, `RenderLayers`.
 - **2D Sprites:** `Sprite` (texture handle, optional atlas rect, anchor, flipX/Y, color tint), `Tilemap` (chunked batched layers), automatically Z-sorted by `GlobalTransform.z`.
-- **Lights:** `DirectionalLight` (with shadow maps), `PointLight`, `SpotLight`, and `AmbientLight` resource.
+- **Lights:** `DirectionalLight`, `PointLight` and `SpotLight` with optional shadows, plus the `AmbientLight` resource.
 
 ### Staged Render Pipeline
 ```mermaid
@@ -152,7 +152,7 @@ commands.spawn(camera3D({
 }));
 ```
 
-The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for a softer highlight roll-off or add `Fxaa()` to a camera for edge smoothing. Each option enables the HDR composite independently. The bloom blur runs only for positive bloom intensity. UI and gizmos are composited afterwards.
+The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for a softer highlight roll-off or add `Fxaa()` to a camera for edge smoothing. Each option enables the HDR composite independently. The bloom blur runs only for positive bloom intensity. UI is composited afterwards.
 
 The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).
 
@@ -160,6 +160,37 @@ The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://
 
 `StandardMaterial` and glTF scenes share the same texture bindings. Base color and emission are decoded from sRGB. Roughness multiplies green, metallic multiplies blue, and occlusion uses red to attenuate indirect light. Normal maps use a tangent frame derived from position and UV gradients, with geometric normals for degenerate UVs. Use `normalScale` for bump strength and `occlusionStrength` for occlusion. Set the metallic and emissive factors above zero when using those maps.
 
-`alphaMode: "mask"` discards fragments below `alphaCutoff` (default 0.5) in both the surface and directional shadow passes. `"opaque"` ignores coverage, and `"blend"` retains transparency without writing depth.
+`alphaMode: "mask"` discards fragments below `alphaCutoff` (default 0.5) in both the surface and shadow passes. `"opaque"` ignores coverage, and `"blend"` retains transparency without writing depth.
 
 Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/maps --width 960 --height 640` and press Space. The four spheres demonstrate normal, metallic/roughness, occlusion and emission maps from left to right. The foreground card switches between solid and masked.
+
+### Environment lighting
+
+Use `bakeEnvironment` from `partsandpatterns/render` to create a reusable texture. This example assumes `faces` contains six decoded square sRGB images of equal size, ordered +X, −X, +Y, −Y, +Z, −Z. The side faces have +Y at the top. The +Y and −Y faces have −Z and +Z at the top respectively.
+
+```ts
+const environment = assets.add(Texture, bakeEnvironment(faces));
+world.spawn(...camera3D({
+  environment,
+  environmentIntensity: 0.85,
+  skybox: true,
+  shadowDistance: 90,
+  msaa: true
+}));
+```
+
+Alternatively pass a function `(x, y, z) => [red, green, blue]` receiving a unit direction and returning linear radiance. The optional second argument sets the sky face size from 8 to 128 texels, defaulting to 32. Bake once during loading or save the resulting width, height and RGBA bytes for reuse. The synchronous CPU cost grows with the square of the face size.
+
+The texture packs the six sky faces, four additional GGX roughness levels, diffuse irradiance divided by π and a split-sum BRDF lookup table. Radiance is square-root encoded up to 16 per channel. `StandardMaterial` applies ambient occlusion to both diffuse and specular environment light. Set `skybox: false` to keep the lighting with a plain background. The ambient resource is additive, so reduce its brightness if the sky already supplies enough fill light.
+
+### Shadow atlas and multisampling
+
+Enable `shadows: true` on a light, add `CastShadows()` to occluders and `ReceiveShadows()` to shaded meshes. Each camera selects the first eligible shadow-casting light of each type on its layers. Other lights still contribute direct illumination. A shared 2048×2048 depth atlas holds up to ten views.
+
+- Directional light uses three camera-fitted cascades. The last ends at the nearer of the camera far plane and `shadowDistance` (default 120 world units).
+- Point light uses six 90° faces. Spot light uses a perspective projection fitted to its cone. A shadowed spot needs an outer half-angle strictly between zero and π/2. Both local lights need a positive range.
+- Each view redraws the casters, including offscreen meshes. Alpha masks apply in every view. The renderer clamps the 3×3 depth comparison filter to its tile.
+
+`Camera2D`, `Camera3D` and `camera3D` accept `msaa: true` to request four samples per pixel. The renderer resolves linear color before the post-processing chain or before another camera samples a render texture. Unsupported devices, allocation failures and passes that must load an existing offscreen color attachment use single sampling. UI is drawn after the resolve. Depth-tested gizmos draw into the multisample pass when enabled.
+
+Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/lighting --width 860 --height 520`. Press E for the environment, B to hide the sky, M for MSAA and S for shadows. Space cycles through directional, point, spot, combined and environment-only lighting. Escape exits.

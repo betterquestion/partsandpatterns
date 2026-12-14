@@ -101,6 +101,11 @@ const BaseCamera3D = Component.Struct(
     orthoScale: f32(10),
     clearColor: color(0.05, 0.06, 0.09, 1),
     target: handle<TextureData>(),
+    msaa: bool(false),
+    environment: handle<TextureData>(),
+    environmentIntensity: f32(1),
+    skybox: bool(true),
+    shadowDistance: f32(120),
     order: i32(0),
     active: bool(true)
   },
@@ -156,6 +161,7 @@ const BaseCamera2D = Component.Struct(
     far: f32(1000),
     clearColor: color(0.05, 0.06, 0.09, 1),
     target: handle<TextureData>(),
+    msaa: bool(false),
     order: i32(0),
     active: bool(true)
   },
@@ -231,6 +237,11 @@ export interface Camera3DBundleOptions {
   readonly bloom?: { readonly intensity?: number, readonly threshold?: number },
   readonly colorGrading?: { readonly exposure?: number, readonly saturation?: number },
   readonly fxaa?: boolean,
+  readonly msaa?: boolean,
+  readonly environment?: Handle<TextureData>,
+  readonly environmentIntensity?: number,
+  readonly skybox?: boolean,
+  readonly shadowDistance?: number,
   readonly tonemapping?: TonemappingMode
 }
 
@@ -246,6 +257,11 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
       far: proj?.far ?? 1000,
       clearColor: options.clearColor ?? Color.linear(0.05, 0.06, 0.09, 1),
       target: options.target,
+      msaa: options.msaa ?? false,
+      environment: options.environment,
+      environmentIntensity: options.environmentIntensity ?? 1,
+      skybox: options.skybox ?? true,
+      shadowDistance: options.shadowDistance ?? 120,
       order: options.order ?? 0,
       active: options.active ?? true
     })

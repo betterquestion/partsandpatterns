@@ -156,6 +156,8 @@ Normal builds use the checked-in shader variants after checking the source and o
 
 Mesh textures repeat and use mipmaps with trilinear filtering and 4× anisotropy. Atlas sprites clamp to their region's texel centers at level zero to avoid neighboring tiles bleeding in. UI uses nearest filtering. Per-camera shadows use a sampled depth attachment and skip the pass without casters.
 
+See [environment lighting, shadow maps and MSAA](./.docs/rendering-and-subsystems.md#environment-lighting) for a camera setup and an interactive lighting demo.
+
 ### Exporting a game
 
 From a game project, run **`bun run partsandpatterns build`**. Ship the contents of `dist/` together. The executable contains the game JavaScript and launch settings. Assets live in `data/game-000.pak` by default, with more files as needed. Projects with native plugins also get a `plugins/` folder. Players can launch the executable from any working directory without Bun, Node or game sources. They still need the host platform's system libraries and graphics driver.

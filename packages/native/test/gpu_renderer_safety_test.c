@@ -8,8 +8,8 @@
 #include "../src/gpu_renderer.c"
 
 void pp_release_programs(void) {}
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, const float *vp, const float *model) {
-  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)vp; (void)model;
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model) {
+  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)msaa; (void)vp; (void)model;
   return false;
 }
 
@@ -114,6 +114,18 @@ SDL_GPUDevice *SDL_CreateGPUDevice(SDL_GPUShaderFormat format_flags, bool debug_
 void SDL_DestroyGPUDevice(SDL_GPUDevice *device) { free(device); }
 bool SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; return true; }
 void SDL_ReleaseWindowFromGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; }
+static int viewports;
+void SDL_SetGPUViewport(SDL_GPURenderPass *pass, const SDL_GPUViewport *viewport) {
+  assert(pass && viewport->w > 0 && viewport->x + viewport->w <= SHADOW_MAP_SIZE);
+  viewports++;
+}
+void SDL_SetGPUScissor(SDL_GPURenderPass *pass, const SDL_Rect *rect) {
+  assert(pass && rect->y >= 0 && rect->y + rect->h <= SHADOW_MAP_SIZE);
+}
+bool SDL_GPUTextureSupportsSampleCount(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUSampleCount count) {
+  (void)device; (void)format;
+  return count == SDL_GPU_SAMPLECOUNT_4;
+}
 bool SDL_GPUTextureSupportsFormat(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
   (void)device; (void)type;
   if (usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
@@ -640,6 +652,26 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
     assert(g_mock.bound_pipelines[0] == g_gpu.pbr_hdr_opaque_cull);
     assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
   }
+  // Verify the full atlas and resolve path with a single caster.
+  lights208[211] = 1;
+  lights208[228] = 10;
+  viewports = 0;
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, 0u);
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(viewports == 10 && g_mock.draw_indexed_calls == 11);
+  assert(g_mock.bound_pipelines[10] == g_gpu.ms_pbr[0]);
+  assert(g_gpu.ms_color && g_gpu.ms_depth);
+  SDL_GPUTexture *old_ms = g_gpu.ms_color;
+  SDL_GPUColorTargetInfo color = { .load_op = SDL_GPU_LOADOP_CLEAR };
+  SDL_GPUDepthStencilTargetInfo depth = {0};
+  g_mock.fail_create_texture_at = 2;
+  assert(!attach_msaa(111, 113, &color, &depth));
+  assert(g_gpu.ms_color == old_ms && !color.texture && !depth.texture);
+  assert(attach_msaa(111, 113, &color, &depth));
+  assert(color.store_op == SDL_GPU_STOREOP_RESOLVE && depth.texture == g_gpu.ms_depth);
+  lights208[211] = lights208[228] = 0;
   // Camera 0 (clear=true, direct): opaque single, opaque double, blend single, blend double, shadow-only
   assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
   parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, 0u);

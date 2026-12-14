@@ -8,7 +8,7 @@ typedef struct {
   uint32_t id, textures, inputs, outputs, uniform_bytes, sizes[8];
   SDL_GPUShader *vertex, *fragment;
   SDL_GPUComputePipeline *compute;
-  SDL_GPUGraphicsPipeline *pipelines[2][32];
+  SDL_GPUGraphicsPipeline *pipelines[3][32];
 } Program;
 
 typedef struct {
@@ -32,7 +32,7 @@ static Storage *buffer_for(uint32_t id) {
 
 static void release(Program *p) {
   SDL_GPUDevice *device = pp_gpu_device();
-  for (unsigned i = 0; i < 2; i++) {
+  for (unsigned i = 0; i < 3; i++) {
     for (unsigned j = 0; j < 32; j++) {
       if (p->pipelines[i][j]) SDL_ReleaseGPUGraphicsPipeline(device, p->pipelines[i][j]);
     }
@@ -218,13 +218,13 @@ bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t
   return SDL_SubmitGPUCommandBuffer(cmd);
 }
 
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, const float *vp, const float *model) {
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model) {
   const uint32_t *s = draw->slots;
   Program *p = program_for(s[0]);
   Resources r = {0};
   if (!p || p->compute || p->textures != s[1] || p->inputs != s[2] || p->uniform_bytes > draw->length || !resolve(p, s, &r)) return false;
-  SDL_GPUGraphicsPipeline **pipe = &p->pipelines[hdr][s[7]];
-  if (!*pipe) *pipe = pp_gpu_pipeline(p->vertex, p->fragment, hdr, s[7]);
+  SDL_GPUGraphicsPipeline **pipe = &p->pipelines[msaa ? 2 : hdr][s[7]];
+  if (!*pipe) *pipe = pp_gpu_pipeline(p->vertex, p->fragment, hdr, s[7], msaa);
   if (!*pipe) return false;
   SDL_BindGPUGraphicsPipeline(pass, *pipe);
   SDL_PushGPUVertexUniformData(cmd, 0, vp, 64);
