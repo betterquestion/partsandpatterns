@@ -1,0 +1,103 @@
+import { defineAssetType } from "../assets/index.ts";
+import type { Handle } from "../ecs/index.ts";
+import type { NativeHostGpuBinding } from "../platform/index.ts";
+import type { RenderNode } from "./graph.ts";
+import type { TextureData } from "./mesh.ts";
+
+type Bytecode = Record<"spirv" | "msl" | "dxil", readonly number[]>;
+
+export interface ShaderData {
+  readonly kind: "graphics" | "compute",
+  readonly code: Bytecode,
+  readonly vertex?: Bytecode,
+  readonly uniformBytes: number,
+  readonly threads: readonly number[],
+  readonly textures: number,
+  readonly inputs: readonly number[],
+  readonly outputs: readonly number[]
+}
+
+export const Shader = defineAssetType<ShaderData>("Shader");
+export const StorageBuffer = defineAssetType<Uint8Array>("StorageBuffer");
+
+export interface ShaderBindings {
+  readonly shader: Handle<ShaderData>,
+  readonly uniforms?: Uint8Array | Float32Array | Uint32Array,
+  readonly textures?: ReadonlyArray<{ texture: Handle<TextureData>, sampler?: "repeat" | "clamp" | "nearest" }>,
+  readonly inputs?: ReadonlyArray<Handle<Uint8Array>>
+}
+
+export interface CustomMaterialOptions extends ShaderBindings {
+  readonly blend?: "opaque" | "alpha",
+  readonly cull?: "none" | "back" | "front",
+  readonly depthTest?: boolean,
+  readonly depthWrite?: boolean
+}
+
+export interface ComputePassOptions extends ShaderBindings {
+  readonly name: string,
+  readonly before?: readonly string[],
+  readonly after?: readonly string[],
+  readonly outputs: ReadonlyArray<Handle<Uint8Array>>,
+  readonly groups: readonly [number, number, number]
+}
+
+export function ComputePass(options: ComputePassOptions): RenderNode {
+  if(options.groups.length !== 3 || options.groups.some(v => !Number.isInteger(v) || v <= 0 || v > 65535)) throw new RangeError("Invalid compute workgroup count");
+  const buffers = [...(options.inputs ?? []), ...options.outputs];
+  if(new Set(buffers).size !== buffers.length) throw new Error("Duplicate compute buffer binding");
+  return {
+    name: options.name,
+    before: options.before ?? (options.after?.includes("SubmitFrame") ? [] : ["SubmitFrame"]),
+    after: options.after,
+    run(_packet, backend) {
+      backend.dispatchCompute?.(options);
+    }
+  };
+}
+
+const empty = new Uint8Array();
+
+export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: ShaderData) {
+  const format = gpu.shaderFormat?.();
+  if(!format || !gpu.uploadShader) return false;
+  const info = new Uint32Array([
+    id,
+    Number(shader.kind === "compute"),
+    shader.textures,
+    shader.inputs.length,
+    shader.outputs.length,
+    shader.uniformBytes,
+    ...shader.threads,
+    ...shader.inputs,
+    ...shader.outputs
+  ]);
+  return gpu.uploadShader(info, new Uint8Array(shader.code[format]), shader.vertex ? new Uint8Array(shader.vertex[format]) : empty);
+}
+
+/** Shared draw and dispatch layout. Native code copies all data before returning. */
+export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOptions | ComputePassOptions, mesh = 0, model?: Float32Array) {
+  const textures = binding.textures ?? [];
+  const inputs = binding.inputs ?? [];
+  const compute = "groups" in binding;
+  const outputs = compute ? binding.outputs : [];
+  const slots = new Uint32Array(9 + textures.length + inputs.length + outputs.length);
+  slots.set([binding.shader, textures.length, inputs.length, outputs.length]);
+  if(compute) slots.set(binding.groups, 6);
+  else {
+    slots[6] = mesh;
+    const blend = binding.blend === "alpha";
+    const cull = binding.cull === "none" ? 2 : binding.cull === "front" ? 4 : 0;
+    slots[7] = Number(blend) | cull | (binding.depthTest === false ? 8 : 0) | ((binding.depthWrite ?? !blend) ? 16 : 0);
+  }
+  for(const [i, { texture, sampler }] of textures.entries()) {
+    if(sampler === "nearest") slots[4] = slots[4]! | (1 << i);
+    if(sampler === "clamp") slots[5] = slots[5]! | (1 << i);
+    slots[9 + i] = texture;
+  }
+  slots.set(inputs, 9 + textures.length);
+  slots.set(outputs, 9 + textures.length + inputs.length);
+  const data = binding.uniforms;
+  const bytes = data ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : empty;
+  return model ? gpu.drawCustom?.(slots, bytes, model) : gpu.dispatchCompute?.(slots, bytes);
+}

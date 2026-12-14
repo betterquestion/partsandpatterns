@@ -40,7 +40,7 @@ Stay inside the **SDL3 ecosystem** wherever an official satellite exists (simpli
 | Domain | Library | Role |
 | :--- | :--- | :--- |
 | Windowing, Input, Gamepad, GPU, Base I/O | **SDL3** | Core OS/hardware abstraction (`SDL_GPU`, `SDL_AppCallbacks`) |
-| Shader Cross-Compilation | **SDL3_shadercross** + **naga** (build-time) | WGSL → SPIR-V / MSL / DXIL / HLSL |
+| Shader Cross-Compilation | `naga`, `glslangValidator`, `spirv-cross`, `dxc` (build-time) | WGSL → SPIR-V / MSL / DXIL / HLSL |
 | Image Decoding | **SDL3_image** | PNG, JPEG, WebP, AVIF |
 | Typography / Text Shaping | **SDL3_ttf** | FreeType + HarfBuzz (kerning, Unicode, RTL) |
 | Audio Mixing & Codecs | **SDL3_mixer** | WAV/OGG/MP3, tracks, buses, spatial effects |
@@ -118,7 +118,7 @@ Designed into the dev workflow from day one:
 ```text
 my-game/
 ├── partsandpatterns.config.ts   # Window defaults, native plugins, target profiles
-├── assets/            # Source assets (PNG, GLB, TTF, OGG, WGSL shaders)
+├── assets/            # Source assets (PNG, GLB, TTF, OGG)
 ├── src/
 │   └── main.ts        # Default-exports a configured `Game`
 └── dist/              # Build output (game executable, data/*.pak and optional plugins/)

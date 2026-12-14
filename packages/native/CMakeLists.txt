@@ -123,6 +123,7 @@ add_executable(partsandpatterns-host
   src/js_bindings_fs.c
   src/js_bindings_http.c
   src/js_bindings_gpu.c
+  src/js_bindings_programs.c
   src/js_bindings_image.c
   src/js_bindings_gltf.c
   src/js_bindings_audio.c
@@ -137,6 +138,7 @@ add_library(host-services STATIC
   src/asset_packs.c
   src/audio_mixer.c
   src/gpu_renderer.c
+  src/gpu_programs.c
   src/gpu_uploads.c
   src/gltf_loader.c
   src/plugin_loader.c

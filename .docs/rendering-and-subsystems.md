@@ -21,7 +21,7 @@ flowchart LR
     Prepare --> Graph["Render Graph<br/>Shadow -> Opaque 3D -> Transparent 3D<br/>-> 2D Sprites -> Post -> UI -> Gizmos -> Present"]
 ```
 - **Mutable Materials:** `Material` assets live in `Assets(Material)`. Mutating a material's parameters marks it dirty and re-uploads uniforms in `Prepare` without recreating handles.
-- **Render callbacks.** Register a `RenderNode` to run game code before or after frame submission. Custom GPU passes are planned.
+- **Render callbacks.** Register a `RenderNode` to run game code before or after frame submission. Use a `ComputePass` to dispatch work on the GPU or a `CustomMaterial` to sample another camera’s output.
 
 ### Render dependencies
 
@@ -51,12 +51,48 @@ Both cameras and the `camera3D` bundle accept a texture handle. Leave it unset f
 Removing the texture releases both attachments. A camera with a stale or ordinary texture handle is skipped. Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/targets --width 720 --height 520` and press Space to switch meshes. The thumbnail shows the 2D pattern used by the 3D camera, whose output appears on the large sprite.
 
 ### WGSL Shader Pipeline
-- **Canonical language:** **WGSL** (`.wgsl` files).
-- **Compilation:** Dev and build tooling invoke `naga` + `SDL3_shadercross` on the developer's machine to emit target-native bytecode:
-  - **SPIR-V** (Linux, Windows/Vulkan, Android, Switch)
-  - **MSL** (macOS, iOS)
-  - **DXIL / HLSL** (Windows/D3D12, Xbox)
-- Game bundles ship precompiled shader bytecode + reflection metadata (uniform bindings, samplers, vertex layout)—no shader compiler is required on target devices.
+Import a graphics shader from a `.wgsl` file or a compute shader from a `.compute.wgsl` file in the game source tree. Install Naga 31.0.1, `glslangValidator`, `spirv-cross` and `dxc` on the developer PATH. The CLI compiles imported shaders during run, dev and build. The game ships SPIR-V, Metal source and DXIL with reflection metadata and selects the format at runtime. Players need no shader tools. During development, editing an imported shader under `src/` triggers a world reset on successful recompilation. A failed compilation leaves the running game intact.
+
+```ts
+import ridges from "./ridges.compute.wgsl";
+import sunset from "./sunset.wgsl";
+import { AssetServer } from "partsandpatterns/assets";
+import {
+  ComputePass, CustomMaterial, Material, RenderGraphResource, Shader, StorageBuffer
+} from "partsandpatterns/render";
+
+const assets = world.requireResource(AssetServer);
+const height = assets.add(StorageBuffer, new Uint8Array(512 * 16));
+const phase = assets.add(StorageBuffer, new Uint8Array(new Float32Array([0.3, 1.2, 3, 4]).buffer));
+world.requireResource(RenderGraphResource).addNode(ComputePass({
+  name: "Ridges",
+  shader: assets.add(Shader, ridges),
+  inputs: [phase],
+  outputs: [height],
+  uniforms: new Float32Array([0, 0.082, 0, 0]),
+  groups: [16, 1, 1]
+}));
+const material = assets.add(Material, CustomMaterial({
+  shader: assets.add(Shader, sunset),
+  inputs: [height],
+  textures: [{ texture: sky, sampler: "clamp" }],
+  uniforms: new Float32Array([1, 1, 1, 1]),
+  cull: "none",
+  depthWrite: false
+}));
+```
+
+Use the returned material handle on `MeshMaterial`. For the complete [runnable scene](../packages/core/test/fixtures/shaders/src/main.ts), including the sky gradient texture, run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/shaders --width 800 --height 530`. Press Space to change the terrain, P to toggle a second camera pass that pixelates the landscape and swaps red and blue, and Escape to quit.
+
+| Stage | Entry | WGSL contract |
+| --- | --- | --- |
+| Vertex | `vs_main` | Position, normal and UV at locations 0, 1 and 2. Use group 1 bindings 0 and 1 for view-projection and model matrices (`mat4x4<f32>`). |
+| Fragment | `fs_main` | Group 2 contains sampled 2D textures followed by read-only storage buffers. Group 3 binding 0 holds optional uniform data. Write a color at location 0. |
+| Compute | `cs_main` | Group 0 contains sampled 2D textures followed by read-only storage buffers. Group 1 contains read-write storage buffers. Group 2 binding 0 holds optional uniform data. |
+
+Start each group at binding zero and use consecutive slots. Place WGSL sampler declarations after the texture and buffer declarations in the same group. Each sampled texture has one sampler, selected by `"repeat"`, `"clamp"` or `"nearest"`. Each pass accepts up to four textures, four input buffers, four output buffers and one uniform block up to 4096 bytes. Match the uniform byte layout to WGSL, including alignment and padding. Use a nonempty multiple of four bytes for storage buffers. Size dynamic arrays for every invocation and guard the last workgroup if needed. Inputs and outputs must use distinct handles.
+
+`ComputePass` runs before `SubmitFrame` by default. Use named `before` and `after` edges to order passes. Outputs remain on the GPU until re-upload or removal. The headless backend skips GPU execution. Custom materials support opaque or alpha blending, front/back/no culling and depth testing and writing. They control their own lighting and do not participate in the built-in shadow pass. Write linear color when rendering to an HDR attachment and display color when rendering directly to the window.
 
 ---
 
