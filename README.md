@@ -107,6 +107,7 @@ flowchart TD
     diag --> app
     diag --> time
     diag --> render
+    diag --> platform
 ```
 
 *(Note: `cli` provides the `partsandpatterns` CLI binary and the `partsandpatterns/config` subpath export. Transitive `ecs`/`math` edges permitted by `ALLOWED_DEPS` in `scripts/check-boundaries.ts` are omitted where implied by `app` for readability.)*
@@ -234,3 +235,13 @@ export default createGame()
 - **No visual GUI editor in M1–M4:** Focus on code-first ergonomics, `Gizmos`, `Diagnostics`, and hot-reload first; an editor belongs in `@partsandpatterns/editor` later.
 - **No Web/WebGPU backend until desktop stabilizes:** Keep `partsandpatterns/platform` backend-agnostic so a web target remains possible, without blocking desktop delivery.
 - **No hand-authored SPIR-V/MSL/DXIL:** All shaders are authored in WGSL and compiled by the toolchain.
+
+## Debugging and profiling
+
+`partsandpatterns run` and `dev` translate QuickJS stack frames on stderr back to TypeScript locations. Unmapped frames keep their generated locations.
+
+Run `partsandpatterns run --profile --frames 300` in a game project to save the last 120 frames on normal shutdown. Open `.partsandpatterns-save/profile.trace.json` in Perfetto. A configured save directory overrides that location. The file is replaced on the next capture. A full hot-reload reset starts a fresh history.
+
+For programmatic capture, import `Profiler` from `partsandpatterns/diagnostics`, create `const profiler = new Profiler({ history: 240 })` and call `game.use(profiler)` before startup. Read `profiler.latest`, `profiler.snapshot()` or `profiler.toTrace()`. Profiling is off by default. Frames record elapsed CPU wall time inside Game.frame, including waits. Schedules include systems and command flushing. Render nodes measure CPU submission. Nested spans overlap, so avoid summing them. Each frame keeps up to 2,048 spans by default and reports dropped spans.
+
+The snapshot and trace include current ECS archetype counts, capacity and allocated bytes for entity IDs, change ticks and typed fields. Managed slots are counted separately because their JavaScript objects vary in size.

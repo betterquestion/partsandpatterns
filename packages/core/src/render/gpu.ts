@@ -1,3 +1,4 @@
+import type { FrameObserver } from "../app/index.ts";
 import { defineResource, type Handle } from "../ecs/index.ts";
 import { Mat4, Vec3, type Color, type Vec2, type Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
@@ -170,9 +171,15 @@ export class RenderGraph {
     return this.nodes.map(n => n.name);
   }
 
-  execute(packet: RenderFramePacket, backend: RenderBackend, stats: RenderStatsData): void {
+  execute(packet: RenderFramePacket, backend: RenderBackend, stats: RenderStatsData, observer?: FrameObserver): void {
     for(let i = 0; i < this.nodes.length; i++) {
-      this.nodes[i]!.run(packet, backend, stats);
+      const node = this.nodes[i]!;
+      const start = observer?.now();
+      try {
+        node.run(packet, backend, stats);
+      } finally {
+        if(start !== undefined) observer!.record("render", node.name, start);
+      }
     }
   }
 }

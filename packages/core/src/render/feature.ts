@@ -713,7 +713,7 @@ export class RenderFeature extends Feature {
             uiBatches: uiOverlaySource.drainBatches()
           };
 
-          renderGraph.execute(packet, backend, stats);
+          renderGraph.execute(packet, backend, stats, game.frameObserver);
         }
       ).named("RenderFeature::render")
     );

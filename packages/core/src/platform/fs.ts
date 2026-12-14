@@ -445,6 +445,7 @@ export interface NativeHostWindowMetrics {
 }
 
 export interface NativeHostGlobal {
+  readonly nowMs?: () => number,
   readonly abiVersion: number,
   readonly jsRuntime: string,
   readonly sdlVersion?: string,

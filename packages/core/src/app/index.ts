@@ -82,6 +82,7 @@ export {
   mountNativeApp,
   type FeatureClass,
   type GameOptions,
+  type FrameObserver,
   type HotReloadOptions,
   type HotReloadResult,
   type NativeAppHooks,

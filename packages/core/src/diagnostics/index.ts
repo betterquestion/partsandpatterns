@@ -197,3 +197,11 @@ export class DiagnosticsFeature extends Feature {
     );
   }
 }
+
+export {
+  inspectArchetypes,
+  Profiler,
+  type ProfilerOptions,
+  type FrameProfile,
+  type ProfileSpan
+} from "./profiler.ts";

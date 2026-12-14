@@ -1,5 +1,10 @@
 #include "host_internal.h"
 
+static JSValue js_now_ms(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  return JS_NewFloat64(ctx, (double)SDL_GetTicksNS() / 1000000.0);
+}
+
 static JSValue js_console_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
   (void)this_val;
   FILE *stream = magic == 0 ? stdout : stderr;
@@ -48,6 +53,7 @@ void install_host_bindings(JSContext *ctx) {
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
 
   JSValue host_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, host_obj, "nowMs", JS_NewCFunction(ctx, js_now_ms, "nowMs", 0));
   JS_SetPropertyStr(ctx, host_obj, "abiVersion", JS_NewInt32(ctx, PARTS_AND_PATTERNS_ABI_VERSION));
   JS_SetPropertyStr(ctx, host_obj, "jsRuntime", JS_NewString(ctx, "quickjs-ng"));
   JS_SetPropertyStr(ctx, host_obj, "sdlVersion", JS_NewString(ctx, sdl_ver));
