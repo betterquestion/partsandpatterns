@@ -3,7 +3,7 @@ export interface PartsAndPatternsConfig {
   readonly entry?: string,
   /** Directory containing game assets. Defaults to `"assets"`. */
   readonly assetsDir?: string,
-  /** Writable save-data directory. Defaults to `".partsandpatterns-save"`. */
+  /** Development save-data directory. Defaults to `".partsandpatterns-save"`. */
   readonly saveDir?: string,
   /** Window title. Defaults to package name or `"partsandpatterns"`. */
   readonly title?: string,
@@ -11,7 +11,8 @@ export interface PartsAndPatternsConfig {
   readonly width?: number,
   /** Initial window height in logical pixels. Defaults to `720`. */
   readonly height?: number,
-  readonly build?: { readonly assets?: PackOptions },
+  /** Release executable name (also used for saves) and optional pack policy. */
+  readonly build?: { readonly name?: string, readonly assets?: PackOptions },
   /** Optional native plugin shared library paths to load at startup. */
   readonly plugins?: readonly string[]
 }

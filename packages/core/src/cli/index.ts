@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
+import { exportGame } from "./export-game.ts";
 import { StackTraces } from "./stack-traces.ts";
 import { assertNativeHostBuilt } from "../native/index.ts";
 import type { PartsAndPatternsConfig } from "./config.ts";
@@ -206,6 +207,7 @@ async function main(): Promise<void> {
   }
 
   const args = parsed.args;
+  if(args.command === "build" && args.watch) throw new Error("Use dev for live reload");
   const config = await loadProjectConfig(args.rootDir);
 
   const entryRel = args.entry ?? config.entry ?? "src/main.ts";
@@ -241,7 +243,7 @@ async function main(): Promise<void> {
   const renderModulePath = resolve(coreSrcDir, "render", "index.ts");
 
   const outDir = args.command === "build"
-    ? join(args.rootDir, "dist")
+    ? mkdtempSync(join(args.rootDir, ".pp-build-"))
     : join(tmpdir(), `partsandpatterns-run-${process.pid}-${Date.now()}`);
   mkdirSync(outDir, { recursive: true });
 
@@ -334,6 +336,7 @@ async function main(): Promise<void> {
           platform: "browser",
           format: "iife",
           target: "es2022",
+          minifyWhitespace: args.command === "build",
           sourcemap: args.command === "run" ? "external" : false,
           sourcesContent: false,
           outfile: bundlePath,
@@ -347,8 +350,21 @@ async function main(): Promise<void> {
     }
 
     if(args.command === "build") {
-      rmSync(bootstrapFile, { force: true });
-      console.log(`[partsandpatterns] Built ${bundlePath}`);
+      if((args.assetsDir ?? config.assetsDir) !== undefined && !existsSync(assetsDir)) throw new Error("Missing assets directory: " + assetsDir);
+      const executable = exportGame({
+        root: args.rootDir,
+        staging: outDir,
+        assets: assetsDir,
+        bundle: bundlePath,
+        plugins: plugins.map(plugin => resolveNativePluginPath(args.rootDir, plugin)),
+        title,
+        width,
+        height,
+        vsync: args.vsync,
+        fps: args.maxFps ?? 0,
+        build: config.build
+      });
+      console.log(`[partsandpatterns] Built ${executable}`);
       return;
     }
 
@@ -471,7 +487,8 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
     if(rebuildQueue) {
       await rebuildQueue.stop();
     }
-    if(args.command !== "build") {
+    // Preserve the previous release if a filesystem error also prevented rollback.
+    if(!existsSync(join(outDir, "previous")) || existsSync(join(args.rootDir, "dist"))) {
       rmSync(outDir, { recursive: true, force: true });
     }
   }

@@ -10,8 +10,10 @@ cp -R "$root/examples/basic/src" "$root/examples/basic/partsandpatterns.config.t
 cd "$project"
 printf '{"name":"release-smoke","private":true}\n' > package.json
 bun add "$package"
-bun run partsandpatterns build
-test -s dist/game.js
+bun run partsandpatterns build --title ReleaseSmoke --summary
+test -x dist/ReleaseSmoke
+test -s dist/data/game-000.pak
+cd "$project/dist/data"
 SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=x11 SDL_GPU_DRIVER=vulkan \
-  xvfb-run -a bun run partsandpatterns run --frames 3 --summary | tee summary.log
+  XDG_DATA_HOME="$project/saves" xvfb-run -a "$project/dist/ReleaseSmoke" --frames 3 | tee summary.log
 grep -Eq '"frames":3.*"drawCalls":[1-9]' summary.log

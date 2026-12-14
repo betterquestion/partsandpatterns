@@ -86,6 +86,7 @@ JSValue poll_sdl_events_to_js(JSContext *ctx);
 void format_sdl_version(char *buf, size_t size);
 void install_host_bindings(JSContext *ctx);
 int run_script_mode(const char *code, size_t len, const char *filename);
+int run_exported_game(int argc, char **argv);
 int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames, bool vsync, int max_fps);
 
 #endif

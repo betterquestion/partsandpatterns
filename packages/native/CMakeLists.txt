@@ -118,6 +118,7 @@ endif()
 
 add_executable(partsandpatterns-host
   src/main.c
+  src/game_export.c
   src/js_buffers.c
   src/js_bindings_fs.c
   src/js_bindings_http.c
