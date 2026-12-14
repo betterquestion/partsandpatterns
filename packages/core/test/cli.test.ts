@@ -230,6 +230,35 @@ describe("serialized atomic rebuilds and lossless asset signal writer", () => {
 });
 
 describe("real CLI and native host lifecycle integration", () => {
+  it("maps QuickJS failures to user TypeScript even after identity wrapping", () => {
+    const root = makeTempWorkspace("pp-traces-");
+    try {
+      mkdirSync(join(root, "src"));
+      const env = { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" };
+      for(const command of ["run", "dev"]) {
+        const mod = command === "run" ? CORE_INDEX : "partsandpatterns";
+        const entry = [
+          "import { createGame, Component, Update, system } from " + JSON.stringify(mod) + ";",
+          "const Marker = Component.Tag(\"Marker\");",
+          "function broken() {",
+          "  throw new Error(\"mapped failure\");",
+          "}",
+          "export default createGame().addSystem(Update, system({}, broken));"
+        ];
+        writeFileSync(join(root, "src/main.ts"), entry.join("\n"));
+        const result = spawnSync(process.execPath, [CLI_ENTRY, command, "--root", root, "--frames", "2"], {
+          env,
+          encoding: "utf8",
+          timeout: 8000
+        });
+        expect(result.stderr).toContain("mapped failure");
+        expect(result.stderr.replaceAll("\\", "/")).toContain("at broken (src/main.ts:4:13)");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   it("cleans up temp dirs on normal run, compile failure, and SIGTERM", async () => {
     const root = makeTempWorkspace("partsandpatterns-cli-int-");
     const localTmp = join(root, "tmp");
@@ -492,6 +521,13 @@ export default createGame({ mode: "dev" }).addSystem(
           10000
         )
       ).toBe(true);
+
+      writeFileSync(join(srcDir, "main.ts"), "\n\nfunction explode() { throw Error(42); }\nexplode();\n" + makeEntry("bad"));
+      expect(await waitForOutput(
+        () => stderr,
+        out => /at explode \(src[\\/]main.ts:3:/.test(out),
+        10000
+      )).toBe(true);
 
       // Clean shutdown via SIGTERM
       proc.kill("SIGTERM");

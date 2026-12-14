@@ -138,7 +138,15 @@ static void check_dev_hot_reload(
       size_t len = 0;
       uint8_t *code = read_file_all(g_host.reload_bundle, &len);
       if (code && len > 0) {
-        JSValue ev = JS_Eval(ctx, (const char *)code, len, g_host.reload_bundle, JS_EVAL_TYPE_GLOBAL);
+        // Identify functions retained across hot reloads by their original build.
+        char filename[sizeof(g_host.reload_bundle) + 24];
+        const char *name = g_host.reload_bundle;
+        unsigned revision;
+        if (sscanf((const char *)code, "// pp-reload:%u", &revision) == 1) {
+          snprintf(filename, sizeof(filename), "%s#%u", name, revision);
+          name = filename;
+        }
+        JSValue ev = JS_Eval(ctx, (const char *)code, len, name, JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(ev)) {
           dump_js_exception(ctx);
         } else {

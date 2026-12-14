@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
+import { StackTraces } from "./stack-traces.ts";
 import { assertNativeHostBuilt } from "../native/index.ts";
 import type { PartsAndPatternsConfig } from "./config.ts";
 import {
@@ -84,6 +85,7 @@ async function runHostProcess(
   hostBin: string,
   hostArgs: readonly string[],
   cwd: string,
+  traces: StackTraces,
   onSignalCleanup?: () => void
 ): Promise<number> {
   return await new Promise<number>(resolveExit => {
@@ -147,7 +149,7 @@ async function runHostProcess(
     process.on("SIGTERM", onSigTerm);
 
     try {
-      child = spawn(hostBin, hostArgs, { cwd, stdio: "inherit" });
+      child = spawn(hostBin, hostArgs, { cwd, stdio: ["inherit", "inherit", "pipe"] });
     } catch (err) {
       console.error("[partsandpatterns] Failed to launch native host:", err);
       finish(1);
@@ -159,7 +161,18 @@ async function runHostProcess(
       finish(1);
     });
 
-    child.on("exit", (code, sig) => {
+    let pending = "";
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop()!;
+      for(const line of lines) process.stderr.write(traces.format(line) + "\n");
+      if(pending.length > 65536) {
+        process.stderr.write(pending);
+        pending = "";
+      }
+    });
+    child.on("close", (code, sig) => {
+      if(pending) process.stderr.write(traces.format(pending));
       if(receivedSignal) {
         finish(signalExitCode(receivedSignal));
       } else if(code !== null) {
@@ -251,6 +264,7 @@ async function main(): Promise<void> {
 
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
+  const traces = new StackTraces(args.rootDir);
   const watchers: FSWatcher[] = [];
   let rebuildQueue: SerializedRebuildQueue | null = null;
 
@@ -285,6 +299,8 @@ async function main(): Promise<void> {
           platform: "browser",
           format: "iife",
           target: "es2022",
+          sourcemap: "external",
+          sourcesContent: false,
           outfile: devRuntimeOut,
           absWorkingDir: args.rootDir
         });
@@ -294,22 +310,30 @@ async function main(): Promise<void> {
           platform: "browser",
           format: "iife",
           target: "es2022",
+          sourcemap: "external",
+          sourcesContent: false,
           outfile: userEntryOut,
           absWorkingDir: args.rootDir,
           plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
         });
+        const runtime = readFileSync(devRuntimeOut, "utf8");
+        traces.register(bundlePath, devRuntimeOut);
+        traces.register(bundlePath, userEntryOut, runtime.split("\n").length);
         writeFileSync(
           bundlePath,
-          `${readFileSync(devRuntimeOut, "utf8")}\n${readFileSync(userEntryOut, "utf8")}`,
+          `${runtime}\n${readFileSync(userEntryOut, "utf8")}`,
           "utf8"
         );
       } else {
+        traces.register(bundlePath);
         await esbuild({
           entryPoints: [bootstrapFile],
           bundle: true,
           platform: "browser",
           format: "iife",
           target: "es2022",
+          sourcemap: args.command === "run" ? "external" : false,
+          sourcesContent: false,
           outfile: bundlePath,
           absWorkingDir: args.rootDir
         });
@@ -356,7 +380,7 @@ async function main(): Promise<void> {
     }
 
     if(!devModules) {
-      process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir);
+      process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir, traces);
       return;
     }
 
@@ -390,6 +414,7 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
     hostArgs.push("--reload-bundle", reloadBundle, "--asset-signal", assetSignal);
 
     const srcDir = dirname(entryAbs);
+    let revision = 0;
     rebuildQueue = createSerializedRebuildQueue({
       targetPath: reloadBundle,
       debounceMs: 80,
@@ -400,11 +425,15 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
           platform: "browser",
           format: "iife",
           target: "es2022",
+          banner: { js: "// pp-reload:" + ++revision },
+          sourcemap: "external",
+          sourcesContent: false,
           outfile: tempOutPath,
           absWorkingDir: args.rootDir,
           logLevel: "silent",
           plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
         });
+        traces.register(reloadBundle + "#" + revision, tempOutPath);
       },
       onError: err => {
         console.error("[partsandpatterns:hot-reload] Rebuild failed:", err);
@@ -429,7 +458,7 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
       );
     }
 
-    process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir, () => {
+    process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir, traces, () => {
       closeWatchers();
       void rebuildQueue?.stop();
     });
