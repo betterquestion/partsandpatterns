@@ -1,6 +1,6 @@
 import { Feature, type FrameObserver, type Game } from "../app/index.ts";
 import type { World } from "../ecs/index.ts";
-import { encodeUtf8, getNativeHostGlobal } from "../platform/index.ts";
+import { encodeUtf8, getNativeHostGlobal, type NativeGpuProfile } from "../platform/index.ts";
 
 export interface ProfileSpan {
   readonly kind: "schedule" | "system" | "render",
@@ -16,6 +16,7 @@ export interface FrameProfile {
   readonly spans: readonly ProfileSpan[],
   readonly entities: number,
   readonly archetypes: number,
+  readonly gpuPasses?: NativeGpuProfile["passes"],
   readonly droppedSpans: number
 }
 
@@ -69,6 +70,7 @@ export class Profiler extends Feature implements FrameObserver {
   private count = 0;
   private dropped = 0;
   private recording = false;
+  private readonly gpu = getNativeHostGlobal()?.gpu;
   readonly now: () => number;
 
   constructor(options: ProfilerOptions = {}) {
@@ -86,11 +88,28 @@ export class Profiler extends Feature implements FrameObserver {
     this.world = game.world;
     game.setFrameObserver(this);
     game.onDestroy(() => {
-      if(game.frameObserver === this) game.setFrameObserver(undefined);
+      if(game.frameObserver === this) {
+        this.gpu?.profileFrame?.(0);
+        this.collectGpu(true);
+        game.setFrameObserver(undefined);
+      }
     });
   }
 
+  private collectGpu(wait: boolean) {
+    if(!this.gpu?.pollProfile) return;
+    for(let i = 0; i < 4; i++) {
+      const result: NativeGpuProfile | null = this.gpu.pollProfile(wait);
+      if(!result) break;
+      const index = (result.frame - 1) % this.history;
+      const frame = this.frames[index];
+      if(frame && frame.number === result.frame) this.frames[index] = { ...frame, gpuPasses: result.passes };
+    }
+  }
+
   beginFrame() {
+    this.collectGpu(false);
+    this.gpu?.profileFrame?.(this.count + 1);
     this.recording = true;
     this.spans = [];
     this.dropped = 0;
@@ -107,6 +126,7 @@ export class Profiler extends Feature implements FrameObserver {
   }
 
   endFrame() {
+    this.gpu?.profileFrame?.(0);
     this.recording = false;
     const world = this.world!;
     this.frames[this.count % this.history] = {
@@ -152,6 +172,23 @@ export class Profiler extends Feature implements FrameObserver {
           droppedSpans: frame.droppedSpans
         }
       });
+      // Device timestamps have their own clock. Export durations as counters
+      // keyed to the submitting frame rather than inventing CPU start times.
+      if(frame.gpuPasses) {
+        const totals: Record<string, number> = {};
+        for(const pass of frame.gpuPasses) totals[pass.name] = (totals[pass.name] ?? 0) + pass.durationMs;
+        for(const [name, ms] of Object.entries(totals)) {
+          traceEvents.push({
+            name: "GPU " + name + " (ms)",
+            cat: "gpu",
+            ph: "C",
+            pid: 1,
+            tid: 2,
+            ts: frame.startMs * 1000,
+            args: { ms }
+          });
+        }
+      }
       for(const span of frame.spans) {
         traceEvents.push({
           name: span.name,
@@ -170,6 +207,7 @@ export class Profiler extends Feature implements FrameObserver {
   saveTrace(path = "profile.trace.json") {
     const host = getNativeHostGlobal();
     if(!host) throw new Error("Use toTrace() outside the native host");
+    this.collectGpu(true);
     host.fs.writeSaveBytes(path, encodeUtf8(JSON.stringify(this.toTrace())));
   }
 }

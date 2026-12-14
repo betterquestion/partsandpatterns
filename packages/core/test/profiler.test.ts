@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGame, FixedUpdate, system, Update } from "../src/app/index.ts";
@@ -74,7 +74,7 @@ describe("frame profiling", () => {
         expect(result.status).toBe(0);
         const trace: ReturnType<Profiler["toTrace"]> = JSON.parse(readFileSync(join(dir, mode, "profile.trace.json"), "utf8"));
         expect(trace.traceEvents.filter(e => e.cat === "frame")).toHaveLength(4);
-        expect(trace.traceEvents.some(e => e.cat === "render" && e.dur > 0)).toBe(true);
+        expect(trace.traceEvents.some(e => e.cat === "render" && (e.dur ?? 0) > 0)).toBe(true);
         expect(trace.archetypes.some(row => row.fieldBytes > 0)).toBe(true);
       }
     } finally {
@@ -82,3 +82,43 @@ describe("frame profiling", () => {
     }
   }, 25000);
 });
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("collects Vulkan query results after submission and drains the last frame", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pp-vulkan-"));
+  const root = join(import.meta.dir, "../../..");
+  try {
+    mkdirSync(join(dir, "src"));
+    const core = join(root, "packages/core/src");
+    const source = [
+      "import { createGame, DefaultFeatures, Startup, system } from " + JSON.stringify(join(core, "index.ts")) + ";",
+      "import { camera3D } from " + JSON.stringify(join(core, "render/index.ts")) + ";",
+      "const game = createGame().use(DefaultFeatures);",
+      "game.addSystem(Startup, system({}, () => { game.world.spawn(camera3D({ bloom: {} })); }));",
+      "export default game;"
+    ];
+    writeFileSync(join(dir, "src/main.ts"), source.join("\n"));
+    const result = spawnSync(process.execPath, [
+      join(root, "packages/core/src/cli/index.ts"),
+      "run",
+      "--root",
+      dir,
+      "--width",
+      "320",
+      "--height",
+      "240",
+      "--profile",
+      "--frames",
+      "8"
+    ], { encoding: "utf8", timeout: 30000 });
+    expect(result.status).toBe(0);
+    const file = join(dir, ".partsandpatterns-save/profile.trace.json");
+    const trace: ReturnType<Profiler["toTrace"]> = JSON.parse(readFileSync(file, "utf8"));
+    const gpu = trace.traceEvents.filter(e => e.cat === "gpu");
+    for(const name of ["HDR", "Bloom extract", "Blur X", "Blur Y", "Composite"]) {
+      expect(gpu.some(e => e.name === "GPU " + name + " (ms)" && (e.args?.ms ?? 0) > 0)).toBe(true);
+    }
+    expect(gpu.at(-1)?.ts).toBe(trace.traceEvents.filter(e => e.cat === "frame").at(-1)?.ts);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 35000);

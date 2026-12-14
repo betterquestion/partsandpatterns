@@ -20,6 +20,7 @@ export {
   type NativeHostGltfParsedScene,
   type NativeHostGltfSceneDef,
   type NativeHostGpuBinding,
+  type NativeGpuProfile,
   type NativeHostHttpBinding,
   type NativeHostHttpCompletion,
   type NativeHostHttpRequestInit,

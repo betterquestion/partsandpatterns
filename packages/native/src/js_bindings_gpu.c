@@ -1,4 +1,5 @@
 #include "host_internal.h"
+#include "gpu_profile.h"
 
 static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
@@ -230,8 +231,45 @@ static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc,
   return JS_UNDEFINED;
 }
 
+#ifdef PP_VULKAN_TIMESTAMPS
+static JSValue js_gpu_profile_request(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  uint32_t frame = 0;
+  if (argc && JS_ToUint32(ctx, &frame, argv[0]) < 0) return JS_EXCEPTION;
+  pp_profile_request(frame);
+  return JS_UNDEFINED;
+}
+
+static JSValue js_gpu_profile_poll(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  const PassResults *r = pp_profile_poll(argc && JS_ToBool(ctx, argv[0]));
+  if (!r) return JS_NULL;
+  JSValue result = JS_NewObject(ctx);
+  if (JS_IsException(result)) return JS_EXCEPTION;
+  if (JS_SetPropertyStr(ctx, result, "frame", JS_NewUint32(ctx, r->frame)) < 0) goto fail;
+  JSValue passes = JS_NewArray(ctx);
+  if (JS_IsException(passes)) goto fail;
+  if (JS_SetPropertyStr(ctx, result, "passes", passes) < 0) goto fail;
+  for (uint32_t i = 0; i < r->count; i++) {
+    JSValue pass = JS_NewObject(ctx);
+    if (JS_IsException(pass) || JS_SetPropertyUint32(ctx, passes, i, pass) < 0) goto fail;
+    JSValue name = JS_NewString(ctx, r->names[i]);
+    if (JS_IsException(name) || JS_SetPropertyStr(ctx, pass, "name", name) < 0 ||
+        JS_SetPropertyStr(ctx, pass, "durationMs", JS_NewFloat64(ctx, r->ms[i])) < 0) goto fail;
+  }
+  return result;
+fail:
+  JS_FreeValue(ctx, result);
+  return JS_EXCEPTION;
+}
+#endif
+
 void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JSValue gpu_obj = JS_NewObject(ctx);
+#ifdef PP_VULKAN_TIMESTAMPS
+  JS_SetPropertyStr(ctx, gpu_obj, "profileFrame", JS_NewCFunction(ctx, js_gpu_profile_request, "profileFrame", 1));
+  JS_SetPropertyStr(ctx, gpu_obj, "pollProfile", JS_NewCFunction(ctx, js_gpu_profile_poll, "pollProfile", 1));
+#endif
   JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadTexture", JS_NewCFunction(ctx, js_gpu_upload_texture, "uploadTexture", 4));

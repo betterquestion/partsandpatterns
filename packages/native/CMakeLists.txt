@@ -175,3 +175,15 @@ foreach(service IN ITEMS sandbox worker gltf audio plugins)
   add_test(NAME native-${service} COMMAND host-tests ${service})
 endforeach()
 set_tests_properties(native-audio PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+
+# SDL 3.2 has no public timestamp queries. Keep the extension local to the
+# pinned backend and allow building the stock SDL renderer unchanged.
+option(PP_VULKAN_TIMESTAMPS "Enable the SDL Vulkan timestamp adapter" ON)
+if(PP_VULKAN_TIMESTAMPS AND SDL_VULKAN)
+  set_source_files_properties("${SDL3_SOURCE_DIR}/src/gpu/vulkan/SDL_gpu_vulkan.c"
+    TARGET_DIRECTORY SDL3-static PROPERTIES HEADER_FILE_ONLY TRUE)
+  configure_file(src/vulkan_timestamps.c.in vulkan_timestamps.c @ONLY)
+  target_sources(SDL3-static PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/vulkan_timestamps.c")
+  target_sources(host-services PRIVATE src/gpu_profile.c)
+  target_compile_definitions(host-services PUBLIC PP_VULKAN_TIMESTAMPS=1)
+endif()
