@@ -148,6 +148,39 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
    - Requires a **C11** compiler (Box2D v3) and a **C17** compiler (Box3D).
    - Alternatively, run `bun run build` to build the native host, both physics plugins, and typecheck `partsandpatterns` in one command.
 
+### Exporting a game
+
+From a game project, run **`bun run partsandpatterns build`**. Ship the contents of `dist/` together. The executable contains the game JavaScript and launch settings. Assets live in `data/game-000.pak` by default, with more files as needed. Projects with native plugins also get a `plugins/` folder. Players can launch the executable from any working directory without Bun, Node or game sources. They still need the host platform's system libraries and graphics driver.
+
+Build on the target platform with a matching host and plugins. The published package currently targets Linux x64. Cross-compilation, signing and installers are outside this command. Use `run` or `dev` for loose assets and development saves.
+
+All export settings are optional. For example, in `partsandpatterns.config.ts`:
+
+```ts
+import { defineConfig } from "partsandpatterns/config";
+
+export default defineConfig({
+  title: "Island Hopper",
+  build: {
+    name: "IslandHopper",
+    assets: {
+      maxPackSize: "512MB",
+      compression: "deflate",
+      packs: {
+        music: ["audio/music/**"],
+        levels: ["levels/**"]
+      }
+    }
+  }
+});
+```
+
+- `build.name` defaults to a portable version of the title or package name. Choose a stable name before shipping. It identifies the per-user SDL preferences directory under `partsandpatterns` where the game writes saves. Changing it changes the save location. Use up to 80 ASCII letters, digits, hyphens or underscores.
+- Asset paths stay relative to `assetsDir` (default `assets/`). The first matching group wins. Use lowercase group names with digits, hyphens or underscores. Unmatched files use `game`. Symbolic links are rejected.
+- The default target is 1 GiB. Supply bytes or a size such as `"512MB"` in binary units, up to 2 GiB minus one byte. Files larger than the target get their own pack. The engine currently reads individual assets up to 256 MiB. Compression defaults to `"none"`. Optional `"deflate"` keeps compressed bytes only when smaller.
+- Keep `.cache/partsandpatterns/pack-layout.json` between releases to preserve pack assignments, including on CI. To start fresh, clear the generated output and layout together. The manifest stays out of the shipment. Publish the executable together with changed packs because it records their index checksums. Unchanged packs can be reused. CRC32 checks detect accidental corruption and provide no authentication.
+- The launcher loads indexes at startup and checks each asset when read. A missing or mismatched pack stops startup. Extra packs are ignored. For a smoke test, build with `--summary` and launch the exported executable with `--frames 3`.
+
 ### Committed Examples
 
 | Example | Command | Prerequisites | Highlights |

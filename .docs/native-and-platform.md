@@ -121,10 +121,10 @@ my-game/
 ├── assets/            # Source assets (PNG, GLB, TTF, OGG, WGSL shaders)
 ├── src/
 │   └── main.ts        # Default-exports a configured `Game`
-└── dist/              # Build output (host binary + game.js + compiled assets)
+└── dist/              # Build output (game executable, data/*.pak and optional plugins/)
 ```
 
 ### CLI Commands (`partsandpatterns`)
 - **`partsandpatterns init <name>`** — Scaffolds a minimal project with `partsandpatterns.config.ts`, `src/main.ts`, and `assets/`.
 - **`partsandpatterns dev`** — Launches the native host against `src/main.ts`, watches `src/` and `assets/`, compiles `.wgsl` shaders on the fly, and pushes live asset/system hot-reloads to the running host.
-- **`partsandpatterns build [--target <id>] [--profile <name>]`** — Bundles `src/main.ts` into `dist/game.js`, compiles `.wgsl` shaders to target bytecode, copies/packs `assets/` into `dist/assets/`, and stages the native host binary (`dist/partsandpatterns` or platform executable) plus any configured native plugins.
+- **`partsandpatterns build`** — Exports a playable directory for the installed native host platform. See [Exporting a game](../README.md#exporting-a-game).

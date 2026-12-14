@@ -20,6 +20,8 @@ static void print_usage(void) {
 }
 
 int main(int argc, char **argv) {
+  int result = run_exported_game(argc, argv);
+  if (result >= 0) return result;
   const char *eval_code = NULL;
   const char *run_path = NULL;
   const char *app_path = NULL;
