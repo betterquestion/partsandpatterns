@@ -1,11 +1,13 @@
 import { defineAssetType } from "../assets/index.ts";
 import type { Handle } from "../ecs/index.ts";
 import { Color } from "../math/index.ts";
+import type { CustomMaterialOptions } from "./shader.ts";
 import type { TextureData } from "./mesh.ts";
 
 export type AlphaMode = "opaque" | "mask" | "blend";
 
 export interface StandardMaterialData {
+  custom?: CustomMaterialOptions,
   baseColor: Color,
   emissive: Color,
   metallic: number,
@@ -42,6 +44,12 @@ export interface StandardMaterialOptions {
 }
 
 export const Material = defineAssetType<StandardMaterialData>("Material");
+
+export function CustomMaterial(options: CustomMaterialOptions): StandardMaterialData {
+  const material = StandardMaterial({ alphaMode: options.blend === "alpha" ? "blend" : "opaque", doubleSided: options.cull === "none" });
+  material.custom = options;
+  return material;
+}
 
 export function StandardMaterial(options: StandardMaterialOptions = {}): StandardMaterialData {
   return {

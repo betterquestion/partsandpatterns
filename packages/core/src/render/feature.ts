@@ -47,6 +47,7 @@ import {
   type ExtractedSpriteDraw,
   type RenderFramePacket
 } from "./gpu.ts";
+import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
 import { Material, StandardMaterial } from "./material.ts";
 import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 import {
@@ -271,6 +272,18 @@ export class RenderFeature extends Feature {
       (backend, handle, data) => backend.uploadTexture(handle, data),
       (backend, handle) => backend.deleteTexture?.(handle)
     );
+    const shaders = new AssetUploads<ShaderData, RenderBackend>(
+      assets.ensureStore(Shader),
+      (backend, handle, data) => backend.uploadShader?.(handle, data),
+      (backend, handle) => backend.deleteShader?.(handle)
+    );
+    const storage = new AssetUploads<Uint8Array, RenderBackend>(
+      assets.ensureStore(StorageBuffer),
+      (backend, handle, data) => backend.uploadStorage?.(handle, data),
+      (backend, handle) => backend.deleteStorage?.(handle)
+    );
+    game.onDestroy(() => shaders.destroy());
+    game.onDestroy(() => storage.destroy());
     game.onDestroy(() => meshUploads.destroy());
     game.onDestroy(() => textureUploads.destroy());
 
@@ -365,6 +378,8 @@ export class RenderFeature extends Feature {
         }) => {
           const backend = game.world.requireResource(RenderBackendResource);
           // 1. Upload new, modified or previously failed resources.
+          shaders.sync(backend);
+          storage.sync(backend);
           const batch = !!backend.endUploads && !!backend.beginUploads?.();
           let ready = false;
           try {
@@ -529,7 +544,7 @@ export class RenderFeature extends Feature {
             draw.worldBoundsCenter.set(wcx, wcy, wcz);
             draw.worldBoundsRadius = worldRadius;
             draw.layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
-            draw.castShadows = game.world.has(entity, CastShadows);
+            draw.castShadows = !material.custom && game.world.has(entity, CastShadows);
             draw.receiveShadows = game.world.has(entity, ReceiveShadows);
             candidateMeshes.push(draw);
           }

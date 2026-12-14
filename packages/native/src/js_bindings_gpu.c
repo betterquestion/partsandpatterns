@@ -293,6 +293,7 @@ fail:
 
 void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JSValue gpu_obj = JS_NewObject(ctx);
+  install_program_bindings(ctx, gpu_obj);
   JS_SetPropertyStr(ctx, gpu_obj, "beginUploads", JS_NewCFunction(ctx, js_gpu_begin_uploads, "beginUploads", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "endUploads", JS_NewCFunction(ctx, js_gpu_end_uploads, "endUploads", 1));
 #ifdef PP_VULKAN_TIMESTAMPS

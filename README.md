@@ -150,6 +150,8 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 
 ### Rebuilding the built-in shaders
 
+Games can [import WGSL graphics and compute shaders](./.docs/rendering-and-subsystems.md#wgsl-shader-pipeline) and use them with `CustomMaterial` and `ComputePass`. Imported shaders require the four shader tools below on the development machine.
+
 Normal builds use the checked-in shader variants after checking the source and output hashes. To change engine WGSL, put Naga 31.0.1, `glslangValidator`, `spirv-cross` and `dxc` on PATH and run `bun packages/native/scripts/compile-shaders.ts --force`. Commit the regenerated header with the source. The GLSL fragment step pairs WGSL textures with samplers and keeps SDL's descriptor sets. Inspect intermediate files in `packages/native/dist/shaders/` if a binding fails. Linux tests exercise Vulkan. Metal and DXIL runtime testing needs the corresponding platform.
 
 Mesh textures repeat and use mipmaps with trilinear filtering and 4× anisotropy. Atlas sprites clamp to their region's texel centers at level zero to avoid neighboring tiles bleeding in. UI uses nearest filtering. Per-camera shadows use a sampled depth attachment and skip the pass without casters.

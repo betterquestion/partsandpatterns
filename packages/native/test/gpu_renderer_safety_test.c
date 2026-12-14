@@ -7,6 +7,12 @@
 
 #include "../src/gpu_renderer.c"
 
+void pp_release_programs(void) {}
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, const float *vp, const float *model) {
+  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)vp; (void)model;
+  return false;
+}
+
 typedef struct MockState {
   int live_buffers;
   int live_transfer_buffers;
@@ -754,6 +760,17 @@ static void test_render_targets(SDL_Window *win) {
   assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
   assert(parts_and_patterns_gpu_set_camera_target(1));
   assert(!parts_and_patterns_gpu_delete_texture(1));
+  // The second sampler aliases the active color attachment. Reject before queuing.
+  assert(find_mesh_slot(15, true));
+  PPDraw *custom = calloc(1, sizeof(*custom));
+  assert(custom);
+  custom->slots[1] = 2;
+  custom->slots[6] = 15;
+  custom->slots[10] = 1;
+  assert(!pp_queue_draw(custom, data));
+  assert(g_gpu.draw_count == 0);
+  custom->slots[10] = 2;
+  assert(pp_queue_draw(custom, data));
   assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
   assert(parts_and_patterns_gpu_set_camera_target(1));
   assert(g_gpu.cameras[0].clear_color_target && !g_gpu.cameras[1].clear_color_target);

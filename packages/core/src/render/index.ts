@@ -1,3 +1,5 @@
+// oxlint-disable-next-line typescript/triple-slash-reference -- include the ambient WGSL module in consumer projects
+/// <reference path="./wgsl.d.ts" />
 export {
   computeMeshBounds,
   createCheckerboardTexture,
@@ -112,4 +114,6 @@ export {
   type SpawnedGltfScene,
   type SpawnGltfSceneOptions
 } from "./gltf.ts";
+export { Shader, StorageBuffer, ComputePass, type ShaderData, type CustomMaterialOptions, type ComputePassOptions } from "./shader.ts";
+export { CustomMaterial } from "./material.ts";
 export { RenderFeature } from "./feature.ts";

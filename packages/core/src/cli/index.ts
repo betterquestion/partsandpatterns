@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
+import { shaderPlugin } from "./wgsl.ts";
 import { exportGame } from "./export-game.ts";
 import { StackTraces } from "./stack-traces.ts";
 import { assertNativeHostBuilt } from "../native/index.ts";
@@ -268,6 +269,7 @@ async function main(): Promise<void> {
 
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
+  const wgsl = shaderPlugin(args.watch);
   const traces = new StackTraces(args.rootDir);
   const watchers: FSWatcher[] = [];
   let rebuildQueue: SerializedRebuildQueue | null = null;
@@ -318,7 +320,7 @@ async function main(): Promise<void> {
           sourcesContent: false,
           outfile: userEntryOut,
           absWorkingDir: args.rootDir,
-          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
+          plugins: [wgsl, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
         });
         const runtime = readFileSync(devRuntimeOut, "utf8");
         traces.register(bundlePath, devRuntimeOut);
@@ -340,6 +342,7 @@ async function main(): Promise<void> {
           sourcemap: args.command === "run" ? "external" : false,
           sourcesContent: false,
           outfile: bundlePath,
+          plugins: [wgsl],
           absWorkingDir: args.rootDir
         });
       }
@@ -451,7 +454,7 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
           outfile: tempOutPath,
           absWorkingDir: args.rootDir,
           logLevel: "silent",
-          plugins: createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)
+          plugins: [wgsl, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
         });
         traces.register(reloadBundle + "#" + revision, tempOutPath);
       },

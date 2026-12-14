@@ -1,0 +1,136 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { createGame } from "../src/app/index.ts";
+import { AssetFeature, Assets, AssetServer } from "../src/assets/index.ts";
+import { compileGameShader, shaderLayout } from "../src/cli/wgsl.ts";
+import {
+  Camera2D,
+  ComputePass,
+  createQuadMesh,
+  CustomMaterial,
+  Material,
+  Mesh,
+  Mesh3D,
+  MeshMaterial,
+  NativeGpuRenderBackend,
+  RenderBackendResource,
+  RenderFeature,
+  RenderGraphResource,
+  Shader,
+  StorageBuffer,
+  Texture,
+  type ShaderData
+} from "../src/render/index.ts";
+import { TransformFeature } from "../src/transform/index.ts";
+
+test("validates reflected descriptor sets, storage ordering and workgroup sizes", () => {
+  const entryPoints = [{ workgroup_size: [8, 4, 2] }];
+  const read = { set: 0, binding: 0, block_size: 64, readonly: true, type: "data" };
+  const write = { ...read, readonly: false, set: 1, block_size: 128 };
+  expect(shaderLayout("cs", { entryPoints, ssbos: [write, read] })).toEqual({
+    inputs: [64],
+    outputs: [128],
+    textures: 0,
+    uniformBytes: 0,
+    threads: [8, 4, 2]
+  });
+  expect(() => shaderLayout("cs", { entryPoints, ssbos: [{ ...read, binding: 1 }] })).toThrow(/binding/);
+  expect(() => shaderLayout("fs", { entryPoints, ssbos: [write] })).toThrow(/compute/);
+  expect(() => shaderLayout("vs", { entryPoints })).toThrow(/matrices/);
+  expect(() => shaderLayout("cs", { entryPoints: [{ workgroup_size: [32, 32, 2] }] })).toThrow(/workgroup/);
+  expect(() => shaderLayout("cs", { entryPoints, ubos: [{ ...read, set: 2, block_size: 4097 }] })).toThrow(/4096/);
+});
+
+test("orders compute passes before draws, preserves uniform slices and releases shader assets", () => {
+  const log: string[] = [];
+  const backend = new NativeGpuRenderBackend({
+    isAvailable: () => true,
+    shaderFormat: () => "msl",
+    uploadShader(info, code, vertex) {
+      log.push("shader " + info[1] + " " + code[0] + " " + vertex.length);
+      return true;
+    },
+    uploadStorage: () => true,
+    deleteStorage(id) { log.push("delete buffer " + id); },
+    deleteShader(id) { log.push("delete shader " + id); },
+    dispatchCompute(words, bytes) {
+      log.push("compute " + words[6] + " " + bytes.join(","));
+      return true;
+    },
+    drawCustom(words) {
+      log.push("material " + words[4] + " " + words[7] + " " + words[10]);
+      return true;
+    },
+    uploadMesh: () => true,
+    uploadTexture: () => true,
+    beginFrame: () => true,
+    drawMesh() { log.push("unexpected standard material"); },
+    drawGizmoLines() {},
+    endFrame() { log.push("present"); }
+  });
+  const game = createGame({ mode: "test" })
+    .insertResource(RenderBackendResource, backend)
+    .use(AssetFeature).use(TransformFeature).use(RenderFeature).start();
+  const world = game.world;
+  const assets = world.requireResource(AssetServer);
+  const code = { spirv: [1], msl: [2], dxil: [3] };
+  const desc = { code, threads: [8, 1, 1], uniformBytes: 4, textures: 0, inputs: [], outputs: [16] };
+  const shader = assets.add(Shader, { ...desc, kind: "compute" });
+  const fragment = assets.add(Shader, { ...desc, kind: "graphics", vertex: code, inputs: [16], textures: 1, outputs: [], uniformBytes: 0 });
+  const a = assets.add(StorageBuffer, new Uint8Array(16));
+  const b = assets.add(StorageBuffer, new Uint8Array(16));
+  const texture = assets.add(Texture, { width: 1, height: 1, pixels: new Uint8Array(4) });
+  const graph = world.requireResource(RenderGraphResource);
+  const uniforms = new Uint8Array([99, 4, 3, 2, 1]).subarray(1);
+  const pass = { shader, uniforms, name: "prepare", outputs: [a], groups: [3, 1, 1] as const };
+  expect(() => ComputePass({ ...pass, inputs: [a] })).toThrow(/Duplicate/);
+  expect(() => ComputePass({ ...pass, groups: [0, 1, 1] })).toThrow(/workgroup/);
+  graph.addNode(ComputePass({ ...pass, name: "finish", after: ["prepare"], groups: [7, 1, 1], outputs: [b] }));
+  graph.addNode(ComputePass(pass));
+  world.spawn(Camera2D());
+  const mesh = assets.add(Mesh, createQuadMesh());
+  const material = assets.add(Material, CustomMaterial({
+    shader: fragment,
+    inputs: [b],
+    textures: [{ texture, sampler: "nearest" }],
+    blend: "alpha",
+    cull: "front",
+    depthTest: false
+  }));
+  world.spawn(Mesh3D({ mesh }), MeshMaterial({ material }));
+  game.frame(1 / 60);
+  expect(log).toEqual([
+    "shader 1 2 0",
+    "shader 0 2 1",
+    "compute 3 4,3,2,1",
+    "compute 7 4,3,2,1",
+    "material 1 13 " + b,
+    "present"
+  ]);
+  world.requireResource(Assets(Shader)).remove(fragment);
+  world.requireResource(Assets(StorageBuffer)).remove(a);
+  game.destroy();
+  expect(log.slice(6).sort()).toEqual(["delete buffer " + a, "delete buffer " + b, "delete shader " + shader, "delete shader " + fragment].sort());
+});
+
+const hasTools = ["naga", "glslangValidator", "spirv-cross", "dxc"].every(tool => Bun.which(tool));
+test.skipIf(!hasTools)("compiles shipped game fixtures and assigns distinct Metal buffer indices", () => {
+  function compile(file: string): ShaderData {
+    const source = compileGameShader(join(import.meta.dir, "fixtures/shaders/src", file));
+    return JSON.parse(source.slice("export default ".length, -1));
+  }
+  const cs = compile("ridges.compute.wgsl");
+  const fs = compile("sunset.wgsl");
+  expect(cs.threads).toEqual([32, 1, 1]);
+  expect(cs.kind).toBe("compute");
+  expect(fs.textures).toBe(1);
+  expect(fs.uniformBytes).toBe(16);
+  expect(fs.vertex).toBeDefined();
+  for(const stage of [cs.code, fs.code, fs.vertex!]) {
+    expect(stage.spirv.slice(0, 4)).toEqual([3, 2, 35, 7]);
+    expect(stage.dxil.slice(0, 4)).toEqual([68, 88, 66, 67]);
+    const metal = Buffer.from(stage.msl).toString();
+    const indices = [...metal.matchAll(/\[\[buffer\((\d+)\)\]\]/g)].map(m => Number(m[1])).sort();
+    expect(indices).toEqual(stage === cs.code ? [0, 1, 2] : [0, 1]);
+  }
+});

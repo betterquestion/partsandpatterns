@@ -64,7 +64,7 @@ All heavy resources (textures, meshes, materials, shaders, fonts, audio) are own
 | `Mesh` / `Scene` | glTF 2.0 / GLB | `cgltf` |
 | `Font` | TTF, OTF | `SDL3_ttf` |
 | `AudioClip` | WAV, OGG, MP3 | `SDL3_mixer` |
-| `Shader` | WGSL (precompiled in builds, live-compiled in dev) | `naga` + `SDL3_shadercross` |
+| `Shader` | WGSL (precompiled in builds, live-compiled in dev) | `naga`, `glslangValidator`, `spirv-cross`, `dxc` |
 | `Text` / `Json` / `Bytes` | Any | `platform.fs` |
 
 ---

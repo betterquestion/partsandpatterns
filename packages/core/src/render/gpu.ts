@@ -1,3 +1,4 @@
+import { bindShader, uploadShader, type ShaderData, type ComputePassOptions } from "./shader.ts";
 import { RenderGraph } from "./graph.ts";
 export { RenderGraph, type RenderNode } from "./graph.ts";
 import { defineResource, type Entity, type Handle } from "../ecs/index.ts";
@@ -140,6 +141,11 @@ export const RenderStats = defineResource<RenderStatsData>("RenderStats", () => 
 export type RenderStats = Readonly<RenderStatsData>;
 
 export interface RenderBackend {
+  uploadShader?(handle: Handle<ShaderData>, shader: ShaderData): boolean,
+  deleteShader?(handle: Handle<ShaderData>): void,
+  uploadStorage?(handle: Handle<Uint8Array>, data: Uint8Array): boolean,
+  deleteStorage?(handle: Handle<Uint8Array>): void,
+  dispatchCompute?(options: ComputePassOptions): void,
   beginUploads?(): boolean,
   endUploads?(commit: boolean): boolean,
   readonly name: string,
@@ -507,6 +513,28 @@ export class NativeGpuRenderBackend implements RenderBackend {
     return this.gpu.deleteTexture ? this.gpu.deleteTexture(handle) : false;
   }
 
+  uploadShader(handle: Handle<ShaderData>, shader: ShaderData) {
+    if(!uploadShader(this.gpu, handle, shader)) throw new Error("GPU shader creation failed for " + handle);
+    return true;
+  }
+
+  deleteShader(handle: Handle<ShaderData>) {
+    this.gpu.deleteShader?.(handle);
+  }
+
+  uploadStorage(handle: Handle<Uint8Array>, data: Uint8Array) {
+    if(!this.gpu.uploadStorage?.(handle, data)) throw new Error("GPU storage upload failed for " + handle);
+    return true;
+  }
+
+  deleteStorage(handle: Handle<Uint8Array>) {
+    this.gpu.deleteStorage?.(handle);
+  }
+
+  dispatchCompute(options: ComputePassOptions) {
+    if(!bindShader(this.gpu, options)) throw new Error("GPU compute dispatch failed for " + options.name);
+  }
+
   private packMaterial(
     mat: StandardMaterialData,
     receiveShadows: boolean,
@@ -560,6 +588,14 @@ export class NativeGpuRenderBackend implements RenderBackend {
     let tris = 0;
     let frameBegun = false;
     const drawnOpaqueInPass = new Set<ExtractedMeshDraw>();
+    const gpu = this.gpu;
+    const meshTris = this.meshTris;
+    function drawCustom(draw: ExtractedMeshDraw) {
+      if(bindShader(gpu, draw.material.custom!, draw.meshHandle, draw.modelMatrix.data)) {
+        draws++;
+        tris += meshTris.get(draw.meshHandle) ?? 0;
+      }
+    }
 
     for(let ci = 0; ci < passes.length; ci++) {
       const pass = passes[ci]!;
@@ -715,6 +751,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
       for(let i = 0; i < pass.opaqueMeshes.length; i++) {
         const d = pass.opaqueMeshes[i]!;
         drawnOpaqueInPass.add(d);
+        if(d.material.custom) {
+          drawCustom(d);
+          continue;
+        }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial);
         const drawFlags = d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0;
         this.gpu.drawMesh(
@@ -749,6 +789,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
       for(let i = 0; i < pass.transparentMeshes.length; i++) {
         const d = pass.transparentMeshes[i]!;
+        if(d.material.custom) {
+          drawCustom(d);
+          continue;
+        }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial);
         const drawFlags = GPU_DRAW_FLAG_ALPHA_BLEND | (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0);
         this.gpu.drawMesh(

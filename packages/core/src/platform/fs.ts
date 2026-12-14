@@ -301,6 +301,13 @@ export interface NativeGpuProfile {
 }
 
 export interface NativeHostGpuBinding {
+  shaderFormat?(): "spirv" | "msl" | "dxil",
+  uploadShader?(info: Uint32Array, code: Uint8Array, vertex: Uint8Array): boolean,
+  uploadStorage?(id: number, data: Uint8Array): boolean,
+  deleteShader?(id: number): void,
+  deleteStorage?(id: number): void,
+  drawCustom?(bindings: Uint32Array, uniforms: Uint8Array, model: Float32Array): boolean,
+  dispatchCompute?(bindings: Uint32Array, uniforms: Uint8Array): boolean,
   beginUploads?(): boolean,
   endUploads?(commit: boolean): boolean,
   profileFrame?(frame: number): void,
