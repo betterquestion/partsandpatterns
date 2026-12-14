@@ -12,6 +12,7 @@ export class Archetype {
 
   entities: Float64Array;
   count = 0;
+  rowRevision = 0;
   capacity = INITIAL_CAPACITY;
 
   readonly columns = new Map<number, Record<string, ColumnStorage>>();
@@ -75,6 +76,7 @@ export class Archetype {
       ticks[row] = tick;
     }
     this.count = row + 1;
+    this.rowRevision++;
     return row;
   }
 
@@ -115,6 +117,7 @@ export class Archetype {
   swapRemove(row: number): Entity | null {
     const last = this.count - 1;
     this.count = last;
+    this.rowRevision++;
     if(row === last) {
       // Clear managed references to avoid retaining GC objects
       for(const [compId, cols] of this.columns) {

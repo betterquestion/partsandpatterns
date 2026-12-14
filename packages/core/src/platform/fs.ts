@@ -464,6 +464,7 @@ export interface NativeHostWindowMetrics {
 }
 
 export interface NativeHostGlobal {
+  readonly propagateTransforms?: (position: Float32Array, rotation: Float32Array, scale: Float32Array, global: Float32Array, parents: Float32Array, changed: Uint32Array, ticks: Uint32Array, parentTicks: Uint32Array, last: number, now: number, first: boolean, rows: Uint32Array) => number,
   readonly nowMs?: () => number,
   readonly abiVersion: number,
   readonly jsRuntime: string,

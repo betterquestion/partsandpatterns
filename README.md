@@ -81,6 +81,7 @@ flowchart TD
     app --> platform
     transform --> app
     transform --> math
+    transform --> platform
     assets --> app
     assets --> platform
     input --> app

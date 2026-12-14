@@ -59,6 +59,7 @@ void install_host_bindings(JSContext *ctx) {
   JS_SetPropertyStr(ctx, host_obj, "sdlVersion", JS_NewString(ctx, sdl_ver));
   JS_SetPropertyStr(ctx, host_obj, "sumFloat32Buffer", JS_NewCFunction(ctx, js_sum_f32_buffer, "sumFloat32Buffer", 1));
 
+  install_transform_bindings(ctx, host_obj);
   install_fs_bindings(ctx, host_obj);
   install_http_bindings(ctx, host_obj);
   install_gpu_bindings(ctx, host_obj);

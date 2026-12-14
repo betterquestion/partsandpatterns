@@ -13,7 +13,7 @@ export const ALLOWED_DEPS: Record<string, readonly string[]> = {
   native: ["platform"],
   cli: ["native"],
   app: ["ecs", "time", "platform"],
-  transform: ["app", "ecs", "math"],
+  transform: ["app", "ecs", "math", "platform"],
   assets: ["app", "ecs", "platform"],
   input: ["app", "ecs", "math", "platform"],
   render: ["app", "ecs", "math", "assets", "transform", "platform"],
