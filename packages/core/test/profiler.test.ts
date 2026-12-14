@@ -4,10 +4,40 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGame, FixedUpdate, system, Update } from "../src/app/index.ts";
-import { inspectArchetypes, Profiler } from "../src/diagnostics/index.ts";
-import { Component, f32, managed, World } from "../src/ecs/index.ts";
+import { inspectArchetypes, Profiler, ProfilerHud } from "../src/diagnostics/index.ts";
+import { DefaultFeatures } from "../src/index.ts";
+import { ScanCode } from "../src/input/index.ts";
+import { PlatformResource } from "../src/platform/index.ts";
+import { UiNode } from "../src/ui/index.ts";
+import { Component, f32, managed, query, World } from "../src/ecs/index.ts";
 
 describe("frame profiling", () => {
+  it("toggles the overlay while collecting frames with the original profiler", () => {
+    const profiler = new Profiler({ history: 3 });
+    const game = createGame().use(DefaultFeatures).use(profiler).use(ProfilerHud);
+    game.start();
+    const input = game.world.requireResource(PlatformResource).input;
+    const nodes = game.world.query(query({ node: UiNode }));
+    function visible() {
+      for(const [, { node }] of nodes) {
+        if(node.zIndex === 99999) return node.display !== "none";
+      }
+      throw new Error("Missing HUD panel");
+    }
+    game.frame(0.02);
+    expect(visible()).toBe(true);
+    input.push({ kind: "keyDown", scanCode: ScanCode.F3, keyCode: "F3" });
+    game.frame(0.02);
+    expect(visible()).toBe(false);
+    input.push({ kind: "keyUp", scanCode: ScanCode.F3, keyCode: "F3" });
+    game.frame(0.02);
+    input.push({ kind: "keyDown", scanCode: ScanCode.F3, keyCode: "F3" });
+    game.frame(0.02);
+    expect(visible()).toBe(true);
+    expect(profiler.recentFrames(2).map(f => f.number)).toEqual([3, 4]);
+    game.destroy();
+  });
+
   it("keeps repeated ticks, skips inactive systems and rolls over history in order", () => {
     let time = 0;
     const profiler = new Profiler({ history: 2, now: () => time });

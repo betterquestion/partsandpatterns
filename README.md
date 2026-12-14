@@ -108,6 +108,9 @@ flowchart TD
     diag --> time
     diag --> render
     diag --> platform
+    diag --> input
+    diag --> ui
+    diag --> transform
 ```
 
 *(Note: `cli` provides the `partsandpatterns` CLI binary and the `partsandpatterns/config` subpath export. Transitive `ecs`/`math` edges permitted by `ALLOWED_DEPS` in `scripts/check-boundaries.ts` are omitted where implied by `app` for readability.)*
@@ -249,3 +252,9 @@ The snapshot and trace include current ECS archetype counts, capacity and alloca
 On Vulkan devices with graphics queue timestamps, the profiler also captures GPU pass durations. Look for `GPU Main (ms)`, `GPU Shadow (ms)` and post-processing counters. These durations are grouped by pass name and attributed to the submitting CPU frame. GPU and CPU clocks are independent. In-memory `gpuPasses` samples arrive asynchronously and can be absent on unsupported devices, while work is in flight or when all four query pools are busy. Saving a trace waits for outstanding captures.
 
 The optional adapter is specific to the pinned SDL Vulkan backend. Configure CMake with `-DPP_VULKAN_TIMESTAMPS=OFF` to use stock SDL without device measurements. Run `PP_TEST_VULKAN=1 bun test packages/core/test/profiler.test.ts` on a Vulkan display to exercise timestamp capture.
+
+### Live overlay
+
+Use `partsandpatterns dev --profile-hud` or `partsandpatterns run --profile-hud` in games with input and rendering enabled. This installs UI and profiling, and saves the same trace as `--profile`. Press F3 to hide or show the overlay without stopping capture. In code, use `game.use(DefaultFeatures).use(ProfilerHud)` with `ProfilerHud` imported from `partsandpatterns/diagnostics`.
+
+The panel samples the last 30 captured frames, showing CPU frame time, summed GPU passes when available, and the three most expensive system names by average time per frame. The FPS readout uses the game's real-time delta. The overlay itself adds UI work and entities. Use plain `--profile` for measurements without the overlay.

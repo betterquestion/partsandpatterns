@@ -205,3 +205,4 @@ export {
   type FrameProfile,
   type ProfileSpan
 } from "./profiler.ts";
+export { ProfilerHud } from "./hud.ts";

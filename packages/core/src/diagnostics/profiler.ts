@@ -145,12 +145,16 @@ export class Profiler extends Feature implements FrameObserver {
     return this.frames[(this.count - 1) % this.history];
   }
 
+  recentFrames(limit = this.history) {
+    if(!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("Expected a non-negative frame limit");
+    const frames: FrameProfile[] = [];
+    const first = this.count - Math.min(limit, this.frames.length);
+    for(let i = first; i < this.count; i++) frames.push(this.frames[i % this.history]!);
+    return frames;
+  }
+
   snapshot() {
-    const first = this.count % this.history;
-    const frames = this.frames.length < this.history
-      ? this.frames.slice()
-      : this.frames.slice(first).concat(this.frames.slice(0, first));
-    return { frames, archetypes: this.world ? inspectArchetypes(this.world) : [] };
+    return { frames: this.recentFrames(), archetypes: this.world ? inspectArchetypes(this.world) : [] };
   }
 
   toTrace() {
