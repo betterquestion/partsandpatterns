@@ -7,7 +7,7 @@
 Gameplay code describes **what** exists in the world via ECS components; `RenderFeature` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
 
 ### First-Class Render Components
-- **Cameras:** `Camera3D` (perspective/orthographic, viewport, clear color, render target, order) and `Camera2D` (orthographic, zoom, pixel scaling). Both declare `requires: [Transform, GlobalTransform, Visibility]`.
+- **Cameras:** `Camera3D` (perspective/orthographic, clear color, order) and `Camera2D` (orthographic, zoom, pixel scaling). Both declare `requires: [Transform, GlobalTransform, Visibility]`.
   - Built-in post-processing options are discoverable via typed bundle helpers (`camera3D({ transform, projection, bloom, colorGrading, tonemapping })`) while decomposing into plain ECS components underneath.
   - Custom plugin effects attach directly as components (`CustomBlur(...)`) with `requires: [Camera3D]`.
 - **3D Meshes:** `Mesh3D`, `MeshMaterial`, `CastShadows`, `ReceiveShadows`, `Visibility` / `InheritedVisibility`, `RenderLayers`.
@@ -21,7 +21,20 @@ flowchart LR
     Prepare --> Graph["Render Graph<br/>Shadow -> Opaque 3D -> Transparent 3D<br/>-> 2D Sprites -> Post -> UI -> Gizmos -> Present"]
 ```
 - **Mutable Materials:** `Material` assets live in `Assets(Material)`. Mutating a material's parameters marks it dirty and re-uploads uniforms in `Prepare` without recreating handles.
-- **Custom Escape Hatch:** Advanced users can register custom `Material` shaders or custom `RenderNode`s in the Render Graph for specialized post-processing or procedural passes.
+- **Render callbacks.** Register a `RenderNode` to run game code before or after frame submission. Custom GPU passes and camera render targets are planned.
+
+### Render dependencies
+
+`RenderGraphResource` accepts named render nodes with optional `before` and `after` lists. A node with `before: ["SubmitFrame"]` runs before backend submission even if registered later. The graph rejects unknown names, duplicate names and cycles before invoking any callbacks. Registering a node inside a callback changes the following frame.
+
+For camera passes, declare dependencies as pairs of entities. A pair places the first camera before the second when both are active. Numeric camera order still breaks ties between ready passes. Replace the full list when changing scenes, or pass an empty array to return to numeric ordering.
+
+```ts
+const graph = game.world.requireResource(RenderGraphResource);
+graph.setCameraDependencies([[worldCamera, overlayCamera]]);
+```
+
+Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/camera-order --width 720 --height 520` from the repository. Press Space to reverse the order of the two overlapping cards and press it again to restore the original order. Escape quits.
 
 ### WGSL Shader Pipeline
 - **Canonical language:** **WGSL** (`.wgsl` files).

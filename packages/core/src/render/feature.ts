@@ -394,6 +394,7 @@ export class RenderFeature extends Feature {
             const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
             const postFx = readCameraPostFx(entity, "aces");
             cameras.push({
+              entity,
               kind: "3d",
               order: cam.order,
               viewMatrix: viewMat,
@@ -425,6 +426,7 @@ export class RenderFeature extends Feature {
             const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
             const postFx = readCameraPostFx(entity, "none");
             cameras.push({
+              entity,
               kind: "2d",
               order: cam.order,
               viewMatrix: viewMat,
@@ -443,7 +445,7 @@ export class RenderFeature extends Feature {
             });
           }
 
-          cameras.sort((a, b) => a.order - b.order);
+          renderGraph.orderCameras(cameras);
 
           for(let ci = 0; ci < cameras.length; ci++) {
             Frustum.fromViewProjectionInto(cameras[ci]!.viewProjectionMatrix, getCameraFrustum(ci));
