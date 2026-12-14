@@ -4,6 +4,7 @@
 
 #include "parts_and_patterns_worker_io.h"
 #include "sandbox_fs.h"
+#include "asset_packs.h"
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
@@ -505,7 +506,7 @@ static int curl_xferinfo_cb(
 }
 
 static void execute_fs_read(const WorkerJob *job, WorkerCompletion *out) {
-  out->data = sandbox_read(job->fs_root, job->target, &out->data_len);
+  out->data = asset_read(job->fs_root, job->target, &out->data_len);
   out->ok = out->data != NULL;
   if (!out->ok) snprintf(out->error, sizeof(out->error), "Failed to read asset: %.180s", job->target);
 }
