@@ -1,4 +1,5 @@
 #include "host_internal.h"
+#include "asset_packs.h"
 
 static JSValue js_fs_read_bytes_from(JSContext *ctx, const char *root, JSValueConst arg) {
   size_t rel_len = 0;
@@ -12,7 +13,7 @@ static JSValue js_fs_read_bytes_from(JSContext *ctx, const char *root, JSValueCo
   JS_FreeCString(ctx, rel);
 
   size_t len = 0;
-  uint8_t *data = sandbox_read(root, path, &len);
+  uint8_t *data = root == g_host.asset_root ? asset_read(root, path, &len) : sandbox_read(root, path, &len);
   if (!data) {
     return JS_ThrowReferenceError(ctx, "File not found: %s", path);
   }
@@ -33,7 +34,7 @@ static JSValue js_fs_read_text_from(JSContext *ctx, const char *root, JSValueCon
   JS_FreeCString(ctx, rel);
 
   size_t len = 0;
-  uint8_t *data = sandbox_read(root, path, &len);
+  uint8_t *data = asset_read(root, path, &len);
   if (!data) {
     return JS_ThrowReferenceError(ctx, "File not found: %s", path);
   }
@@ -109,6 +110,7 @@ static JSValue js_fs_asset_exists(JSContext *ctx, JSValueConst this_val, int arg
   bool ok = sandbox_relative_path(rel, rel_len, path, sizeof(path));
   JS_FreeCString(ctx, rel);
   if (!ok) return JS_FALSE;
+  if (packs_active()) return JS_NewBool(ctx, packs_contains(path));
   FILE *file = sandbox_open(g_host.asset_root, path, false);
   if (!file) return JS_FALSE;
   fclose(file);

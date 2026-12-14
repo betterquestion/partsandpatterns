@@ -133,6 +133,7 @@ add_executable(partsandpatterns-host
 
 add_library(host-services STATIC
   src/sandbox_fs.c
+  src/asset_packs.c
   src/audio_mixer.c
   src/gpu_renderer.c
   src/gltf_loader.c
@@ -150,6 +151,8 @@ target_include_directories(host-services
   PRIVATE ${cgltf_SOURCE_DIR}
 )
 
+find_package(ZLIB REQUIRED)
+target_link_libraries(host-services PRIVATE ZLIB::ZLIB)
 target_link_libraries(host-services PUBLIC SDL3::SDL3-static)
 
 if(CURL_FOUND)

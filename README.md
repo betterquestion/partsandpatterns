@@ -143,7 +143,7 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 
 1. Install workspace dependencies: `bun install`
 2. Build the native host: `bun run build:native`
-   - Requires **CMake 3.22+**, a **C11** compiler, the **`naga` CLI** (`cargo install naga-cli --locked`), and a **Vulkan driver** at runtime.
+   - Requires **CMake 3.22+**, a **C11** compiler, **zlib** development headers, the **`naga` CLI** (`cargo install naga-cli --locked`), and a **Vulkan driver** at runtime.
 3. Build the physics plugins (for examples using `@partsandpatterns/physics-2d` or `@partsandpatterns/physics-3d`): `bun run build:physics`
    - Requires a **C11** compiler (Box2D v3) and a **C17** compiler (Box3D).
    - Alternatively, run `bun run build` to build the native host, both physics plugins, and typecheck `partsandpatterns` in one command.

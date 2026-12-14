@@ -11,10 +11,20 @@ export interface PartsAndPatternsConfig {
   readonly width?: number,
   /** Initial window height in logical pixels. Defaults to `720`. */
   readonly height?: number,
+  readonly build?: { readonly assets?: PackOptions },
   /** Optional native plugin shared library paths to load at startup. */
   readonly plugins?: readonly string[]
 }
 
 export function defineConfig(config: PartsAndPatternsConfig): PartsAndPatternsConfig {
   return config;
+}
+
+export interface PackOptions {
+  /** Target bytes or a binary size such as "512MB". Defaults to 1 GiB. */
+  readonly maxPackSize?: number | string,
+  /** First matching group wins. Unmatched paths use the game group. */
+  readonly packs?: Readonly<Record<string, readonly string[]>>,
+  /** Only keep compressed data when it saves space. Defaults to none. */
+  readonly compression?: "none" | "deflate"
 }
