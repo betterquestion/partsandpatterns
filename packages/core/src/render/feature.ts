@@ -1,7 +1,8 @@
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
+import { MeshScratch } from "./culling.ts";
 import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
-import { mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
+import { mut, optional, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec2, Vec3, Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
 import { ChildOf, GlobalTransform, TransformFeature, TransformPropagateSet } from "../transform/index.ts";
@@ -48,7 +49,7 @@ import {
   type RenderFramePacket
 } from "./gpu.ts";
 import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
-import { Material, StandardMaterial } from "./material.ts";
+import { Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
 import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 import {
   GltfScene,
@@ -295,13 +296,16 @@ export class RenderFeature extends Feature {
       return cameraFrustums[index]!;
     }
 
+    const scratch = new MeshScratch();
     const scratchModelMat = new Mat4();
     interface MutableMeshDraw {
+      materialHandle: number,
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
       modelMatrix: Mat4,
       worldPosition: Vec3,
       worldBoundsCenter: Vec3,
+      cameraMask?: number,
       worldBoundsRadius: number,
       layers: number,
       castShadows: boolean,
@@ -316,6 +320,7 @@ export class RenderFeature extends Feature {
       }
       const entry: MutableMeshDraw = {
         meshHandle: 0 as ExtractedMeshDraw["meshHandle"],
+        materialHandle: 0,
         material: FALLBACK_MATERIAL,
         modelMatrix: new Mat4(),
         worldPosition: new Vec3(),
@@ -352,7 +357,7 @@ export class RenderFeature extends Feature {
           uiOverlaySource: UiOverlaySourceResource,
           cameras3d: query({ cam: Camera3D, gt: GlobalTransform }),
           cameras2d: query({ cam: Camera2D, gt: GlobalTransform }),
-          meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility }),
+          meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers) }),
           spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility }),
           dirLights: query({ l: DirectionalLight, gt: GlobalTransform }),
           ptLights: query({ l: PointLight, gt: GlobalTransform }),
@@ -499,7 +504,41 @@ export class RenderFeature extends Feature {
           drawPoolUsed = 0;
           const candidateMeshes: MutableMeshDraw[] = [];
 
-          for(const [entity, { m, mat, gt, vis }] of meshEntities) {
+          const extract = cameras.length <= 32 ? getNativeHostGlobal()?.extractMeshes : undefined;
+          if(extract) {
+            scratch.prepare(cameras, cameraFrustums);
+            for(const { columns, count, entities } of meshEntities.chunks()) {
+              const matrices = columns.gt!.matrix as Float32Array;
+              const ids = columns.m!.mesh as Uint32Array;
+              const materialIds = columns.mat!.material as Uint32Array;
+              const layers = columns.layers?.mask as Uint32Array | undefined;
+              const casts = game.world.has(entities[0] as Entity, CastShadows);
+              const receives = game.world.has(entities[0] as Entity, ReceiveShadows);
+              scratch.gather(count, ids, layers, meshes);
+              const { rows, bounds, planes, cameraLayers } = scratch;
+              const n = extract(count, casts, matrices, bounds, planes, columns.vis!.visible as Uint8Array, rows, cameraLayers);
+              for(let i = 0; i < n; i++) {
+                const row = rows[i * 2]!;
+                const offset = row * 16;
+                const draw = allocMeshDraw();
+                draw.meshHandle = ids[row] as Handle<MeshData>;
+                draw.materialHandle = materialIds[row]!;
+                draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
+                draw.cameraMask = rows[i * 2 + 1]!;
+                for(let j = 0; j < 16; j++) draw.modelMatrix.data[j] = matrices[offset + j]!;
+                draw.worldPosition.set(matrices[offset + 12]!, matrices[offset + 13]!, matrices[offset + 14]!);
+                draw.worldBoundsCenter.set(bounds[row * 4]!, bounds[row * 4 + 1]!, bounds[row * 4 + 2]!);
+                draw.worldBoundsRadius = bounds[row * 4 + 3]!;
+                draw.layers = layers?.[row] ?? DEFAULT_ENTITY_LAYERS;
+                draw.castShadows = casts && !draw.material.custom;
+                draw.receiveShadows = receives;
+                candidateMeshes.push(draw);
+              }
+            }
+          }
+
+          const fallbackMeshes = extract ? [] : meshEntities;
+          for(const [entity, { m, mat, gt, vis }] of fallbackMeshes) {
             if(!vis.visible) continue;
             const meshHandle = m.mesh;
             const meshData = meshes.get(meshHandle);
@@ -543,7 +582,9 @@ export class RenderFeature extends Feature {
 
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
             const draw = allocMeshDraw();
+            draw.cameraMask = undefined;
             draw.meshHandle = meshHandle;
+            draw.materialHandle = mat.material;
             draw.material = material;
             draw.modelMatrix.data.set(rawBuf);
             draw.worldPosition.set(wx, wy, wz);
@@ -609,7 +650,7 @@ export class RenderFeature extends Feature {
                   passShadowCasters.push(draw);
                 }
                 const c = draw.worldBoundsCenter;
-                if(!frustum.intersectsSphereXYZ(c.x, c.y, c.z, draw.worldBoundsRadius)) {
+                if(draw.cameraMask === undefined ? !frustum.intersectsSphereXYZ(c.x, c.y, c.z, draw.worldBoundsRadius) : !(draw.cameraMask & (1 << ci))) {
                   continue;
                 }
                 if(draw.material.alphaMode === "blend") {
