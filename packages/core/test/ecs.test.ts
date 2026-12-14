@@ -24,6 +24,41 @@ import { Color, Mat4, Quat } from "../src/math/index.ts";
 import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
 
 describe("partsandpatterns/ecs", () => {
+  it("looks up filtered entities without rebinding active iterators and tracks migrated writes", () => {
+    const world = new World();
+    const Value = Component.Struct("LookupValue", { n: f32(0) });
+    const Skip = Component.Tag("Skip");
+    const Flag = Component.Tag("Flag");
+    const a = world.spawn(Value({ n: 1 }));
+    const b = world.spawn(Value({ n: 2 }), Flag);
+    const skipped = world.spawn(Value(), Skip);
+    const values = world.query(query({ value: mut(Value), flag: optional(Flag) }).where(not(Skip)));
+    const changedValues = world.query(query({ value: Value }).where(changed(Value)));
+    changedValues._setLastRunTick(world.changeTick);
+    world.advanceTick();
+    expect(values.get(skipped)).toBeUndefined();
+    expect(values.get(world.spawn(Flag))).toBeUndefined();
+    for(const [id, row] of values) {
+      if(id !== a) continue;
+      const other = values.get(b)!;
+      expect(other.flag).toBe(true);
+      other.value.n = 8;
+      expect(row.value.n).toBe(1);
+      expect(row.flag).toBeUndefined();
+    }
+    expect(changedValues.get(a)).toBeUndefined();
+    expect(changedValues.get(b)?.value.n).toBe(8);
+    const live = world.get(a, Value)!;
+    world.add(a, Flag);
+    live.n = 9;
+    expect(changedValues.get(a)?.value.n).toBe(9);
+    expect(values.get(a)?.flag).toBe(true);
+    world.despawn(a);
+    world.spawn(Value());
+    expect(values.get(a)).toBeUndefined();
+    expect(() => live.n).toThrow();
+  });
+
   it("supports generational entity IDs with free-list recycling and stale-handle rejection", () => {
     const world = new World();
     const e1 = world.spawn();

@@ -1,6 +1,6 @@
 import { Fibers, Last, Feature, system, type Game } from "../app/index.ts";
 import { defineResource, mut } from "../ecs/index.ts";
-import { Color, Vec3, type Vec3Like } from "../math/index.ts";
+import { Color, type Vec3Like } from "../math/index.ts";
 import { GizmoSourceResource, RenderStats, type GizmoVertexSource } from "../render/index.ts";
 import { FixedTime, RealTime } from "../time/index.ts";
 
@@ -8,6 +8,13 @@ function rx(v: Vec3Like): number { return Array.isArray(v) ? v[0] : (v as { x: n
 function ry(v: Vec3Like): number { return Array.isArray(v) ? v[1] : (v as { y: number }).y; }
 function rz(v: Vec3Like): number { return Array.isArray(v) ? v[2] : (v as { z: number }).z; }
 
+const originZero = [0, 0, 0] as const;
+const white = Color.white();
+const rayColor = Color.hex(0xfacc15);
+const axisX = Color.linear(1, 0.15, 0.15, 1);
+const axisY = Color.linear(0.15, 1, 0.15, 1);
+const axisZ = Color.linear(0.2, 0.45, 1, 1);
+const boxColor = Color.hex(0x22c55e);
 /** Immediate-mode 3D debug drawing buffer (`[x, y, z, r, g, b, a]` per line endpoint). */
 export class GizmosDrawer implements GizmoVertexSource {
   private readonly data: number[] = [];
@@ -16,33 +23,38 @@ export class GizmosDrawer implements GizmoVertexSource {
     return Math.floor(this.data.length / 14);
   }
 
-  line(a: Vec3Like, b: Vec3Like, color: Color = Color.white()): this {
+  line(a: Vec3Like, b: Vec3Like, color: Color = white): this {
+    return this.segment(rx(a), ry(a), rz(a), rx(b), ry(b), rz(b), color);
+  }
+
+  private segment(ax: number, ay: number, az: number, bx: number, by: number, bz: number, color: Color): this {
     this.data.push(
-      rx(a), ry(a), rz(a), color.r, color.g, color.b, color.a,
-      rx(b), ry(b), rz(b), color.r, color.g, color.b, color.a
+      ax, ay, az, color.r, color.g, color.b, color.a,
+      bx, by, bz, color.r, color.g, color.b, color.a
     );
     return this;
   }
 
-  ray(origin: Vec3Like, dir: Vec3Like, length = 1, color: Color = Color.hex(0xfacc15)): this {
+  ray(origin: Vec3Like, dir: Vec3Like, length = 1, color: Color = rayColor): this {
     const ox = rx(origin);
     const oy = ry(origin);
     const oz = rz(origin);
-    const d = Vec3.from(dir).normalize().scale(length);
-    return this.line([ox, oy, oz], [ox + d.x, oy + d.y, oz + d.z], color);
+    const dx = rx(dir), dy = ry(dir), dz = rz(dir);
+    const scale = length / (Math.hypot(dx, dy, dz) || 1);
+    return this.segment(ox, oy, oz, ox + dx * scale, oy + dy * scale, oz + dz * scale, color);
   }
 
-  axes(origin: Vec3Like = [0, 0, 0], size = 1): this {
+  axes(origin: Vec3Like = originZero, size = 1): this {
     const ox = rx(origin);
     const oy = ry(origin);
     const oz = rz(origin);
-    this.line([ox, oy, oz], [ox + size, oy, oz], Color.linear(1, 0.15, 0.15, 1));
-    this.line([ox, oy, oz], [ox, oy + size, oz], Color.linear(0.15, 1, 0.15, 1));
-    this.line([ox, oy, oz], [ox, oy, oz + size], Color.linear(0.2, 0.45, 1, 1));
+    this.segment(ox, oy, oz, ox + size, oy, oz, axisX);
+    this.segment(ox, oy, oz, ox, oy + size, oz, axisY);
+    this.segment(ox, oy, oz, ox, oy, oz + size, axisZ);
     return this;
   }
 
-  box(center: Vec3Like, halfExtents: Vec3Like, color: Color = Color.hex(0x22c55e)): this {
+  box(center: Vec3Like, halfExtents: Vec3Like, color: Color = boxColor): this {
     const cx = rx(center), cy = ry(center), cz = rz(center);
     const hx = rx(halfExtents), hy = ry(halfExtents), hz = rz(halfExtents);
     const x0 = cx - hx, x1 = cx + hx;
@@ -50,49 +62,49 @@ export class GizmosDrawer implements GizmoVertexSource {
     const z0 = cz - hz, z1 = cz + hz;
 
     // Bottom rectangle
-    this.line([x0, y0, z0], [x1, y0, z0], color);
-    this.line([x1, y0, z0], [x1, y0, z1], color);
-    this.line([x1, y0, z1], [x0, y0, z1], color);
-    this.line([x0, y0, z1], [x0, y0, z0], color);
+    this.segment(x0, y0, z0, x1, y0, z0, color);
+    this.segment(x1, y0, z0, x1, y0, z1, color);
+    this.segment(x1, y0, z1, x0, y0, z1, color);
+    this.segment(x0, y0, z1, x0, y0, z0, color);
     // Top rectangle
-    this.line([x0, y1, z0], [x1, y1, z0], color);
-    this.line([x1, y1, z0], [x1, y1, z1], color);
-    this.line([x1, y1, z1], [x0, y1, z1], color);
-    this.line([x0, y1, z1], [x0, y1, z0], color);
+    this.segment(x0, y1, z0, x1, y1, z0, color);
+    this.segment(x1, y1, z0, x1, y1, z1, color);
+    this.segment(x1, y1, z1, x0, y1, z1, color);
+    this.segment(x0, y1, z1, x0, y1, z0, color);
     // Verticals
-    this.line([x0, y0, z0], [x0, y1, z0], color);
-    this.line([x1, y0, z0], [x1, y1, z0], color);
-    this.line([x1, y0, z1], [x1, y1, z1], color);
-    this.line([x0, y0, z1], [x0, y1, z1], color);
+    this.segment(x0, y0, z0, x0, y1, z0, color);
+    this.segment(x1, y0, z0, x1, y1, z0, color);
+    this.segment(x1, y0, z1, x1, y1, z1, color);
+    this.segment(x0, y0, z1, x0, y1, z1, color);
     return this;
   }
 
-  rect(center: Vec3Like, width: number, height: number, color: Color = Color.white()): this {
+  rect(center: Vec3Like, width: number, height: number, color: Color = white): this {
     const cx = rx(center), cy = ry(center), cz = rz(center);
     const hw = width * 0.5, hh = height * 0.5;
-    this.line([cx - hw, cy - hh, cz], [cx + hw, cy - hh, cz], color);
-    this.line([cx + hw, cy - hh, cz], [cx + hw, cy + hh, cz], color);
-    this.line([cx + hw, cy + hh, cz], [cx - hw, cy + hh, cz], color);
-    this.line([cx - hw, cy + hh, cz], [cx - hw, cy - hh, cz], color);
+    this.segment(cx - hw, cy - hh, cz, cx + hw, cy - hh, cz, color);
+    this.segment(cx + hw, cy - hh, cz, cx + hw, cy + hh, cz, color);
+    this.segment(cx + hw, cy + hh, cz, cx - hw, cy + hh, cz, color);
+    this.segment(cx - hw, cy + hh, cz, cx - hw, cy - hh, cz, color);
     return this;
   }
 
-  circle(center: Vec3Like, radius: number, color: Color = Color.white(), segments = 24): this {
+  circle(center: Vec3Like, radius: number, color: Color = white, segments = 24): this {
     const cx = rx(center), cy = ry(center), cz = rz(center);
     const step = (Math.PI * 2) / segments;
     for(let i = 0; i < segments; i++) {
       const a0 = i * step;
       const a1 = (i + 1) * step;
-      this.line(
-        [cx + Math.cos(a0) * radius, cy, cz + Math.sin(a0) * radius],
-        [cx + Math.cos(a1) * radius, cy, cz + Math.sin(a1) * radius],
+      this.segment(
+        cx + Math.cos(a0) * radius, cy, cz + Math.sin(a0) * radius,
+        cx + Math.cos(a1) * radius, cy, cz + Math.sin(a1) * radius,
         color
       );
     }
     return this;
   }
 
-  sphere(center: Vec3Like, radius: number, color: Color = Color.white(), segments = 24): this {
+  sphere(center: Vec3Like, radius: number, color: Color = white, segments = 24): this {
     const cx = rx(center), cy = ry(center), cz = rz(center);
     const step = (Math.PI * 2) / segments;
     for(let i = 0; i < segments; i++) {
@@ -101,11 +113,11 @@ export class GizmosDrawer implements GizmoVertexSource {
       const c0 = Math.cos(a0) * radius, s0 = Math.sin(a0) * radius;
       const c1 = Math.cos(a1) * radius, s1 = Math.sin(a1) * radius;
       // XZ ring
-      this.line([cx + c0, cy, cz + s0], [cx + c1, cy, cz + s1], color);
+      this.segment(cx + c0, cy, cz + s0, cx + c1, cy, cz + s1, color);
       // XY ring
-      this.line([cx + c0, cy + s0, cz], [cx + c1, cy + s1, cz], color);
+      this.segment(cx + c0, cy + s0, cz, cx + c1, cy + s1, cz, color);
       // YZ ring
-      this.line([cx, cy + c0, cz + s0], [cx, cy + c1, cz + s1], color);
+      this.segment(cx, cy + c0, cz + s0, cx, cy + c1, cz + s1, color);
     }
     return this;
   }
@@ -170,6 +182,7 @@ export class DiagnosticsFeature extends Feature {
           diag: mut(Diagnostics)
         },
         ({ real, fixed, fibers, renderStats, diag }) => {
+          gizmos.clear();
           diag.frameTimeMs = real.delta * 1000;
           diag.fps = real.delta > 0 ? 1 / real.delta : 0;
           diag.fixedTicksPerFrame = fixed.tick - prevFixedTick;

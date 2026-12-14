@@ -124,9 +124,8 @@ function resolveAncestorGlobalTransform(world: World, entity: Entity, out: Mat4)
   scratchAncestors.clear();
   scratchAncestors.add(curr);
   while(true) {
-    const parents = world.targets(curr, ChildOf);
-    if(parents.length === 0) return null;
-    const parent = parents[0]!;
+    const parent = world._firstTarget(curr, ChildOf);
+    if(parent === undefined) return null;
     if(scratchAncestors.has(parent)) return null;
     scratchAncestors.add(parent);
     if(world._locateEntity(parent, scratchLoc) && scratchLoc.arch) {
@@ -160,10 +159,11 @@ function propagateSubtree(
   const globalCols = arch.columns.get(GlobalTransform.id);
   if(!transformCols || !globalCols) {
     // Walk through transform-less intermediate entities preserving the nearest ancestor matrix
-    const children = world.sources(entity, ChildOf);
+    const children = world._sources(entity, ChildOf);
+    if(!children) return 0;
     let updated = 0;
-    for(let i = 0; i < children.length; i++) {
-      updated += propagateSubtree(world, children[i]!, parentMat, depth);
+    for(const child of children) {
+      updated += propagateSubtree(world, child, parentMat, depth);
     }
     return updated;
   }
@@ -191,12 +191,12 @@ function propagateSubtree(
   }
   arch.markChanged(GlobalTransform.id, row, world.changeTick);
 
-  const children = world.sources(entity, ChildOf);
-  if(children.length > 0) {
+  const children = world._sources(entity, ChildOf);
+  if(children?.size) {
     const stackMat = getStackMat(depth);
     stackMat.data.set(globalMatBuf.subarray(gOff, gOff + 16));
-    for(let i = 0; i < children.length; i++) {
-      updated += propagateSubtree(world, children[i]!, stackMat, depth + 1);
+    for(const child of children) {
+      updated += propagateSubtree(world, child, stackMat, depth + 1);
     }
   }
 
@@ -216,9 +216,8 @@ export function propagateTransforms(world: World, dirtyEntities: ReadonlySet<Ent
     scratchAncestors.clear();
     while(!scratchAncestors.has(curr)) {
       scratchAncestors.add(curr);
-      const parents = world.targets(curr, ChildOf);
-      if(parents.length === 0) break;
-      const parent = parents[0]!;
+      const parent = world._firstTarget(curr, ChildOf);
+      if(parent === undefined) break;
       if(dirtyEntities.has(parent)) {
         topDirty = parent;
       }

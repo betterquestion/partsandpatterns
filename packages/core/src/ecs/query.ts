@@ -255,22 +255,29 @@ export function query<S extends QueryShape = Record<string, never>>(shape?: S): 
   return buildQueryDescriptor((shape ?? {}) as S, []);
 }
 
-interface CursorSlot {
-  readonly term: ParsedTerm,
-  readonly cursor: BoundCursorView | null
+class CursorSlot {
+  arch!: Archetype;
+  row = 0;
+  readonly onWrite: (() => void) | null;
+
+  constructor(readonly term: ParsedTerm, readonly cursor: BoundCursorView | null, world: World) {
+    this.onWrite = term.mutable && cursor
+      ? () => this.arch.markChanged(term.def.id, this.row, world.changeTick)
+      : null;
+  }
 }
 
-function createRowCursors(terms: readonly ParsedTerm[]): { row: Record<string, unknown>, slots: CursorSlot[] } {
+function createRowCursors(world: World, terms: readonly ParsedTerm[]): { row: Record<string, unknown>, slots: CursorSlot[] } {
   const row: Record<string, unknown> = {};
   const slots: CursorSlot[] = [];
   for(const term of terms) {
     if(term.def.__kind === "struct") {
       const cursor = createCursorView(term.def);
       row[term.key] = cursor.view;
-      slots.push({ term, cursor });
+      slots.push(new CursorSlot(term, cursor, world));
     } else {
       row[term.key] = true;
-      slots.push({ term, cursor: null });
+      slots.push(new CursorSlot(term, null, world));
     }
   }
   return { row, slots };
@@ -280,21 +287,20 @@ function bindRowCursors(
   slots: readonly CursorSlot[],
   rowObj: Record<string, unknown>,
   arch: Archetype,
-  rowIndex: number,
-  world: World
+  rowIndex: number
 ): void {
   for(let i = 0; i < slots.length; i++) {
-    const { term, cursor } = slots[i]!;
+    const slot = slots[i]!;
+    const { term, cursor } = slot;
     if(!arch.has(term.def.id)) {
       rowObj[term.key] = undefined;
       continue;
     }
     if(cursor) {
       const cols = arch.columns.get(term.def.id)!;
-      const onWrite = term.mutable
-        ? () => { arch.markChanged(term.def.id, rowIndex, world.changeTick); }
-        : null;
-      cursor.bind(cols, rowIndex, onWrite, !term.mutable);
+      slot.arch = arch;
+      slot.row = rowIndex;
+      cursor.bind(cols, rowIndex, slot.onWrite, !term.mutable);
       rowObj[term.key] = cursor.view;
     } else {
       rowObj[term.key] = true;
@@ -315,12 +321,14 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
   private lastRunTick = 0;
   private hasRun = false;
 
+  private readonly location: { arch: Archetype | undefined, row: number } = { arch: undefined, row: -1 };
+  private lookupCursors?: ReturnType<typeof createRowCursors>;
   private readonly cursorPool: Array<CursorFrame<S>> = [];
 
   constructor(world: World, descriptor: QueryDescriptor<S>) {
     this.world = world;
     this.descriptor = descriptor;
-    const cursors = createRowCursors(descriptor.parsedTerms);
+    const cursors = createRowCursors(world, descriptor.parsedTerms);
     const tuple: [Entity, QueryRow<S>] = [0 as Entity, cursors.row as QueryRow<S>];
     this.cursorPool.push({ cursors, tuple });
   }
@@ -329,7 +337,7 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
     if(this.cursorPool.length > 0) {
       return this.cursorPool.pop()!;
     }
-    const cursors = createRowCursors(this.descriptor.parsedTerms);
+    const cursors = createRowCursors(this.world, this.descriptor.parsedTerms);
     const tuple: [Entity, QueryRow<S>] = [0 as Entity, cursors.row as QueryRow<S>];
     return { cursors, tuple };
   }
@@ -350,25 +358,31 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
     }
     const matched: Archetype[] = [];
     for(const arch of this.world._archetypes()) {
-      let ok = true;
-      for(const term of this.descriptor.parsedTerms) {
-        if(!term.optional && !arch.has(term.def.id)) {
-          ok = false;
-          break;
-        }
-      }
-      if(!ok) continue;
-      for(const filter of this.descriptor.filters) {
-        if(!matchesArchetypeFilter(arch, filter)) {
-          ok = false;
-          break;
-        }
-      }
-      if(ok) matched.push(arch);
+      if(this.matchesArchetype(arch)) matched.push(arch);
     }
     this.matchingArchetypes = matched;
     this.cachedArchetypeVersion = this.world.archetypeVersion;
     return matched;
+  }
+
+  private matchesArchetype(arch: Archetype) {
+    for(const term of this.descriptor.parsedTerms) {
+      if(!term.optional && !arch.has(term.def.id)) return false;
+    }
+    for(const filter of this.descriptor.filters) {
+      if(!matchesArchetypeFilter(arch, filter)) return false;
+    }
+    return true;
+  }
+
+  /** Borrow a matching row until the next get() or structural change. Independent of iteration. */
+  get(entity: Entity): QueryRow<S> | undefined {
+    if(!this.world._locateEntity(entity, this.location)) return undefined;
+    const { arch, row } = this.location;
+    if(!arch || !this.matchesArchetype(arch) || !this.matchesRow(arch, row)) return undefined;
+    const cursors = this.lookupCursors ??= createRowCursors(this.world, this.descriptor.parsedTerms);
+    bindRowCursors(cursors.slots, cursors.row, arch, row);
+    return cursors.row as QueryRow<S>;
   }
 
   private matchesRow(arch: Archetype, row: number): boolean {
@@ -392,7 +406,7 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
         for(let r = 0; r < count; r++) {
           if(!this.matchesRow(arch, r)) continue;
           tuple[0] = arch.entities[r] as Entity;
-          bindRowCursors(slots, rowObj, arch, r, this.world);
+          bindRowCursors(slots, rowObj, arch, r);
           yield tuple;
         }
       }
@@ -462,7 +476,7 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
 
     const frame = this.acquireCursorFrame();
     try {
-      bindRowCursors(frame.cursors.slots, frame.cursors.row, matchedArch, matchedRow, this.world);
+      bindRowCursors(frame.cursors.slots, frame.cursors.row, matchedArch, matchedRow);
       frame.tuple[0] = entity;
       return frame.tuple;
     } finally {
@@ -515,8 +529,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
       }
     }
 
-    const leftCursors = createRowCursors(this.descriptor.parsedTerms);
-    const rightCursors = createRowCursors(this.descriptor.parsedTerms);
+    const leftCursors = createRowCursors(this.world, this.descriptor.parsedTerms);
+    const rightCursors = createRowCursors(this.world, this.descriptor.parsedTerms);
     const leftTuple: [Entity, QueryRow<S>] = [0 as Entity, leftCursors.row as QueryRow<S>];
     const rightTuple: [Entity, QueryRow<S>] = [0 as Entity, rightCursors.row as QueryRow<S>];
     const pairTuple: [[Entity, QueryRow<S>], [Entity, QueryRow<S>]] = [leftTuple, rightTuple];
@@ -524,11 +538,11 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
     for(let i = 0; i < flat.length; i++) {
       const a = flat[i]!;
       leftTuple[0] = a.arch.entities[a.row] as Entity;
-      bindRowCursors(leftCursors.slots, leftCursors.row, a.arch, a.row, this.world);
+      bindRowCursors(leftCursors.slots, leftCursors.row, a.arch, a.row);
       for(let j = i + 1; j < flat.length; j++) {
         const b = flat[j]!;
         rightTuple[0] = b.arch.entities[b.row] as Entity;
-        bindRowCursors(rightCursors.slots, rightCursors.row, b.arch, b.row, this.world);
+        bindRowCursors(rightCursors.slots, rightCursors.row, b.arch, b.row);
         yield pairTuple;
       }
     }
