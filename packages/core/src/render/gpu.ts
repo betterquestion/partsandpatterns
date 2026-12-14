@@ -1,5 +1,6 @@
-import type { FrameObserver } from "../app/index.ts";
-import { defineResource, type Handle } from "../ecs/index.ts";
+import { RenderGraph } from "./graph.ts";
+export { RenderGraph, type RenderNode } from "./graph.ts";
+import { defineResource, type Entity, type Handle } from "../ecs/index.ts";
 import { Mat4, Vec3, type Color, type Vec2, type Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
 import type { TonemappingMode } from "./components.ts";
@@ -17,6 +18,7 @@ export interface ExtractedColorGrading {
 }
 
 export interface ExtractedCamera {
+  readonly entity?: Entity,
   readonly kind: "3d" | "2d",
   readonly order: number,
   readonly viewMatrix: Mat4,
@@ -144,46 +146,6 @@ export interface RenderBackend {
   deleteMesh?(handle: Handle<MeshData>): boolean | void,
   deleteTexture?(handle: Handle<TextureData>): boolean | void,
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void
-}
-
-export interface RenderNode {
-  readonly name: string,
-  run(packet: RenderFramePacket, backend: RenderBackend, stats: RenderStatsData): void
-}
-
-export class RenderGraph {
-  private readonly nodes: RenderNode[] = [];
-
-  addNode(node: RenderNode): this {
-    this.nodes.push(node);
-    return this;
-  }
-
-  insertBefore(targetName: string, node: RenderNode): this {
-    const idx = this.nodes.findIndex(n => n.name === targetName);
-    if(idx === -1) {
-      this.nodes.push(node);
-    } else {
-      this.nodes.splice(idx, 0, node);
-    }
-    return this;
-  }
-
-  nodeNames(): readonly string[] {
-    return this.nodes.map(n => n.name);
-  }
-
-  execute(packet: RenderFramePacket, backend: RenderBackend, stats: RenderStatsData, observer?: FrameObserver): void {
-    for(let i = 0; i < this.nodes.length; i++) {
-      const node = this.nodes[i]!;
-      const start = observer?.now();
-      try {
-        node.run(packet, backend, stats);
-      } finally {
-        if(start !== undefined) observer!.record("render", node.name, start);
-      }
-    }
-  }
 }
 
 function isValidMeshData(mesh: MeshData): boolean {
