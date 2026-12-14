@@ -88,3 +88,20 @@ Shipped as independent packages (`@partsandpatterns/physics-2d` backed by **Box2
 - **Diagnostics & Debug Draw (`partsandpatterns/diagnostics`):**
   - `DiagnosticsFeature`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
   - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.
+
+### Direct light and camera post-processing
+
+Directional, point and spot lights use Cook–Torrance reflection with GGX, height-correlated Smith visibility and Schlick Fresnel. The metallic factor reduces the diffuse response and tints specular reflections. Existing light intensity units are unchanged.
+
+```ts
+commands.spawn(camera3D({
+  transform: Transform.fromXYZ(0, 4, 7).lookingAt(0, 0, 0),
+  tonemapping: "agx",
+  fxaa: true,
+  bloom: { intensity: 0.4, threshold: 1 }
+}));
+```
+
+The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for a softer highlight roll-off or add `Fxaa()` to a camera for edge smoothing. Each option enables the HDR composite independently. The bloom blur runs only for positive bloom intensity. UI and gizmos are composited afterwards.
+
+The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).

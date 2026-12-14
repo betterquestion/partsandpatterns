@@ -35,6 +35,7 @@ export interface ExtractedCamera {
   readonly aspect?: number,
   readonly bloom?: ExtractedBloom,
   readonly colorGrading?: ExtractedColorGrading,
+  readonly fxaa?: boolean,
   readonly tonemapping?: TonemappingMode
 }
 
@@ -297,6 +298,7 @@ function tonemapModeToCode(mode: TonemappingMode | undefined, kind: "3d" | "2d")
   const effective = mode ?? (kind === "2d" ? "none" : "aces");
   if(effective === "none") return 0;
   if(effective === "reinhard") return 1;
+  if(effective === "agx") return 3;
   return 2;
 }
 
@@ -693,7 +695,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         break;
       }
 
-      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode);
+      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false);
 
       drawnOpaqueInPass.clear();
       for(let i = 0; i < pass.opaqueMeshes.length; i++) {

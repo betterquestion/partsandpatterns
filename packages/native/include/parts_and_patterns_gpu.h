@@ -16,6 +16,7 @@
 #define PARTS_AND_PATTERNS_TONEMAP_NONE     0u
 #define PARTS_AND_PATTERNS_TONEMAP_REINHARD 1u
 #define PARTS_AND_PATTERNS_TONEMAP_ACES     2u
+#define PARTS_AND_PATTERNS_TONEMAP_AGX      3u
 
 bool parts_and_patterns_gpu_init(SDL_Window *window);
 void parts_and_patterns_gpu_set_vsync(bool enabled);
@@ -83,7 +84,8 @@ void parts_and_patterns_gpu_set_camera_post_fx(
   float bloom_threshold,
   float exposure,
   float saturation,
-  uint32_t tonemap_mode
+  uint32_t tonemap_mode,
+  bool fxaa
 );
 
 void parts_and_patterns_gpu_draw_mesh(

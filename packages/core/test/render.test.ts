@@ -83,6 +83,16 @@ describe("partsandpatterns/render", () => {
 
     const sphere = createSphereMesh(1, 12, 8);
     expect(sphere.vertexCount).toBe(13 * 9);
+    function position(i: number) {
+      const offset = sphere.indices[i]! * 3;
+      return new Vec3(sphere.positions[offset]!, sphere.positions[offset + 1]!, sphere.positions[offset + 2]!);
+    }
+    for(let i = 0; i < sphere.indexCount; i += 3) {
+      const a = position(i);
+      const outward = position(i + 1).sub(a).cross(position(i + 2).sub(a));
+      // Degenerate triangles at the poles have zero area.
+      expect(outward.dot(a)).toBeGreaterThanOrEqual(-1e-8);
+    }
   });
 
   it("extracts cameras, culls out-of-frustum meshes, propagates visibility, sorts transparents & sprites, and executes RenderGraph", () => {
@@ -269,6 +279,7 @@ describe("partsandpatterns/render", () => {
       meshId?: number,
       drawFlags?: number,
       postFx?: number[],
+      fxaa?: boolean,
       lights?: Float32Array
     }> = [];
 
@@ -284,8 +295,8 @@ describe("partsandpatterns/render", () => {
         calls.push({ kind: "beginCamera", clearColorTarget, lights: new Float32Array(lights) });
         return true;
       },
-      setPostFx(bi, bt, exp, sat, tm) {
-        calls.push({ kind: "setPostFx", postFx: [bi, bt, exp, sat, tm] });
+      setPostFx(bi, bt, exp, sat, tm, fxaa = false) {
+        calls.push({ kind: "setPostFx", fxaa, postFx: [bi, bt, exp, sat, tm] });
       },
       drawMesh(meshId, _model, _mat, _tex, _cast, drawFlags) {
         calls.push({ kind: "drawMesh", meshId, drawFlags });
@@ -317,6 +328,7 @@ describe("partsandpatterns/render", () => {
         transform: Transform.fromXYZ(0, 0, 6).lookingAt(0, 0, 0),
         bloom: { intensity: 0.5, threshold: 1.2 },
         colorGrading: { exposure: 1.5, saturation: 0.5 },
+        fxaa: true,
         tonemapping: "reinhard"
       }),
       RenderLayers({ mask: 1 })
@@ -327,7 +339,7 @@ describe("partsandpatterns/render", () => {
       Camera3D({ order: 1 }),
       Transform.fromXYZ(0, 0, 6).lookingAt(0, 0, 20),
       RenderLayers({ mask: 2 }),
-      Tonemapping({ mode: "none" })
+      Tonemapping({ mode: "agx" })
     );
 
     // Camera 2: 2D overlay camera on layer 2 (mask 4)
@@ -386,7 +398,8 @@ describe("partsandpatterns/render", () => {
     expect(postFxCalls[0]!.postFx![2]).toBeCloseTo(1.5);
     expect(postFxCalls[0]!.postFx![3]).toBeCloseTo(0.5);
     expect(postFxCalls[0]!.postFx![4]).toBe(1); // reinhard
-    expect(postFxCalls[1]!.postFx).toEqual([0, 1, 1, 1, 0]); // none
+    expect(postFxCalls[1]!.postFx).toEqual([0, 1, 1, 1, 3]); // AgX
+    expect(postFxCalls.map(c => c.fxaa)).toEqual([true, false, false]);
     expect(postFxCalls[2]!.postFx).toEqual([0, 1, 1, 1, 0]); // 2d defaults to none
 
     // Check draws: Camera 0 drew meshLayer0 (doubleSided), Camera 1 drew meshLayer1 (blend), Camera 2 drew sprite quad (doubleSided|blend)

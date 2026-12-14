@@ -336,7 +336,8 @@ export interface NativeHostGpuBinding {
     bloomThreshold: number,
     exposure: number,
     saturation: number,
-    tonemapMode: number
+    tonemapMode: number,
+    fxaa?: boolean
   ): void,
   drawMesh(
     meshId: number,

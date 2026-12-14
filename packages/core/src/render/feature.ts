@@ -21,6 +21,7 @@ import {
   RenderLayers,
   SpotLight,
   Sprite,
+  Fxaa,
   Tonemapping,
   Visibility,
   type TonemappingMode,
@@ -421,6 +422,7 @@ export class RenderFeature extends Feature {
               aspect,
               bloom: postFx.bloom,
               colorGrading: postFx.colorGrading,
+              fxaa: game.world.has(entity, Fxaa),
               tonemapping: postFx.tonemapping
             });
           }
@@ -452,6 +454,7 @@ export class RenderFeature extends Feature {
               aspect,
               bloom: postFx.bloom,
               colorGrading: postFx.colorGrading,
+              fxaa: game.world.has(entity, Fxaa),
               tonemapping: postFx.tonemapping
             });
           }

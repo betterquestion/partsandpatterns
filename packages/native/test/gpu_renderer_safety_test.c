@@ -622,6 +622,18 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
     1, 1, 1, 1,  0, 0, 0, 0,  0.5f, 0, 0, 0,  0, 0, 1, 1
   };
 
+  // AgX and FXAA must each request the HDR composite without a bloom blur.
+  for (int fx = 0; fx < 2; fx++) {
+    assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+    parts_and_patterns_gpu_set_camera_post_fx(0, 1, 1, 1, fx ? PARTS_AND_PATTERNS_TONEMAP_ACES : PARTS_AND_PATTERNS_TONEMAP_AGX, fx != 0);
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0u);
+    reset_frame_counters();
+    parts_and_patterns_gpu_end_frame();
+    assert(g_mock.draw_primitives_calls == 1 && g_mock.draw_indexed_calls == 1);
+    assert(!g_gpu.bloom_tex_a && !g_gpu.bloom_tex_b);
+    assert(g_mock.bound_pipelines[0] == g_gpu.pbr_hdr_opaque_cull);
+    assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
+  }
   // Camera 0 (clear=true, direct): opaque single, opaque double, blend single, blend double, shadow-only
   assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
   parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, true, 0u);
@@ -632,7 +644,7 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
 
   // Camera 1 (clear=false overlay, with Bloom active!)
   assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 0, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
-  parts_and_patterns_gpu_set_camera_post_fx(0.4f, 1.0f, 1.2f, 0.8f, PARTS_AND_PATTERNS_TONEMAP_REINHARD);
+  parts_and_patterns_gpu_set_camera_post_fx(0.4f, 1.0f, 1.2f, 0.8f, PARTS_AND_PATTERNS_TONEMAP_REINHARD, false);
   parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED);
 
   reset_frame_counters();
