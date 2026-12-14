@@ -29,8 +29,10 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(quickjs_ng)
 
-if(NOT MSVC)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_compile_options(qjs PRIVATE -Wno-error=discarded-qualifiers)
+elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
+  target_compile_options(qjs PRIVATE -Wno-error=incompatible-pointer-types-discards-qualifiers)
 endif()
 
 # --- SDL3 (pinned release-3.2.30) ---
@@ -87,9 +89,35 @@ FetchContent_MakeAvailable(cgltf)
 # --- Optional libcurl for native HTTP ---
 find_package(CURL QUIET)
 
+find_program(BUN_EXECUTABLE bun REQUIRED)
+set(ABI_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/generated/abi.h")
+set(ABI_TYPES "${CMAKE_CURRENT_SOURCE_DIR}/../core/src/platform/generated/abi.ts")
+set(SHADER_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/generated/shaders_embed.h")
+file(GLOB WGSL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.wgsl")
+
+add_custom_command(OUTPUT "${ABI_HEADER}" "${ABI_TYPES}"
+  COMMAND "${BUN_EXECUTABLE}" scripts/codegen-abi.ts
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  DEPENDS abi/schema.ts scripts/codegen-abi.ts scripts/write-if-changed.ts
+  VERBATIM)
+add_custom_command(OUTPUT "${SHADER_HEADER}"
+  COMMAND "${BUN_EXECUTABLE}" scripts/compile-shaders.ts
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  DEPENDS ${WGSL_SOURCES} scripts/compile-shaders.ts scripts/write-if-changed.ts
+  VERBATIM)
+add_custom_target(host-codegen DEPENDS "${ABI_HEADER}" "${ABI_TYPES}" "${SHADER_HEADER}")
+
+option(PP_SANITIZERS "Enable address and undefined behavior sanitizers for host code" OFF)
+if(PP_SANITIZERS)
+  if(MSVC OR NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    message(FATAL_ERROR "PP_SANITIZERS requires GCC or Clang")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 add_executable(partsandpatterns-host
   src/main.c
-  src/sandbox_fs.c
   src/js_buffers.c
   src/js_bindings_fs.c
   src/js_bindings_http.c
@@ -101,6 +129,10 @@ add_executable(partsandpatterns-host
   src/js_bindings_window.c
   src/js_host.c
   src/event_loop.c
+)
+
+add_library(host-services STATIC
+  src/sandbox_fs.c
   src/audio_mixer.c
   src/gpu_renderer.c
   src/gltf_loader.c
@@ -108,29 +140,38 @@ add_executable(partsandpatterns-host
   src/worker_io.c
 )
 
-target_include_directories(partsandpatterns-host
-  PRIVATE
+add_dependencies(host-services host-codegen)
+add_dependencies(partsandpatterns-host host-codegen)
+target_link_libraries(partsandpatterns-host PRIVATE host-services qjs SDL3_image::SDL3_image-static)
+target_include_directories(host-services
+  PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/generated
-    ${cgltf_SOURCE_DIR}
+  PRIVATE ${cgltf_SOURCE_DIR}
 )
 
-target_link_libraries(partsandpatterns-host
-  PRIVATE
-    qjs
-    SDL3::SDL3-static
-    SDL3_image::SDL3_image-static
-)
+target_link_libraries(host-services PUBLIC SDL3::SDL3-static)
 
 if(CURL_FOUND)
-  target_compile_definitions(partsandpatterns-host PRIVATE PARTS_AND_PATTERNS_HAS_CURL=1)
-  target_link_libraries(partsandpatterns-host PRIVATE CURL::libcurl)
+  target_compile_definitions(host-services PRIVATE PARTS_AND_PATTERNS_HAS_CURL=1)
+  target_link_libraries(host-services PRIVATE CURL::libcurl)
 else()
-  target_compile_definitions(partsandpatterns-host PRIVATE PARTS_AND_PATTERNS_HAS_CURL=0)
+  target_compile_definitions(host-services PRIVATE PARTS_AND_PATTERNS_HAS_CURL=0)
 endif()
 
-if(MSVC)
-  target_compile_options(partsandpatterns-host PRIVATE /W4)
-else()
-  target_compile_options(partsandpatterns-host PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+foreach(target IN ITEMS host-services partsandpatterns-host)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endforeach()
+
+enable_testing()
+add_executable(host-tests EXCLUDE_FROM_ALL test/host_services_test.c)
+target_include_directories(host-tests PRIVATE src)
+target_link_libraries(host-tests PRIVATE host-services)
+foreach(service IN ITEMS sandbox worker gltf audio plugins)
+  add_test(NAME native-${service} COMMAND host-tests ${service})
+endforeach()
+set_tests_properties(native-audio PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")

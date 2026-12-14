@@ -44,4 +44,6 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run build
+      - run: cmake --build packages/native/build --target host-tests
+      - run: ctest --test-dir packages/native/build --output-on-failure
       - run: bun run test

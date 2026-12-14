@@ -4,17 +4,17 @@ static JSValue js_fs_read_bytes_from(JSContext *ctx, const char *root, JSValueCo
   size_t rel_len = 0;
   const char *rel = JS_ToCStringLen(ctx, &rel_len, arg);
   if (!rel) return JS_EXCEPTION;
-  char full[1024];
-  if (!join_sandbox_path_len(root, rel, rel_len, full, sizeof(full))) {
+  char path[1024];
+  if (!sandbox_relative_path(rel, rel_len, path, sizeof(path))) {
     JS_FreeCString(ctx, rel);
     return JS_ThrowRangeError(ctx, "Invalid or unsafe sandbox path");
   }
   JS_FreeCString(ctx, rel);
 
   size_t len = 0;
-  uint8_t *data = read_file_all(full, &len);
+  uint8_t *data = sandbox_read(root, path, &len);
   if (!data) {
-    return JS_ThrowReferenceError(ctx, "File not found: %s", full);
+    return JS_ThrowReferenceError(ctx, "File not found: %s", path);
   }
   JSValue u8 = make_uint8_array(ctx, data, len);
   free(data);
@@ -25,17 +25,17 @@ static JSValue js_fs_read_text_from(JSContext *ctx, const char *root, JSValueCon
   size_t rel_len = 0;
   const char *rel = JS_ToCStringLen(ctx, &rel_len, arg);
   if (!rel) return JS_EXCEPTION;
-  char full[1024];
-  if (!join_sandbox_path_len(root, rel, rel_len, full, sizeof(full))) {
+  char path[1024];
+  if (!sandbox_relative_path(rel, rel_len, path, sizeof(path))) {
     JS_FreeCString(ctx, rel);
     return JS_ThrowRangeError(ctx, "Invalid or unsafe sandbox path");
   }
   JS_FreeCString(ctx, rel);
 
   size_t len = 0;
-  uint8_t *data = read_file_all(full, &len);
+  uint8_t *data = sandbox_read(root, path, &len);
   if (!data) {
-    return JS_ThrowReferenceError(ctx, "File not found: %s", full);
+    return JS_ThrowReferenceError(ctx, "File not found: %s", path);
   }
   JSValue str = JS_NewStringLen(ctx, (const char *)data, len);
   free(data);
@@ -60,8 +60,8 @@ static JSValue js_fs_read_asset_bytes_async(JSContext *ctx, JSValueConst this_va
   size_t rel_len = 0;
   const char *rel = JS_ToCStringLen(ctx, &rel_len, argv[0]);
   if (!rel) return JS_EXCEPTION;
-  char full[1024];
-  if (!join_sandbox_path_len(g_host.asset_root, rel, rel_len, full, sizeof(full))) {
+  char path[1024];
+  if (!sandbox_relative_path(rel, rel_len, path, sizeof(path))) {
     JS_FreeCString(ctx, rel);
     return JS_ThrowRangeError(ctx, "Invalid or unsafe sandbox path");
   }
@@ -88,7 +88,7 @@ static JSValue js_fs_read_asset_bytes_async(JSContext *ctx, JSValueConst this_va
   g_host.pending_fs[slot].reject_fn = funcs[1];
   g_host.pending_fs[slot].active = true;
 
-  if (!worker_io_enqueue_fs_read(req_id, full)) {
+  if (!worker_io_enqueue_fs_read(req_id, g_host.asset_root, path)) {
     JS_FreeValue(ctx, funcs[0]);
     JS_FreeValue(ctx, funcs[1]);
     g_host.pending_fs[slot].active = false;
@@ -105,12 +105,13 @@ static JSValue js_fs_asset_exists(JSContext *ctx, JSValueConst this_val, int arg
   size_t rel_len = 0;
   const char *rel = JS_ToCStringLen(ctx, &rel_len, argv[0]);
   if (!rel) return JS_EXCEPTION;
-  char full[1024];
-  bool ok = join_sandbox_path_len(g_host.asset_root, rel, rel_len, full, sizeof(full));
+  char path[1024];
+  bool ok = sandbox_relative_path(rel, rel_len, path, sizeof(path));
   JS_FreeCString(ctx, rel);
   if (!ok) return JS_FALSE;
-  SDL_PathInfo info;
-  if (!SDL_GetPathInfo(full, &info) || info.type != SDL_PATHTYPE_FILE) return JS_FALSE;
+  FILE *file = sandbox_open(g_host.asset_root, path, false);
+  if (!file) return JS_FALSE;
+  fclose(file);
   return JS_TRUE;
 }
 
@@ -126,8 +127,8 @@ static JSValue js_fs_write_save_bytes(JSContext *ctx, JSValueConst this_val, int
   size_t rel_len = 0;
   const char *rel = JS_ToCStringLen(ctx, &rel_len, argv[0]);
   if (!rel) return JS_EXCEPTION;
-  char full[1024];
-  if (!join_sandbox_path_len(g_host.save_root, rel, rel_len, full, sizeof(full))) {
+  char path[1024];
+  if (!sandbox_relative_path(rel, rel_len, path, sizeof(path))) {
     JS_FreeCString(ctx, rel);
     return JS_ThrowRangeError(ctx, "Invalid or unsafe save path");
   }
@@ -142,8 +143,7 @@ static JSValue js_fs_write_save_bytes(JSContext *ctx, JSValueConst this_val, int
     return JS_EXCEPTION;
   }
 
-  ensure_parent_dirs(full);
-  FILE *f = fopen(full, "wb");
+  FILE *f = sandbox_open(g_host.save_root, path, true);
   if (!f) {
     if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
     return JS_ThrowInternalError(ctx, "Failed to open save file for writing: %s", strerror(errno));
