@@ -43,6 +43,7 @@ typedef struct MockState {
   uint32_t last_draw_prim_verts[8];
   uint32_t last_draw_prim_first[8];
   int draw_indexed_calls;
+  uint32_t instances;
   int canceled_cmds;
   int submitted_cmds;
 
@@ -95,6 +96,7 @@ static void reset_frame_counters(void) {
   g_mock.bound_pipeline_count = 0;
   g_mock.draw_primitives_calls = 0;
   g_mock.draw_indexed_calls = 0;
+  g_mock.instances = 0;
   g_mock.canceled_cmds = 0;
   g_mock.submitted_cmds = 0;
   memset(g_mock.pass_load_ops, 0, sizeof(g_mock.pass_load_ops));
@@ -361,6 +363,7 @@ void SDL_DrawGPUIndexedPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_i
   (void)num_indices; (void)num_instances; (void)first_index; (void)vertex_offset; (void)first_instance;
   assert(render_pass != NULL);
   g_mock.draw_indexed_calls++;
+  g_mock.instances += num_instances;
 }
 void SDL_DrawGPUPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_vertices, uint32_t num_instances, uint32_t first_vertex, uint32_t first_instance) {
   (void)num_instances; (void)first_instance;
@@ -639,6 +642,21 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   float mat16[PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS] = {
     1, 1, 1, 1,  0, 0, 0, 0,  0.5f, 0, 0, 0,  0, 0, 1, 1
   };
+
+  // Vary tint and atlas coordinates, split on material changes and preserve order.
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  for (unsigned i = 0; i < 50000; i++) {
+    mat16[0] = i % 2;
+    mat16[12] = (i % 4) * 0.125f;
+    mat16[8] = i == 25000 ? 0.8f : 0.5f;
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND);
+  }
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.instances == 50000 && g_mock.draw_indexed_calls == 3);
+  assert(parts_and_patterns_gpu_saved_draws() == 49997);
+  mat16[0] = 1;
+  mat16[12] = 0;
 
   // AgX and FXAA must each request the HDR composite without a bloom blur.
   for (int fx = 0; fx < 2; fx++) {

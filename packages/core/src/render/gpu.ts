@@ -48,6 +48,7 @@ export interface ExtractedCamera {
 }
 
 export interface ExtractedMeshDraw {
+  readonly materialHandle?: number,
   readonly meshHandle: Handle<MeshData>,
   readonly material: StandardMaterialData,
   readonly modelMatrix: Mat4,
@@ -936,7 +937,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
-    this.gpu.endFrame();
+    draws -= this.gpu.endFrame() ?? 0;
 
     stats.drawCalls = draws;
     stats.triangles = tris;

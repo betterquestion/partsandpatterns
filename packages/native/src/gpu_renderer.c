@@ -9,7 +9,7 @@
 
 #define MAX_GPU_MESHES 1024
 #define MAX_GPU_TEXTURES 512
-#define MAX_FRAME_DRAWS 4096
+typedef struct Instance { float model[16], tint[4], rect[4]; } Instance;
 #define MAX_FRAME_CAMERAS 16
 #define MAX_UI_BATCHES 256
 #define SHADOW_MAP_SIZE 2048
@@ -130,7 +130,11 @@ typedef struct GpuState {
   bool frame_active;
   PendingCameraPass cameras[MAX_FRAME_CAMERAS];
   uint32_t camera_count;
-  PendingMeshDraw draws[MAX_FRAME_DRAWS];
+  PendingMeshDraw *draws;
+  uint32_t draw_capacity, saved_draws;
+  SDL_GPUBuffer *instances;
+  SDL_GPUTransferBuffer *instance_upload;
+  uint32_t instance_cap, instance_upload_cap;
   uint32_t draw_count;
 } GpuState;
 
@@ -285,6 +289,18 @@ static SDL_GPUShader *create_shader(
   return SDL_CreateGPUShader(g_gpu.device, &info);
 }
 
+static void instance_layout(SDL_GPUVertexBufferDescription *buffers, SDL_GPUVertexAttribute *attrs) {
+  buffers[0] = (SDL_GPUVertexBufferDescription){ .pitch = 8 * sizeof(float), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX };
+  buffers[1] = (SDL_GPUVertexBufferDescription){ .slot = 1, .pitch = sizeof(Instance), .input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE };
+  for (unsigned i = 0; i < 9; ++i) {
+    attrs[i] = (SDL_GPUVertexAttribute){
+      .location = i, .buffer_slot = i >= 3,
+      .format = i < 2 ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3 : i == 2 ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2 : SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+      .offset = i < 3 ? i * 12 : (i - 3) * 16
+    };
+  }
+}
+
 static SDL_GPUGraphicsPipeline *mesh_pipeline(
   SDL_GPUShader *pbr_vs,
   SDL_GPUShader *pbr_fs,
@@ -293,17 +309,9 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
   bool double_sided,
   uint32_t state, bool msaa
 ) {
-  SDL_GPUVertexBufferDescription pbr_vb_desc;
-  memset(&pbr_vb_desc, 0, sizeof(pbr_vb_desc));
-  pbr_vb_desc.slot = 0;
-  pbr_vb_desc.pitch = 8 * sizeof(float);
-  pbr_vb_desc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-
-  SDL_GPUVertexAttribute pbr_attrs[3];
-  memset(pbr_attrs, 0, sizeof(pbr_attrs));
-  pbr_attrs[0].location = 0; pbr_attrs[0].buffer_slot = 0; pbr_attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; pbr_attrs[0].offset = 0;
-  pbr_attrs[1].location = 1; pbr_attrs[1].buffer_slot = 0; pbr_attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; pbr_attrs[1].offset = 12;
-  pbr_attrs[2].location = 2; pbr_attrs[2].buffer_slot = 0; pbr_attrs[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; pbr_attrs[2].offset = 24;
+  SDL_GPUVertexBufferDescription pbr_vb_desc[2];
+  SDL_GPUVertexAttribute pbr_attrs[9];
+  instance_layout(pbr_vb_desc, pbr_attrs);
 
   SDL_GPUColorTargetDescription color_target;
   memset(&color_target, 0, sizeof(color_target));
@@ -323,10 +331,10 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
   if (msaa) info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_4;
   info.vertex_shader = pbr_vs;
   info.fragment_shader = pbr_fs;
-  info.vertex_input_state.vertex_buffer_descriptions = &pbr_vb_desc;
-  info.vertex_input_state.num_vertex_buffers = 1;
+  info.vertex_input_state.vertex_buffer_descriptions = pbr_vb_desc;
+  info.vertex_input_state.num_vertex_buffers = 2;
   info.vertex_input_state.vertex_attributes = pbr_attrs;
-  info.vertex_input_state.num_vertex_attributes = 3;
+  info.vertex_input_state.num_vertex_attributes = 9;
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = double_sided ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK;
@@ -364,8 +372,21 @@ SDL_GPUTextureSamplerBinding pp_gpu_sampler(uint32_t id, bool nearest, bool clam
   };
 }
 
+static bool reserve_draw(void) {
+  if (g_gpu.draw_count < g_gpu.draw_capacity) return true;
+  uint32_t cap, bytes;
+  if (g_gpu.draw_count == UINT32_MAX ||
+      !checked_grow_u32(g_gpu.draw_capacity, 256, g_gpu.draw_count + 1, &cap) ||
+      !checked_mul_size_to_u32(cap, sizeof(PendingMeshDraw), &bytes)) return false;
+  PendingMeshDraw *next = realloc(g_gpu.draws, bytes);
+  if (!next) return false;
+  g_gpu.draws = next;
+  g_gpu.draw_capacity = cap;
+  return true;
+}
+
 bool pp_queue_draw(PPDraw *draw, const float *model) {
-  if (!g_gpu.frame_active || !g_gpu.camera_count || g_gpu.draw_count >= MAX_FRAME_DRAWS) return false;
+  if (!g_gpu.frame_active || !g_gpu.camera_count || !reserve_draw()) return false;
   PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count-1];
   if (draw->slots[1] > 4) return false;
   for (unsigned i = 0; cam->target && i < draw->slots[1]; i++) {
@@ -709,7 +730,7 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   if (!g_gpu.repeat_sampler || !g_gpu.clamp_sampler || !g_gpu.nearest_sampler || !g_gpu.shadow_sampler) goto unsupported;
 
   // --- PBR Pipelines (4 swapchain variants + 4 HDR variants sharing the same shaders) ---
-  SDL_GPUShader *pbr_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 2, 0);
+  SDL_GPUShader *pbr_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
   SDL_GPUShader *pbr_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 7);
   if (!pbr_vs || !pbr_fs) {
     fprintf(stderr, "Failed to create PBR shaders: %s\n", SDL_GetError());
@@ -847,29 +868,21 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   sd_info.num_levels = 1;
   g_gpu.shadow_depth_tex = SDL_CreateGPUTexture(device, &sd_info);
 
-  SDL_GPUVertexBufferDescription pbr_vb_desc;
-  memset(&pbr_vb_desc, 0, sizeof(pbr_vb_desc));
-  pbr_vb_desc.slot = 0;
-  pbr_vb_desc.pitch = 8 * sizeof(float);
-  pbr_vb_desc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+  SDL_GPUVertexBufferDescription pbr_vb_desc[2];
+  SDL_GPUVertexAttribute pbr_attrs[9];
+  instance_layout(pbr_vb_desc, pbr_attrs);
 
-  SDL_GPUVertexAttribute pbr_attrs[3];
-  memset(pbr_attrs, 0, sizeof(pbr_attrs));
-  pbr_attrs[0].location = 0; pbr_attrs[0].buffer_slot = 0; pbr_attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; pbr_attrs[0].offset = 0;
-  pbr_attrs[1].location = 1; pbr_attrs[1].buffer_slot = 0; pbr_attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; pbr_attrs[1].offset = 12;
-  pbr_attrs[2].location = 2; pbr_attrs[2].buffer_slot = 0; pbr_attrs[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; pbr_attrs[2].offset = 24;
-
-  SDL_GPUShader *sh_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_SHADOW_VS, 2, 0);
+  SDL_GPUShader *sh_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_SHADOW_VS, 1, 0);
   SDL_GPUShader *sh_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_SHADOW_FS, 1, 1);
   if (sh_vs && sh_fs && g_gpu.shadow_depth_tex) {
     SDL_GPUGraphicsPipelineCreateInfo sh_pipe_info;
     memset(&sh_pipe_info, 0, sizeof(sh_pipe_info));
     sh_pipe_info.vertex_shader = sh_vs;
     sh_pipe_info.fragment_shader = sh_fs;
-    sh_pipe_info.vertex_input_state.vertex_buffer_descriptions = &pbr_vb_desc;
-    sh_pipe_info.vertex_input_state.num_vertex_buffers = 1;
+    sh_pipe_info.vertex_input_state.vertex_buffer_descriptions = pbr_vb_desc;
+    sh_pipe_info.vertex_input_state.num_vertex_buffers = 2;
     sh_pipe_info.vertex_input_state.vertex_attributes = pbr_attrs;
-    sh_pipe_info.vertex_input_state.num_vertex_attributes = 3;
+    sh_pipe_info.vertex_input_state.num_vertex_attributes = 7;
     sh_pipe_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     sh_pipe_info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     sh_pipe_info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
@@ -949,6 +962,9 @@ void parts_and_patterns_gpu_set_vsync(bool enabled) {
 
 void parts_and_patterns_gpu_shutdown(void) {
   clear_custom_draws();
+  free(g_gpu.draws);
+  g_gpu.draws = NULL;
+  g_gpu.draw_count = g_gpu.draw_capacity = 0;
   pp_release_programs();
   pp_profile_shutdown();
   uploads_finish(g_gpu.device, false);
@@ -976,6 +992,8 @@ void parts_and_patterns_gpu_shutdown(void) {
       g_gpu.textures[i].in_use = false;
     }
   }
+  if (g_gpu.instances) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.instances);
+  if (g_gpu.instance_upload) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.instance_upload);
   if (g_gpu.gizmo_transfer_buf) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.gizmo_transfer_buf);
   if (g_gpu.ui_transfer_buf) SDL_ReleaseGPUTransferBuffer(g_gpu.device, g_gpu.ui_transfer_buf);
   if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
@@ -1318,11 +1336,12 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   bool cast_shadows,
   uint32_t draw_flags
 ) {
-  if (!g_gpu.frame_active || g_gpu.camera_count == 0 || !model_16 || !material || material_float_count < 12 || g_gpu.draw_count >= MAX_FRAME_DRAWS) {
+  if (!g_gpu.frame_active || g_gpu.camera_count == 0 || !model_16 || !material || material_float_count < 12 || !reserve_draw()) {
     return;
   }
   PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
   PendingMeshDraw *d = &g_gpu.draws[g_gpu.draw_count++];
+  d->custom = NULL;
   d->mesh_id = mesh_id;
   d->base_tex_id = base_tex_id;
   d->cast_shadows = cast_shadows;
@@ -1402,6 +1421,52 @@ void parts_and_patterns_gpu_draw_ui_quads(const float *vertices, size_t float_co
   b->vertex_count = vert_count;
 }
 
+// Keep submission order for transparency. Only merge adjacent compatible draws.
+static uint32_t instance_run(uint32_t first, uint32_t end, bool shadow) {
+  const PendingMeshDraw *a = &g_gpu.draws[first];
+  uint32_t i = first + 1;
+  for (; i < end; i++) {
+    const PendingMeshDraw *b = &g_gpu.draws[i];
+    if (b->custom || a->mesh_slot != b->mesh_slot || a->tex_slot != b->tex_slot ||
+        a->flags != b->flags || a->cast_shadows != b->cast_shadows ||
+        memcmp(a->maps, b->maps, sizeof(a->maps)) ||
+        memcmp(a->material + 4, b->material + 4, 8 * sizeof(float)) ||
+        memcmp(a->material + 16, b->material + 16, 3 * sizeof(float)) ||
+        (shadow && a->material[3] != b->material[3])) break;
+  }
+  return i - first;
+}
+
+static bool upload_instances(SDL_GPUCommandBuffer *cmd) {
+  if (!g_gpu.draw_count) return true;
+  uint32_t bytes;
+  if (!checked_mul_size_to_u32(g_gpu.draw_count, sizeof(Instance), &bytes) ||
+      !ensure_gpu_vertex_buffer(&g_gpu.instances, &g_gpu.instance_cap, 4096, bytes) ||
+      !ensure_gpu_transfer_buffer(&g_gpu.instance_upload, &g_gpu.instance_upload_cap, 4096, bytes)) return false;
+  Instance *out = SDL_MapGPUTransferBuffer(g_gpu.device, g_gpu.instance_upload, true);
+  if (!out) return false;
+  for (uint32_t i = 0; i < g_gpu.draw_count; i++) {
+    const PendingMeshDraw *d = &g_gpu.draws[i];
+    memcpy(out[i].model, d->model, sizeof(out[i].model));
+    memcpy(out[i].tint, d->material, sizeof(out[i].tint));
+    memcpy(out[i].rect, d->material + 12, sizeof(out[i].rect));
+  }
+  SDL_UnmapGPUTransferBuffer(g_gpu.device, g_gpu.instance_upload);
+  SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+  if (!copy) return false;
+  SDL_GPUTransferBufferLocation src = { .transfer_buffer = g_gpu.instance_upload };
+  SDL_GPUBufferRegion dst = { .buffer = g_gpu.instances, .size = bytes };
+  SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+  SDL_EndGPUCopyPass(copy);
+  return true;
+}
+
+static void draw_instances(SDL_GPURenderPass *pass, uint32_t first, uint32_t count, uint32_t indices) {
+  SDL_GPUBufferBinding instances = { .buffer = g_gpu.instances, .offset = (uint32_t)(first * sizeof(Instance)) };
+  SDL_BindGPUVertexBuffers(pass, 1, &instances, 1);
+  SDL_DrawGPUIndexedPrimitives(pass, indices, count, 0, 0, 0);
+}
+
 static SDL_GPUGraphicsPipeline *select_pbr_pipeline(uint32_t flags, bool hdr_target, bool msaa) {
   bool blend = (flags & PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND) != 0;
   bool dbl = (flags & PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED) != 0;
@@ -1470,7 +1535,6 @@ static void render_camera_meshes(
       last_mesh = NULL;
     }
 
-    SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
     uint32_t mask = 0;
     for (unsigned j = 0; j < 4; j++) {
       if (d->maps[j] && d->maps[j] != cam->target) mask |= 1u << j;
@@ -1503,7 +1567,10 @@ static void render_camera_meshes(
       SDL_BindGPUIndexBuffer(pass, &ib_bind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
       last_mesh = slot;
     }
-    SDL_DrawGPUIndexedPrimitives(pass, slot->index_count, 1, 0, 0, 0);
+    uint32_t count = instance_run(i, end_idx, false);
+    draw_instances(pass, i, count, slot->index_count);
+    g_gpu.saved_draws += count - 1;
+    i += count - 1;
   }
 }
 
@@ -1582,7 +1649,10 @@ static void render_ui_in_pass(
   }
 }
 
+uint32_t parts_and_patterns_gpu_saved_draws(void) { return g_gpu.saved_draws; }
+
 void parts_and_patterns_gpu_end_frame(void) {
+  g_gpu.saved_draws = 0;
   if (!g_gpu.frame_active) return;
   g_gpu.frame_active = false;
 
@@ -1610,6 +1680,10 @@ void parts_and_patterns_gpu_end_frame(void) {
     goto reset_frame;
   }
 
+  if (!upload_instances(cmd)) {
+    SDL_CancelGPUCommandBuffer(cmd);
+    goto reset_frame;
+  }
   pp_profile_begin(g_gpu.device, cmd);
 
   // Upload dynamic gizmo + UI overlay vertices BEFORE starting render passes (reusing persistent transfer buffers)
@@ -1724,7 +1798,6 @@ void parts_and_patterns_gpu_end_frame(void) {
               last_sh_mesh = NULL;
             }
 
-            SDL_PushGPUVertexUniformData(cmd, 1, d->model, sizeof(d->model));
             float alpha[4] = { d->material[3], d->material[18], 0, 0 };
             SDL_PushGPUFragmentUniformData(cmd, 0, alpha, sizeof(alpha));
             SDL_GPUTextureSamplerBinding base = {
@@ -1738,7 +1811,9 @@ void parts_and_patterns_gpu_end_frame(void) {
               SDL_BindGPUIndexBuffer(sh_pass, &ib_bind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
               last_sh_mesh = slot;
             }
-            SDL_DrawGPUIndexedPrimitives(sh_pass, slot->index_count, 1, 0, 0, 0);
+            uint32_t count = instance_run(i, end_idx, true);
+            draw_instances(sh_pass, i, count, slot->index_count);
+            i += count - 1;
           }
         }
         SDL_EndGPURenderPass(sh_pass);

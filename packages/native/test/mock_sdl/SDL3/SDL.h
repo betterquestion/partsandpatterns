@@ -73,7 +73,7 @@ typedef enum SDL_GPUTransferBufferUsage {
 } SDL_GPUTransferBufferUsage;
 
 typedef enum SDL_GPUVertexInputRate {
-  SDL_GPU_VERTEXINPUTRATE_VERTEX = 0
+  SDL_GPU_VERTEXINPUTRATE_VERTEX = 0, SDL_GPU_VERTEXINPUTRATE_INSTANCE = 1
 } SDL_GPUVertexInputRate;
 
 typedef enum SDL_GPUVertexElementFormat {
