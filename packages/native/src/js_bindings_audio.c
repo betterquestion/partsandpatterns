@@ -9,6 +9,14 @@ static JSValue js_audio_is_available(JSContext *ctx, JSValueConst this_val, int 
   return JS_NewBool(ctx, parts_and_patterns_audio_is_available());
 }
 
+static JSValue js_audio_free_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  uint32_t id;
+  if (argc < 1) return JS_NewBool(ctx, false);
+  if (JS_ToUint32(ctx, &id, argv[0]) != 0) return JS_EXCEPTION;
+  return JS_NewBool(ctx, parts_and_patterns_audio_free_clip(id));
+}
+
 static JSValue js_audio_upload_clip(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 4) return JS_NewBool(ctx, false);
@@ -180,6 +188,7 @@ static JSValue js_audio_get_active_voice_count(JSContext *ctx, JSValueConst this
 void install_audio_bindings(JSContext *ctx, JSValue host_obj) {
   JSValue audio_obj = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, audio_obj, "isAvailable", JS_NewCFunction(ctx, js_audio_is_available, "isAvailable", 0));
+  JS_SetPropertyStr(ctx, audio_obj, "freeClip", JS_NewCFunction(ctx, js_audio_free_clip, "freeClip", 1));
   JS_SetPropertyStr(ctx, audio_obj, "uploadClip", JS_NewCFunction(ctx, js_audio_upload_clip, "uploadClip", 4));
   JS_SetPropertyStr(ctx, audio_obj, "decodeWav", JS_NewCFunction(ctx, js_audio_decode_wav, "decodeWav", 1));
   JS_SetPropertyStr(ctx, audio_obj, "play", JS_NewCFunction(ctx, js_audio_play, "play", 6));

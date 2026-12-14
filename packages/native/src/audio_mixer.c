@@ -280,6 +280,18 @@ static void destroy_voice_slot(AudioVoiceSlot *slot) {
   memset(slot, 0, sizeof(*slot));
 }
 
+bool parts_and_patterns_audio_free_clip(uint32_t clip_id) {
+  AudioClipSlot *clip = find_clip(clip_id);
+  if (!clip) return false;
+  // Detach every stream callback before releasing the shared PCM buffer.
+  for (int i = 0; i < MAX_AUDIO_VOICES; i++) {
+    if (g_voices[i].used && g_voices[i].clip == clip) destroy_voice_slot(&g_voices[i]);
+  }
+  free(clip->samples);
+  memset(clip, 0, sizeof(*clip));
+  return true;
+}
+
 bool parts_and_patterns_audio_init(void) {
   if (g_audio_ready) return true;
   memset(g_clips, 0, sizeof(g_clips));

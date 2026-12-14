@@ -1,4 +1,5 @@
 import { Feature, PostUpdate, system, type Game } from "../app/index.ts";
+import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, defineAssetType, parseAssetPath } from "../assets/index.ts";
 import {
   bool,
@@ -277,7 +278,8 @@ export function computeSpatialMix(
 
 export interface AudioBackend {
   readonly name: string,
-  uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): void,
+  uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): boolean | void,
+  deleteClip?(handle: Handle<AudioClipData>): boolean | void,
   playVoice(voiceId: number, clipHandle: Handle<AudioClipData>, volume: number, pitch: number, pan: number, loop: boolean): boolean,
   updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
   pauseVoice(voiceId: number): void,
@@ -307,6 +309,13 @@ export class HeadlessAudioBackend implements AudioBackend {
 
   uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): void {
     this.uploadedClips.set(handle, clip);
+  }
+
+  deleteClip(handle: Handle<AudioClipData>) {
+    for(const [id, voice] of this.voices) {
+      if(voice.clipHandle === handle) this.stopVoice(id);
+    }
+    return this.uploadedClips.delete(handle);
   }
 
   playVoice(
@@ -389,6 +398,7 @@ export interface NativeHostAudioVoiceDiagnostics {
 
 export interface NativeHostAudioBinding {
   isAvailable(): boolean,
+  freeClip?(clipId: number): boolean,
   uploadClip(clipId: number, samples: Float32Array, sampleRate: number, channels: number): boolean,
   decodeWav(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
   play(voiceId: number, clipId: number, volume: number, pitch: number, pan: number, loop: boolean): boolean,
@@ -411,12 +421,16 @@ export class NativeAudioBackend implements AudioBackend {
   readonly name = "sdl-audio";
   private readonly audio: NativeHostAudioBinding;
 
+  deleteClip(handle: Handle<AudioClipData>) {
+    return this.audio.freeClip?.(handle);
+  }
+
   constructor(audio: NativeHostAudioBinding) {
     this.audio = audio;
   }
 
-  uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): void {
-    this.audio.uploadClip(handle, clip.samples, clip.sampleRate, clip.channels);
+  uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData) {
+    return this.audio.uploadClip(handle, clip.samples, clip.sampleRate, clip.channels);
   }
 
   playVoice(
@@ -480,7 +494,7 @@ export class AudioFeature extends Feature {
   static override readonly requires = [AssetFeature, TransformFeature];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
-    assets.ensureStore(AudioClip);
+    const clipStore = assets.ensureStore(AudioClip);
 
     assets.registerLoader(AudioClip, async (path, fs) => {
       const { filePath } = parseAssetPath(path);
@@ -510,6 +524,7 @@ export class AudioFeature extends Feature {
     const activeVoiceIds = new Set<number>();
     let nextVoiceId = 1;
     let lastAppPaused = false;
+    let lastBackend: AudioBackend | undefined;
 
     function allocateVoiceId(): number {
       let id = nextVoiceId;
@@ -529,6 +544,18 @@ export class AudioFeature extends Feature {
       activeVoices.delete(entity);
     }
 
+    const uploads = new AssetUploads<AudioClipData, AudioBackend>(
+      clipStore,
+      (backend, handle, data) => backend.uploadClip(handle, data),
+      (backend, handle) => {
+        for(const [entity, entry] of activeVoices) {
+          if(entry.clipHandle === handle) stopEntry(backend, entity, entry);
+        }
+        backend.deleteClip?.(handle);
+      }
+    );
+    game.onDestroy(() => uploads.destroy());
+
     game.addSystem(
       PostUpdate,
       system(
@@ -545,23 +572,19 @@ export class AudioFeature extends Feature {
             gt: optional(GlobalTransform)
           })
         },
-        ({ platform, clips, buses, backend, commands, listeners, players }) => {
+        ({ platform, clips, buses, commands, listeners, players }) => {
+          const backend = game.world.requireResource(AudioBackendResource);
           // 1. Auto-pause/resume audio on Application backgrounding/suspension
           const phase = platform.application.phase;
           const appPaused = phase === AppLifecyclePhase.Backgrounding || phase === AppLifecyclePhase.Suspended;
-          if(appPaused !== lastAppPaused) {
+          if(backend !== lastBackend || appPaused !== lastAppPaused) {
+            lastBackend = backend;
             backend.setPaused(appPaused);
             lastAppPaused = appPaused;
           }
 
           // 2. Upload dirty audio clips to backend
-          const dirty = clips.dirtyHandles();
-          for(let i = 0; i < dirty.length; i++) {
-            const h = dirty[i]!;
-            const data = clips.get(h);
-            if(data) backend.uploadClip(h, data);
-          }
-          clips.clearDirty();
+          uploads.sync(backend);
 
           // 3. Locate primary AudioListener world matrix (if any)
           let listenerMat: Float32Array | null = null;

@@ -1,4 +1,5 @@
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
+import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec2, Vec3, Vec4 } from "../math/index.ts";
@@ -28,6 +29,7 @@ import {
 import {
   createDefaultRenderBackend,
   GizmoSourceResource,
+  type RenderBackend,
   RenderBackendResource,
   RenderGraph,
   RenderGraphResource,
@@ -64,9 +66,9 @@ export class RenderFeature extends Feature {
   static override readonly requires = [TransformFeature, AssetFeature];
   build(game: Game): void {
     const assets = game.world.requireResource(AssetServer);
-    assets.ensureStore(Mesh);
+    const meshStore = assets.ensureStore(Mesh);
     assets.ensureStore(Material);
-    assets.ensureStore(Texture);
+    const textureStore = assets.ensureStore(Texture);
     assets.ensureStore(GltfScene);
 
     // Register native SDL3_image Texture loader when running inside the native host
@@ -258,10 +260,18 @@ export class RenderFeature extends Feature {
       ).named("RenderFeature::visibility")
     );
 
-    const pendingMeshUploads = new Set<Handle<MeshData>>();
-    const uploadedMeshes = new Set<Handle<MeshData>>();
-    const pendingTextureUploads = new Set<Handle<TextureData>>();
-    const uploadedTextures = new Set<Handle<TextureData>>();
+    const meshUploads = new AssetUploads<MeshData, RenderBackend>(
+      meshStore,
+      (backend, handle, data) => backend.uploadMesh(handle, data),
+      (backend, handle) => backend.deleteMesh?.(handle)
+    );
+    const textureUploads = new AssetUploads<TextureData, RenderBackend>(
+      textureStore,
+      (backend, handle, data) => backend.uploadTexture(handle, data),
+      (backend, handle) => backend.deleteTexture?.(handle)
+    );
+    game.onDestroy(() => meshUploads.destroy());
+    game.onDestroy(() => textureUploads.destroy());
 
     const cameraFrustums: Frustum[] = [];
     function getCameraFrustum(index: number): Frustum {
@@ -338,9 +348,7 @@ export class RenderFeature extends Feature {
           platform,
           meshes,
           materials,
-          textures,
           ambient,
-          backend,
           renderGraph,
           stats,
           gizmoSource,
@@ -353,55 +361,10 @@ export class RenderFeature extends Feature {
           ptLights,
           spotLights
         }) => {
-          // 1. Prepare: release deleted GPU assets & upload dirty/retried meshes & textures
-          for(const h of uploadedMeshes) {
-            if(!meshes.has(h)) {
-              backend.deleteMesh?.(h);
-              uploadedMeshes.delete(h);
-              pendingMeshUploads.delete(h);
-            }
-          }
-          for(const h of uploadedTextures) {
-            if(!textures.has(h)) {
-              backend.deleteTexture?.(h);
-              uploadedTextures.delete(h);
-              pendingTextureUploads.delete(h);
-            }
-          }
-
-          const dirtyMeshes = meshes.dirtyHandles();
-          for(let i = 0; i < dirtyMeshes.length; i++) {
-            pendingMeshUploads.add(dirtyMeshes[i]!);
-          }
-          meshes.clearDirty();
-          for(const h of pendingMeshUploads) {
-            const data = meshes.get(h);
-            if(!data) {
-              pendingMeshUploads.delete(h);
-              continue;
-            }
-            if(backend.uploadMesh(h, data)) {
-              pendingMeshUploads.delete(h);
-              uploadedMeshes.add(h);
-            }
-          }
-
-          const dirtyTextures = textures.dirtyHandles();
-          for(let i = 0; i < dirtyTextures.length; i++) {
-            pendingTextureUploads.add(dirtyTextures[i]!);
-          }
-          textures.clearDirty();
-          for(const h of pendingTextureUploads) {
-            const data = textures.get(h);
-            if(!data) {
-              pendingTextureUploads.delete(h);
-              continue;
-            }
-            if(backend.uploadTexture(h, data)) {
-              pendingTextureUploads.delete(h);
-              uploadedTextures.add(h);
-            }
-          }
+          const backend = game.world.requireResource(RenderBackendResource);
+          // 1. Upload new, modified or previously failed resources.
+          meshUploads.sync(backend);
+          textureUploads.sync(backend);
           materials.clearDirty();
 
           // 2. Extract active cameras (3D + 2D), RenderLayers, and Post-FX components
