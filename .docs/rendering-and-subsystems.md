@@ -21,7 +21,7 @@ flowchart LR
     Prepare --> Graph["Render Graph<br/>Shadow -> Opaque 3D -> Transparent 3D<br/>-> 2D Sprites -> Post -> UI -> Gizmos -> Present"]
 ```
 - **Mutable Materials:** `Material` assets live in `Assets(Material)`. Mutating a material's parameters marks it dirty and re-uploads uniforms in `Prepare` without recreating handles.
-- **Render callbacks.** Register a `RenderNode` to run game code before or after frame submission. Custom GPU passes and camera render targets are planned.
+- **Render callbacks.** Register a `RenderNode` to run game code before or after frame submission. Custom GPU passes are planned.
 
 ### Render dependencies
 
@@ -35,6 +35,20 @@ graph.setCameraDependencies([[worldCamera, overlayCamera]]);
 ```
 
 Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/camera-order --width 720 --height 520` from the repository. Press Space to reverse the order of the two overlapping cards and press it again to restore the original order. Escape quits.
+
+### Offscreen cameras
+
+```ts
+const target = world.requireResource(Assets(Texture)).add(RenderTexture(512, 256));
+const map = world.spawn(Camera2D({ target }), RenderLayers({ mask: 2 }));
+const screen = world.spawn(Camera2D());
+world.spawn(Sprite({ texture: target, width: 256, height: 128 }));
+world.requireResource(RenderGraphResource).setCameraDependencies([[map, screen]]);
+```
+
+Both cameras and the `camera3D` bundle accept a texture handle. Leave it unset for the window. Use separate layers for producers and consumers. A camera skips draws that sample its own output. The first pass per target clears color and later passes overlay it with fresh depth. Offscreen cameras use the target dimensions for projection. They write linear scene color (RGBA16F with RGBA8 fallback) before display effects, UI and gizmos. Texture pixels stay on the GPU. The accompanying depth buffer is private to the target.
+
+Removing the texture releases both attachments. A camera with a stale or ordinary texture handle is skipped. Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/targets --width 720 --height 520` and press Space to switch meshes. The thumbnail shows the 2D pattern used by the 3D camera, whose output appears on the large sprite.
 
 ### WGSL Shader Pipeline
 - **Canonical language:** **WGSL** (`.wgsl` files).

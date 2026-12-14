@@ -17,7 +17,7 @@ typedef struct Upload {
   GpuMeshSlot *mesh;
   GpuTexSlot *texture;
   SDL_GPUBuffer *vb, *ib;
-  SDL_GPUTexture *image;
+  SDL_GPUTexture *image, *depth;
   uint32_t width, height, levels;
   struct Upload *next;
 } Upload;
@@ -105,6 +105,33 @@ bool uploads_stage_texture(SDL_GPUDevice *device, GpuTexSlot *slot, uint32_t wid
   return true;
 }
 
+bool uploads_stage_target(SDL_GPUDevice *device, GpuTexSlot *slot, uint32_t width, uint32_t height,
+                          SDL_GPUTextureFormat color, SDL_GPUTextureFormat depth) {
+  Upload *item = calloc(1, sizeof(*item));
+  if (!item) return false;
+  SDL_GPUTextureCreateInfo info = {
+    .type = SDL_GPU_TEXTURETYPE_2D, .format = color,
+    .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+    .width = width, .height = height, .layer_count_or_depth = 1, .num_levels = 1
+  };
+  item->image = SDL_CreateGPUTexture(device, &info);
+  info.format = depth;
+  info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  if (item->image) item->depth = SDL_CreateGPUTexture(device, &info);
+  if (!item->depth) {
+    if (item->image) SDL_ReleaseGPUTexture(device, item->image);
+    free(item);
+    return false;
+  }
+  item->texture = slot;
+  item->width = width;
+  item->height = height;
+  item->next = queued;
+  queued = item;
+  slot->pending = true;
+  return true;
+}
+
 static bool submit(SDL_GPUDevice *device) {
   SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(device);
   if (!cmd) return false;
@@ -123,6 +150,7 @@ static bool submit(SDL_GPUDevice *device) {
       dst.size = item->ib_size;
       SDL_UploadToGPUBuffer(pass, &src, &dst, false);
     } else {
+      if (item->depth) continue;
       SDL_GPUTextureTransferInfo src = { .transfer_buffer = item->buffer, .offset = item->offset,
         .pixels_per_row = (item->width + 63u) & ~63u, .rows_per_layer = item->height };
       SDL_GPUTextureRegion dst = { .texture = item->image, .w = item->width, .h = item->height, .d = 1 };
@@ -131,6 +159,16 @@ static bool submit(SDL_GPUDevice *device) {
   }
   SDL_EndGPUCopyPass(pass);
   for (Upload *item = queued; item; item = item->next) {
+    if (item->depth) {
+      // Clear even when a consumer runs before the first active producer.
+      SDL_GPUColorTargetInfo clear = { .texture = item->image, .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE };
+      SDL_GPURenderPass *init = SDL_BeginGPURenderPass(cmd, &clear, 1, NULL);
+      if (!init) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return false;
+      }
+      SDL_EndGPURenderPass(init);
+    }
     if (item->levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, item->image);
   }
   return SDL_SubmitGPUCommandBuffer(cmd);
@@ -168,6 +206,9 @@ bool uploads_finish(SDL_GPUDevice *device, bool commit) {
       slot->pending = false;
       SDL_GPUTexture *old = ok ? slot->texture : item->image;
       if (old) SDL_ReleaseGPUTexture(device, old);
+      SDL_GPUTexture *depth = ok ? slot->depth : item->depth;
+      if (depth) SDL_ReleaseGPUTexture(device, depth);
+      if (ok) slot->depth = item->depth;
       if (ok) {
         slot->texture = item->image;
         slot->width = item->width;

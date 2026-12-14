@@ -40,6 +40,8 @@ bool parts_and_patterns_gpu_upload_texture(
   const uint8_t *rgba_pixels
 );
 
+bool parts_and_patterns_gpu_create_render_texture(uint32_t id, uint32_t width, uint32_t height);
+bool parts_and_patterns_gpu_set_camera_target(uint32_t id);
 bool parts_and_patterns_gpu_delete_mesh(uint32_t mesh_id);
 bool parts_and_patterns_gpu_delete_texture(uint32_t tex_id);
 

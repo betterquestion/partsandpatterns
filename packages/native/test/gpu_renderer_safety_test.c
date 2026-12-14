@@ -730,6 +730,41 @@ static void test_staged_uploads(SDL_Window *win) {
   assert(!g_mock.live_buffers && !g_mock.live_textures && !g_mock.live_transfer_buffers && !samplers);
 }
 
+static void test_render_targets(SDL_Window *win) {
+  memset(&g_mock, 0, sizeof(g_mock));
+  assert(parts_and_patterns_gpu_init(win));
+  int initial = g_mock.live_textures;
+  assert(!parts_and_patterns_gpu_create_render_texture(0, 20, 20));
+  assert(!parts_and_patterns_gpu_create_render_texture(1, 8193, 1));
+  assert(parts_and_patterns_gpu_create_render_texture(1, 128, 64));
+  GpuTexSlot *slot = find_tex_slot(1, false);
+  assert(slot && slot->depth && slot->width == 128 && slot->height == 64);
+  SDL_GPUTexture *original = slot->texture;
+  g_mock.fail_create_texture_at = 2;
+  assert(!parts_and_patterns_gpu_create_render_texture(1, 64, 32));
+  assert(slot->texture == original && g_mock.live_textures == initial + 2);
+  assert(parts_and_patterns_gpu_begin_uploads());
+  assert(parts_and_patterns_gpu_create_render_texture(1, 64, 32));
+  assert(!parts_and_patterns_gpu_end_uploads(false));
+  assert(slot->texture == original && g_mock.live_textures == initial + 2);
+  const float data[16] = {0};
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, data, data, data, data));
+  assert(!parts_and_patterns_gpu_set_camera_target(3));
+  assert(g_gpu.camera_count == 0);
+  assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
+  assert(parts_and_patterns_gpu_set_camera_target(1));
+  assert(!parts_and_patterns_gpu_delete_texture(1));
+  assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
+  assert(parts_and_patterns_gpu_set_camera_target(1));
+  assert(g_gpu.cameras[0].clear_color_target && !g_gpu.cameras[1].clear_color_target);
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.render_pass_count == 2 && g_mock.submitted_cmds == 1);
+  assert(parts_and_patterns_gpu_delete_texture(1) && g_mock.live_textures == initial);
+  parts_and_patterns_gpu_shutdown();
+  assert(!g_mock.live_textures);
+}
+
 int main(void) {
   SDL_Window win = { .id = 1 };
   supported = SDL_GPU_SHADERFORMAT_MSL;
@@ -749,6 +784,7 @@ int main(void) {
   supported = SDL_GPU_SHADERFORMAT_SPIRV;
   assert(samplers == 0);
   test_staged_uploads(&win);
+  test_render_targets(&win);
   test_checked_arithmetic();
   test_white_texture_protection_and_texture_faults(&win);
   test_mesh_upload_faults_and_atomic_replacement(&win);

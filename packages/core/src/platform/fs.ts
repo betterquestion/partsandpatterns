@@ -309,6 +309,8 @@ export interface NativeHostGpuBinding {
   uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
   uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
   deleteMesh?(meshId: number): boolean,
+  createRenderTexture?(texId: number, width: number, height: number): boolean,
+  setCameraTarget?(texId: number): boolean,
   deleteTexture?(texId: number): boolean,
   beginFrame(
     clearR: number,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGame } from "../src/app/index.ts";
-import { AssetFeature } from "../src/assets/index.ts";
+import { AssetFeature, Assets } from "../src/assets/index.ts";
 import {
   Camera2D,
   Camera3D,
@@ -9,7 +9,9 @@ import {
   RenderFeature,
   RenderGraph,
   RenderGraphResource,
-  RenderLayers
+  RenderLayers,
+  RenderTexture,
+  Texture
 } from "../src/render/index.ts";
 import { TransformFeature } from "../src/transform/index.ts";
 
@@ -76,4 +78,30 @@ test("reject malformed graph constraints before any side effects", () => {
   expect(() => graph.nodeNames()).toThrow(/cycle/);
   graph.addNode({ name: "B", run() {} });
   expect(() => graph.nodeNames()).toThrow(/duplicate/);
+});
+
+test("camera projections follow the texture size and stale targets never redirect to the window", () => {
+  const { game, backend } = scene();
+  const world = game.world;
+  const textures = world.requireResource(Assets(Texture));
+  for(const bad of [0, -1, NaN, 1.5, 8193]) expect(() => RenderTexture(32, bad)).toThrow(RangeError);
+  const target = textures.add(RenderTexture(384, 192));
+  const pixels = textures.add({ width: 1, height: 1, pixels: new Uint8Array(4) });
+  world.spawn(Camera2D({ target, order: 0 }));
+  world.spawn(Camera3D({ target, order: 1 }));
+  world.spawn(Camera2D({ target: pixels }));
+  const screen = world.spawn(Camera2D({ order: 2 }));
+  game.frame(1 / 60);
+  const cameras = backend.lastPacket!.cameras;
+  expect(cameras).toHaveLength(3);
+  expect(cameras[0]!.target).toBe(target);
+  expect(cameras[0]!.projectionMatrix.data[0]).toBeCloseTo(2 / 384, 6);
+  expect(cameras[1]!.aspect).toBe(2);
+  expect(backend.uploadedTextures.get(target)?.renderTarget).toBe(true);
+  textures.remove(target);
+  textures.add(RenderTexture(1, 1));
+  game.frame(1 / 60);
+  expect(backend.lastPacket!.cameras.map(c => c.entity)).toEqual([screen]);
+  expect(backend.deletedTextures).toContain(target);
+  game.destroy();
 });

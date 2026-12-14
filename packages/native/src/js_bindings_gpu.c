@@ -11,6 +11,22 @@ static JSValue js_gpu_end_uploads(JSContext *ctx, JSValueConst self, int argc, J
   return JS_NewBool(ctx, parts_and_patterns_gpu_end_uploads(argc && JS_ToBool(ctx, argv[0]) > 0));
 }
 
+static JSValue js_gpu_create_target(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  uint32_t id, w, h;
+  if (argc < 3) return JS_FALSE;
+  if (JS_ToUint32(ctx, &id, argv[0]) || JS_ToUint32(ctx, &w, argv[1]) || JS_ToUint32(ctx, &h, argv[2])) return JS_EXCEPTION;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_create_render_texture(id, w, h));
+}
+
+static JSValue js_gpu_set_target(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  uint32_t id;
+  if (!argc) return JS_FALSE;
+  if (JS_ToUint32(ctx, &id, argv[0])) return JS_EXCEPTION;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_set_camera_target(id));
+}
+
 static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 4) return JS_FALSE;
@@ -285,6 +301,8 @@ void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
 #endif
   JS_SetPropertyStr(ctx, gpu_obj, "isAvailable", JS_NewCFunction(ctx, js_gpu_is_available, "isAvailable", 0));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadMesh", JS_NewCFunction(ctx, js_gpu_upload_mesh, "uploadMesh", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "createRenderTexture", JS_NewCFunction(ctx, js_gpu_create_target, "createRenderTexture", 3));
+  JS_SetPropertyStr(ctx, gpu_obj, "setCameraTarget", JS_NewCFunction(ctx, js_gpu_set_target, "setCameraTarget", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "uploadTexture", JS_NewCFunction(ctx, js_gpu_upload_texture, "uploadTexture", 4));
   JS_SetPropertyStr(ctx, gpu_obj, "deleteMesh", JS_NewCFunction(ctx, js_gpu_delete_mesh, "deleteMesh", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "deleteTexture", JS_NewCFunction(ctx, js_gpu_delete_texture, "deleteTexture", 1));

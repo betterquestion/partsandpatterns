@@ -172,7 +172,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   let mapped_uv = vec2<f32>(mix(u0, u1, in.uv.x), mix(v0, v1, in.uv.y));
 
   var tex_srgb: vec4<f32>;
-  if (u_material.roughness_unlit_shadows.w > 0.5) {
+  let texture_flags = u32(u_material.roughness_unlit_shadows.w);
+  if ((texture_flags & 1u) != 0u) {
     let uv_min = vec2<f32>(min(u0, u1), min(v0, v1));
     let uv_max = vec2<f32>(max(u0, u1), max(v0, v1));
     // Atlas tiles share mip levels, so clamp to texel centers at level zero.
@@ -183,7 +184,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     tex_srgb = textureSample(u_base_tex, u_base_sampler, mapped_uv);
   }
 
-  let tex_linear = pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+  let tex_linear = select(pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), tex_srgb.rgb, (texture_flags & 2u) != 0u);
   let albedo = u_material.base_color.rgb * tex_linear;
   let alpha = u_material.base_color.a * tex_srgb.a;
   let emissive = u_material.emissive_and_metallic.rgb;
