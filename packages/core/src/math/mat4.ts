@@ -318,6 +318,28 @@ export class Mat4 {
     return out;
   }
 
+  /** Inverse transpose of an affine transform's linear part, or null if singular. */
+  normalMatrixInto(out: Mat4) {
+    if(!this.invertInto(out)) return null;
+    const m = out.data;
+    for(let column = 0; column < 3; column++) {
+      for(let row = 0; row < column; row++) {
+        const a = column * 4 + row;
+        const b = row * 4 + column;
+        const tmp = m[a]!;
+        m[a] = m[b]!;
+        m[b] = tmp;
+      }
+    }
+    m[3] = m[7] = m[11] = m[12] = m[13] = m[14] = 0;
+    m[15] = 1;
+    return out;
+  }
+
+  normalMatrix() {
+    return this.normalMatrixInto(new Mat4());
+  }
+
   invert(): Mat4 | null {
     return this.invertInto(new Mat4());
   }
