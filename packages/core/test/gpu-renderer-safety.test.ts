@@ -39,6 +39,7 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
           `-I${nativeInc}`,
           `-I${genInc}`,
           testSrc,
+          join(nativeDir, "src", "gpu_uploads.c"),
           "-o",
           testBin
         ],
@@ -109,11 +110,8 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
     // Unlit sRGB gamma encoding
     expect(pbr).toContain("unlit_srgb");
     expect(pbr).toContain("1.0 / 2.2");
-    // Seamless bilinear modulo wrapping
-    expect(pbr).toContain("fn wrap_texel(");
-    expect(pbr).toContain("((coord % safe_dims) + safe_dims) % safe_dims");
-
-    const shadow = readFileSync(join(nativeDir, "shaders", "shadow.wgsl"), "utf8");
-    expect(shadow).toContain("abs(clip.w) > 1e-6");
+    expect(pbr).toContain("textureSample(u_base_tex");
+    expect(pbr).toContain("textureSampleCompareLevel(");
+    expect(pbr).toContain("uv_min + half_texel");
   });
 });

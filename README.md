@@ -25,7 +25,7 @@ Install the `.tgz` asset from a [GitHub release](https://github.com/betterquesti
 | **Performance Model** | TS SoA ECS + Zero-Copy Native Bulk Systems | Gameplay logic runs in TypeScript; heavy per-entity bulk loops (transform propagation, culling, render extraction, physics, skinning) read/write the ECS's shared `ArrayBuffer` columns directly in C/C++. |
 | **Packaging** | Single `partsandpatterns/*` core + optional `@partsandpatterns/<extra>` | Subpath exports (`partsandpatterns/ecs`, `partsandpatterns/render`, etc.) keep core lockstep-versioned and tree-shakable; heavy native addons (e.g., `@partsandpatterns/physics-3d`) install independently. |
 | **Native Libraries** | SDL3 + pure-C specialty libs (shipped) & planned extensions | Shipped host (`packages/native/CMakeLists.txt`): `quickjs-ng`, `SDL3`, `SDL3_image` (STB PNG/JPG/BMP/TGA), `cgltf`, and optional `libcurl`, plus in-tree `SDL_AudioStream` audio mixing and ECS UI/bitmap text. Shipped physics plugins: `Box2D v3` and `Box3D`. Planned: `SDL3_shadercross`, `SDL3_ttf`, `SDL3_mixer`, `Clay`. |
-| **Shader Language** | **WGSL** (compiled at build/dev time) | Modern, WebGPU-aligned; compiled via `naga` CLI → SPIR-V today (`packages/native/scripts/compile-shaders.ts`), with `SDL3_shadercross` planned for MSL / DXIL / HLSL targets. |
+| **Shader Language** | **WGSL** (compiled at build/dev time) | The build embeds SPIR-V, MSL and DXIL variants. SDL selects the supported format at startup. |
 | **Transforms** | Unified 3D `Transform` + `GlobalTransform` | 2D lives on the XY plane using Z for depth/layering; one hierarchy system (`ChildOf`) serves 2D, 3D, and cameras. |
 | **ECS Ergonomics** | `requires` (Required Components) + typed bundles | Prevents silent "missing sibling component" bugs and gives full IDE autocomplete for built-in options while staying 100% pure ECS underneath. |
 | **Targets** | Desktop-first (Linux, Windows, macOS), console-safe ABI | All OS/hardware/network access sits behind thin platform capabilities so console SDK adapters drop in cleanly later. |
@@ -39,10 +39,10 @@ Install the `.tgz` asset from a [GitHub release](https://github.com/betterquesti
 | `SDL3_image` (3.2.6) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (built-in STB PNG/JPG/BMP/TGA decoders) |
 | `cgltf` (v1.9) | Shipped | Header-only glTF 2.0 / GLB parser fetched in `packages/native/CMakeLists.txt` |
 | `libcurl` | Shipped (optional) | Discovered via `find_package(CURL QUIET)` in `packages/native/CMakeLists.txt` for native HTTP |
-| `naga` CLI | Shipped (build tool) | Compiles WGSL shaders to embedded SPIR-V in `packages/native/scripts/compile-shaders.ts` |
+| `naga` CLI | Shipped (build tool) | Translates WGSL into SPIR-V and GLSL in `packages/native/scripts/compile-shaders.ts` |
 | `Box2D v3` (v3.1.1) | Shipped (addon) | Fetched & linked in `packages/physics-2d/CMakeLists.txt` (`@partsandpatterns/physics-2d`) |
 | `Box3D` (v0.1.0) | Shipped (addon) | Fetched & linked in `packages/physics-3d/CMakeLists.txt` (`@partsandpatterns/physics-3d`) |
-| `SDL3_shadercross` | Planned | Cross-compiling WGSL/SPIR-V shaders to MSL, DXIL, and HLSL beyond Vulkan SPIR-V |
+| glslang, SPIRV-Cross, DXC | Shader regeneration tools | Convert the built-in shaders to Vulkan, Metal and Direct3D 12 formats. |
 | `SDL3_ttf` | Planned | TrueType/OpenType text shaping (current UI uses an in-tree bitmap font renderer in `packages/core/src/ui/`) |
 | `SDL3_mixer` | Planned | Codec/streaming audio mixer (current audio uses an in-tree `SDL_AudioStream` mixer in `packages/native/src/audio_mixer.c`) |
 | `Clay` | Planned | Native C UI layout engine (current UI uses an in-tree TypeScript flexbox layout engine in `packages/core/src/ui/`) |
@@ -131,7 +131,7 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 
 1. **M1 — Kernel & Runtime Foundation:** Generational `ecs`, `app` schedules/states/events/errors, multi-clock `time`, preamble-free `fibers`, `math` + `transform` hierarchy.
 2. **M2 — Platform, Assets & Input:** Schema-generated C↔TS ABI, `quickjs-ng` host, `platform.fs` + `platform.http` (`fetch`), `AssetServer` + `Handle<T>`, Mouse/Keyboard/Gamepad/Text/ActionMap.
-3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** `naga` WGSL → SPIR-V toolchain (with `SDL3_shadercross` planned for additional backends), Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
+3. **M3 — ECS-Driven Renderer & WGSL Pipeline:** WGSL → SPIR-V, MSL and DXIL toolchain, Render Graph, `Camera3D`/`Camera2D`, `Mesh3D`, `Sprite`, multi-light PBR + shadows, mutable `Material` assets, `Gizmos` & `Diagnostics`.
 4. **M4 — Audio, UI & Hot-Reload:** In-tree `SDL_AudioStream` audio plugin (`SDL3_mixer` planned), ECS UI tree + in-tree layout/bitmap text (`Clay` / `SDL3_ttf` planned), asset & system hot-reload in dev mode.
 5. **M5 — Physics, Animation & Sample Games:** Native plugin ABI + `partsandpatterns.config.ts` loading, `@partsandpatterns/physics-2d` (Box2D v3) & `@partsandpatterns/physics-3d` (Box3D), `partsandpatterns/animation` (easing, Fiber tweens, 2D sprites, 3D glTF skeletal/keyframe), playable 2D & 3D sample games. *(Scenes & serialization deferred.)*
 
@@ -147,6 +147,12 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 3. Build the physics plugins (for examples using `@partsandpatterns/physics-2d` or `@partsandpatterns/physics-3d`): `bun run build:physics`
    - Requires a **C11** compiler (Box2D v3) and a **C17** compiler (Box3D).
    - Alternatively, run `bun run build` to build the native host, both physics plugins, and typecheck `partsandpatterns` in one command.
+
+### Rebuilding the built-in shaders
+
+Normal builds use the checked-in shader variants after checking the source and output hashes. To change engine WGSL, put Naga 31.0.1, `glslangValidator`, `spirv-cross` and `dxc` on PATH and run `bun packages/native/scripts/compile-shaders.ts --force`. Commit the regenerated header with the source. The GLSL fragment step pairs WGSL textures with samplers and keeps SDL's descriptor sets. Inspect intermediate files in `packages/native/dist/shaders/` if a binding fails. Linux tests exercise Vulkan. Metal and DXIL runtime testing needs the corresponding platform.
+
+Mesh textures repeat and use mipmaps with trilinear filtering and 4× anisotropy. Atlas sprites clamp to their region's texel centers at level zero to avoid neighboring tiles bleeding in. UI uses nearest filtering. Per-camera shadows use a sampled depth attachment and skip the pass without casters.
 
 ### Exporting a game
 

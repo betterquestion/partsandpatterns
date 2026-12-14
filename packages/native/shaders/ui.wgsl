@@ -3,6 +3,7 @@ struct ScreenUniforms {
 };
 
 @group(1) @binding(0) var<uniform> u_screen: ScreenUniforms;
+@group(2) @binding(1) var u_sampler: sampler;
 @group(2) @binding(0) var u_tex: texture_2d<f32>;
 
 struct VertexInput {
@@ -32,11 +33,5 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  let dims = textureDimensions(u_tex);
-  let max_x = max(0, i32(dims.x) - 1);
-  let max_y = max(0, i32(dims.y) - 1);
-  let tx = clamp(i32(floor(in.uv.x * f32(dims.x))), 0, max_x);
-  let ty = clamp(i32(floor(in.uv.y * f32(dims.y))), 0, max_y);
-  let texel = textureLoad(u_tex, vec2<i32>(tx, ty), 0);
-  return texel * in.color;
+  return textureSample(u_tex, u_sampler, in.uv) * in.color;
 }

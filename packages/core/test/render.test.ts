@@ -738,6 +738,16 @@ describe("partsandpatterns/render", () => {
     expect(spriteQuadAttempts).toBe(2);
     expect(spriteDraws).toBe(2);
 
+    // Staging succeeds but submission fails. Retry the entire batch exactly once.
+    let submits = 0;
+    mockGpu.beginUploads = () => true;
+    mockGpu.endUploads = commit => commit && ++submits > 1;
+    const extraMesh = assets.add(Mesh, createCubeMesh(2));
+    const extraTex = assets.add(Texture, createCheckerboardTexture(8, 2));
+    for(let i = 0; i < 3; i++) game.frame(1 / 60);
+    expect(meshUploadAttempts).toBe(4);
+    expect(texUploadAttempts).toBe(4);
+
     // Deletion is synchronous even when the renderer never runs another frame.
     meshStore.retain(cubeH);
     expect(meshStore.release(cubeH)).toBe(false);
@@ -745,8 +755,8 @@ describe("partsandpatterns/render", () => {
     expect(meshStore.release(cubeH)).toBe(true);
     expect(texStore.remove(texH)).toBe(true);
     game.destroy();
-    expect(deletedMeshes).toEqual([cubeH]);
-    expect(deletedTextures).toEqual([texH]);
+    expect(deletedMeshes).toEqual([cubeH, extraMesh]);
+    expect(deletedTextures).toEqual([texH, extraTex]);
   });
 
   it("keeps Bloom, ColorGrading, and Tonemapping components accessible for extraction (#9)", () => {

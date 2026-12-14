@@ -5,6 +5,7 @@ import type { AssetStore } from "./index.ts";
 export class AssetUploads<T, B extends object> {
   private owner?: B;
   private readonly uploaded = new Set<Handle<T>>();
+  private readonly staged = new Set<Handle<T>>();
   private readonly pending = new Set<Handle<T>>();
   private readonly unsubscribe: () => void;
 
@@ -15,11 +16,12 @@ export class AssetUploads<T, B extends object> {
   ) {
     this.unsubscribe = store.onUnload(({ handle }) => {
       this.pending.delete(handle);
+      this.staged.delete(handle);
       if(this.uploaded.delete(handle) && this.owner) this.dispose(this.owner, handle);
     });
   }
 
-  sync(backend: B) {
+  sync(backend: B, defer = false) {
     if(this.owner !== backend) {
       if(this.owner) {
         for(const handle of this.uploaded) {
@@ -36,13 +38,28 @@ export class AssetUploads<T, B extends object> {
       const data = this.store.get(handle);
       if(data !== undefined) {
         if(this.upload(backend, handle, data) === false) continue;
+        if(defer) {
+          this.staged.add(handle);
+          continue;
+        }
         this.uploaded.add(handle);
       }
       this.pending.delete(handle);
     }
   }
 
+  finish(commit: boolean) {
+    if(commit) {
+      for(const handle of this.staged) {
+        this.uploaded.add(handle);
+        this.pending.delete(handle);
+      }
+    }
+    this.staged.clear();
+  }
+
   destroy() {
+    this.staged.clear();
     this.unsubscribe();
     if(this.owner) {
       for(const handle of this.uploaded) this.dispose(this.owner, handle);

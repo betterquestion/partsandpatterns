@@ -44,6 +44,26 @@ typedef struct MockState {
 } MockState;
 
 static MockState g_mock;
+static SDL_GPUShaderFormat supported = SDL_GPU_SHADERFORMAT_SPIRV;
+static bool no_d32, no_depth;
+static int samplers, mipmaps;
+SDL_GPUShaderFormat SDL_GetGPUShaderFormats(SDL_GPUDevice *device) { assert(device); return supported; }
+SDL_GPUSampler *SDL_CreateGPUSampler(SDL_GPUDevice *device, const SDL_GPUSamplerCreateInfo *info) {
+  assert(device);
+  SDL_GPUSampler *result = malloc(sizeof(*result));
+  *result = *info;
+  samplers++;
+  return result;
+}
+void SDL_ReleaseGPUSampler(SDL_GPUDevice *device, SDL_GPUSampler *sampler) {
+  assert(device && sampler);
+  free(sampler);
+  samplers--;
+}
+void SDL_GenerateMipmapsForGPUTexture(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *texture) {
+  assert(cmd && texture && (texture->w > 1 || texture->h > 1));
+  mipmaps++;
+}
 
 static bool consume_fail(int *counter) {
   if (*counter <= 0) return false;
@@ -89,7 +109,11 @@ void SDL_DestroyGPUDevice(SDL_GPUDevice *device) { free(device); }
 bool SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; return true; }
 void SDL_ReleaseWindowFromGPUDevice(SDL_GPUDevice *device, SDL_Window *window) { (void)device; (void)window; }
 bool SDL_GPUTextureSupportsFormat(SDL_GPUDevice *device, SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
-  (void)device; (void)format; (void)type; (void)usage;
+  (void)device; (void)type;
+  if (usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
+    assert(usage & SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    return !no_depth && (!no_d32 || format != SDL_GPU_TEXTUREFORMAT_D32_FLOAT);
+  }
   return true;
 }
 SDL_GPUTextureFormat SDL_GetGPUSwapchainTextureFormat(SDL_GPUDevice *device, SDL_Window *window) {
@@ -107,6 +131,10 @@ bool SDL_SetGPUSwapchainParameters(SDL_GPUDevice *device, SDL_Window *window, SD
 
 SDL_GPUShader *SDL_CreateGPUShader(SDL_GPUDevice *device, const SDL_GPUShaderCreateInfo *createinfo) {
   (void)device; (void)createinfo;
+  assert(createinfo->format == supported && createinfo->code_size > 4);
+  if (supported == SDL_GPU_SHADERFORMAT_SPIRV) assert(createinfo->code[0] == 3);
+  if (supported == SDL_GPU_SHADERFORMAT_MSL) assert(strstr((const char *)createinfo->code, createinfo->entrypoint));
+  if (supported == SDL_GPU_SHADERFORMAT_DXIL) assert(!memcmp(createinfo->code, "DXBC", 4) && !strcmp(createinfo->entrypoint, "main"));
   SDL_GPUShader *s = (SDL_GPUShader *)calloc(1, sizeof(SDL_GPUShader));
   s->id = ++g_mock.next_id;
   g_mock.live_shaders++;
@@ -259,6 +287,8 @@ void SDL_UploadToGPUBuffer(SDL_GPUCopyPass *copy_pass, const SDL_GPUTransferBuff
 void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTransferInfo *source, const SDL_GPUTextureRegion *destination, bool cycle) {
   (void)cycle;
   assert(copy_pass != NULL && source != NULL && source->transfer_buffer != NULL && destination != NULL && destination->texture != NULL);
+  assert(!source->transfer_buffer->mapped && !(source->offset % 512) && !(source->pixels_per_row % 64));
+  assert(source->offset + source->pixels_per_row * 4 * destination->h <= source->transfer_buffer->size);
 }
 void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass) {
   assert(copy_pass != NULL);
@@ -291,11 +321,11 @@ void SDL_PushGPUFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, uint32
   (void)slot_index;
   assert(command_buffer != NULL && data != NULL && length > 0);
 }
-void SDL_BindGPUFragmentStorageTextures(SDL_GPURenderPass *render_pass, uint32_t first_slot, SDL_GPUTexture *const *storage_textures, uint32_t num_bindings) {
+void SDL_BindGPUFragmentSamplers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUTextureSamplerBinding *bindings, uint32_t num_bindings) {
   (void)first_slot;
-  assert(render_pass != NULL && storage_textures != NULL && num_bindings > 0);
+  assert(render_pass != NULL && bindings != NULL && num_bindings > 0);
   for (uint32_t i = 0; i < num_bindings; i++) {
-    assert(storage_textures[i] != NULL);
+    assert(bindings[i].texture && bindings[i].sampler);
   }
 }
 void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings) {
@@ -544,9 +574,8 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   assert(g_mock.submitted_cmds == 1);
   reset_faults();
 
-  // Shadow render pass NULL: skips shadow pass safely and runs main pass
+  // Empty scenes only run a main pass.
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
-  g_mock.fail_begin_render_pass_at = 1;
   reset_frame_counters();
   parts_and_patterns_gpu_end_frame();
   assert(g_mock.render_pass_count == 1 && g_mock.submitted_cmds == 1);
@@ -554,7 +583,7 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
 
   // Main render pass NULL: cancels cmd cleanly
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
-  g_mock.fail_begin_render_pass_at = 2;
+  g_mock.fail_begin_render_pass_at = 1;
   reset_frame_counters();
   parts_and_patterns_gpu_end_frame();
   assert(g_mock.canceled_cmds == 1 && g_mock.submitted_cmds == 0 && g_mock.live_cmds == 0);
@@ -653,8 +682,61 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   assert(g_mock.live_buffers == 0 && g_mock.live_textures == 0 && g_mock.live_transfer_buffers == 0 && g_mock.live_pipelines == 0 && g_mock.live_shaders == 0 && g_mock.live_cmds == 0);
 }
 
+static void test_staged_uploads(SDL_Window *win) {
+  memset(&g_mock, 0, sizeof(g_mock));
+  assert(parts_and_patterns_gpu_init(win));
+  const float vertices[24] = {0};
+  const uint32_t indices[3] = {0, 1, 2};
+  const uint8_t pixels[3 * 7 * 4] = {0};
+  reset_frame_counters();
+  mipmaps = 0;
+  assert(parts_and_patterns_gpu_begin_uploads());
+  assert(!parts_and_patterns_gpu_begin_uploads());
+  assert(parts_and_patterns_gpu_upload_mesh(1, vertices, 24, indices, 3));
+  assert(parts_and_patterns_gpu_upload_texture(1, 3, 7, pixels));
+  assert(parts_and_patterns_gpu_upload_texture(2, 3, 7, pixels));
+  assert(!parts_and_patterns_gpu_upload_texture(2, 3, 7, pixels));
+  assert(!parts_and_patterns_gpu_delete_texture(2));
+  assert(g_mock.submitted_cmds == 0 && g_mock.live_transfer_buffers == 1);
+  assert(parts_and_patterns_gpu_end_uploads(true));
+  assert(g_mock.submitted_cmds == 1 && g_mock.copy_pass_count == 1 && mipmaps == 2);
+  SDL_GPUTexture *old = find_tex_slot(1, false)->texture;
+  SDL_GPUBuffer *vb = find_mesh_slot(1, false)->vertex_buf;
+  assert(parts_and_patterns_gpu_begin_uploads());
+  assert(parts_and_patterns_gpu_upload_mesh(1, vertices, 24, indices, 3));
+  assert(parts_and_patterns_gpu_upload_texture(1, 3, 7, pixels));
+  assert(parts_and_patterns_gpu_upload_texture(3, 3, 7, pixels));
+  g_mock.fail_submit_cmd_at = 1;
+  assert(!parts_and_patterns_gpu_end_uploads(true));
+  assert(find_tex_slot(1, false)->texture == old && find_mesh_slot(1, false)->vertex_buf == vb);
+  assert(!find_tex_slot(3, false) && g_mock.live_transfer_buffers == 0);
+  assert(parts_and_patterns_gpu_begin_uploads());
+  assert(parts_and_patterns_gpu_upload_texture(3, 3, 7, pixels));
+  assert(!parts_and_patterns_gpu_end_uploads(false));
+  assert(!find_tex_slot(3, false));
+  parts_and_patterns_gpu_shutdown();
+  assert(!g_mock.live_buffers && !g_mock.live_textures && !g_mock.live_transfer_buffers && !samplers);
+}
+
 int main(void) {
   SDL_Window win = { .id = 1 };
+  supported = SDL_GPU_SHADERFORMAT_MSL;
+  no_d32 = true;
+  assert(parts_and_patterns_gpu_init(&win));
+  assert(g_gpu.depth_format == SDL_GPU_TEXTUREFORMAT_D24_UNORM && samplers == 4);
+  assert(g_gpu.repeat_sampler->enable_anisotropy && g_gpu.shadow_sampler->enable_compare);
+  parts_and_patterns_gpu_shutdown();
+  supported = SDL_GPU_SHADERFORMAT_DXIL;
+  assert(parts_and_patterns_gpu_init(&win));
+  parts_and_patterns_gpu_shutdown();
+  no_depth = true;
+  assert(!parts_and_patterns_gpu_init(&win));
+  no_d32 = no_depth = false;
+  supported = 0;
+  assert(!parts_and_patterns_gpu_init(&win));
+  supported = SDL_GPU_SHADERFORMAT_SPIRV;
+  assert(samplers == 0);
+  test_staged_uploads(&win);
   test_checked_arithmetic();
   test_white_texture_protection_and_texture_faults(&win);
   test_mesh_upload_faults_and_atomic_replacement(&win);

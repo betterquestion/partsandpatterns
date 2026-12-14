@@ -137,6 +137,7 @@ add_library(host-services STATIC
   src/asset_packs.c
   src/audio_mixer.c
   src/gpu_renderer.c
+  src/gpu_uploads.c
   src/gltf_loader.c
   src/plugin_loader.c
   src/worker_io.c

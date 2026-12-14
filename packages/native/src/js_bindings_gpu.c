@@ -1,6 +1,16 @@
 #include "host_internal.h"
 #include "gpu_profile.h"
 
+static JSValue js_gpu_begin_uploads(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self; (void)argc; (void)argv;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_begin_uploads());
+}
+
+static JSValue js_gpu_end_uploads(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  return JS_NewBool(ctx, parts_and_patterns_gpu_end_uploads(argc && JS_ToBool(ctx, argv[0]) > 0));
+}
+
 static JSValue js_gpu_upload_texture(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 4) return JS_FALSE;
@@ -266,6 +276,8 @@ fail:
 
 void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JSValue gpu_obj = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, gpu_obj, "beginUploads", JS_NewCFunction(ctx, js_gpu_begin_uploads, "beginUploads", 0));
+  JS_SetPropertyStr(ctx, gpu_obj, "endUploads", JS_NewCFunction(ctx, js_gpu_end_uploads, "endUploads", 1));
 #ifdef PP_VULKAN_TIMESTAMPS
   JS_SetPropertyStr(ctx, gpu_obj, "profileFrame", JS_NewCFunction(ctx, js_gpu_profile_request, "profileFrame", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "pollProfile", JS_NewCFunction(ctx, js_gpu_profile_poll, "pollProfile", 1));

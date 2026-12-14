@@ -37,7 +37,9 @@ struct MaterialUniforms {
 @group(1) @binding(1) var<uniform> u_draw: DrawUniforms;
 
 @group(2) @binding(0) var u_base_tex: texture_2d<f32>;
-@group(2) @binding(1) var u_shadow_map: texture_2d<f32>;
+@group(2) @binding(1) var u_shadow_map: texture_depth_2d;
+@group(2) @binding(2) var u_base_sampler: sampler;
+@group(2) @binding(3) var u_shadow_sampler: sampler_comparison;
 
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
@@ -115,60 +117,6 @@ fn apply_grading_and_tonemap(linear_color: vec3<f32>) -> vec3<f32> {
   return pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
 
-fn wrap_texel(coord: vec2<i32>, dims: vec2<i32>) -> vec2<i32> {
-  let safe_dims = max(dims, vec2<i32>(1, 1));
-  return ((coord % safe_dims) + safe_dims) % safe_dims;
-}
-
-fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-  let dims_i = vec2<i32>(textureDimensions(tex, 0));
-  let dims = vec2<f32>(dims_i);
-  let wrapped = fract(uv);
-  let fcoord = wrapped * dims - vec2<f32>(0.5, 0.5);
-  let base = vec2<i32>(floor(fcoord));
-  let frac = fract(fcoord);
-
-  let c00 = wrap_texel(base, dims_i);
-  let c10 = wrap_texel(base + vec2<i32>(1, 0), dims_i);
-  let c01 = wrap_texel(base + vec2<i32>(0, 1), dims_i);
-  let c11 = wrap_texel(base + vec2<i32>(1, 1), dims_i);
-
-  let t00 = textureLoad(tex, c00, 0);
-  let t10 = textureLoad(tex, c10, 0);
-  let t01 = textureLoad(tex, c01, 0);
-  let t11 = textureLoad(tex, c11, 0);
-
-  let top = mix(t00, t10, frac.x);
-  let bot = mix(t01, t11, frac.x);
-  return mix(top, bot, frac.y);
-}
-
-fn sample_bilinear_clamped(tex: texture_2d<f32>, uv: vec2<f32>, uv_min: vec2<f32>, uv_max: vec2<f32>) -> vec4<f32> {
-  let dims_i = vec2<i32>(textureDimensions(tex, 0));
-  let dims = vec2<f32>(dims_i);
-  let safe_max = max(dims_i - vec2<i32>(1, 1), vec2<i32>(0, 0));
-  let lo = clamp(vec2<i32>(floor(uv_min * dims)), vec2<i32>(0, 0), safe_max);
-  let hi = clamp(vec2<i32>(ceil(uv_max * dims)) - vec2<i32>(1, 1), lo, safe_max);
-  let clamped_uv = clamp(uv, uv_min, uv_max);
-  let fcoord = clamped_uv * dims - vec2<f32>(0.5, 0.5);
-  let base = vec2<i32>(floor(fcoord));
-  let frac = fract(fcoord);
-
-  let c00 = clamp(base, lo, hi);
-  let c10 = clamp(base + vec2<i32>(1, 0), lo, hi);
-  let c01 = clamp(base + vec2<i32>(0, 1), lo, hi);
-  let c11 = clamp(base + vec2<i32>(1, 1), lo, hi);
-
-  let t00 = textureLoad(tex, c00, 0);
-  let t10 = textureLoad(tex, c10, 0);
-  let t01 = textureLoad(tex, c01, 0);
-  let t11 = textureLoad(tex, c11, 0);
-
-  let top = mix(t00, t10, frac.x);
-  let bot = mix(t01, t11, frac.x);
-  return mix(top, bot, frac.y);
-}
-
 fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
   if (light_clip.w <= 1e-6) {
     return 1.0;
@@ -179,19 +127,14 @@ fn sample_shadow_pcf(light_clip: vec4<f32>, ndotl: f32) -> f32 {
     return 1.0;
   }
   let dims = vec2<i32>(textureDimensions(u_shadow_map, 0));
-  let max_coord = dims - vec2<i32>(1, 1);
-  let center = vec2<i32>(uv * vec2<f32>(dims));
   let bias = 0.002 + 0.004 * (1.0 - ndotl);
   let current_depth = ndc.z - bias;
 
   var lit = 0.0;
   for (var dy = -1; dy <= 1; dy = dy + 1) {
     for (var dx = -1; dx <= 1; dx = dx + 1) {
-      let c = clamp(center + vec2<i32>(dx, dy), vec2<i32>(0, 0), max_coord);
-      let stored = textureLoad(u_shadow_map, c, 0).r;
-      if (current_depth <= stored) {
-        lit += 1.0;
-      }
+      let coord = uv + vec2<f32>(f32(dx), f32(dy)) / vec2<f32>(dims);
+      lit += textureSampleCompareLevel(u_shadow_map, u_shadow_sampler, coord, current_depth);
     }
   }
   return lit / 9.0;
@@ -209,9 +152,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   if (u_material.roughness_unlit_shadows.w > 0.5) {
     let uv_min = vec2<f32>(min(u0, u1), min(v0, v1));
     let uv_max = vec2<f32>(max(u0, u1), max(v0, v1));
-    tex_srgb = sample_bilinear_clamped(u_base_tex, mapped_uv, uv_min, uv_max);
+    // Atlas tiles share mip levels, so clamp to texel centers at level zero.
+    let half_texel = min(0.5 / vec2<f32>(textureDimensions(u_base_tex)), (uv_max - uv_min) * 0.5);
+    let atlas_uv = clamp(mapped_uv, uv_min + half_texel, uv_max - half_texel);
+    tex_srgb = textureSampleLevel(u_base_tex, u_base_sampler, atlas_uv, 0.0);
   } else {
-    tex_srgb = sample_bilinear(u_base_tex, mapped_uv);
+    tex_srgb = textureSample(u_base_tex, u_base_sampler, mapped_uv);
   }
 
   let tex_linear = pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
