@@ -40,7 +40,7 @@ export const RigidBody2D = Component.Struct(
   {
     type: managed<BodyType2D>(() => "dynamic"),
     fixedRotation: bool(false),
-    isBullet: bool(false),
+    ccd: bool(false),
     linearDamping: f32(0),
     angularDamping: f32(0),
     gravityScale: f32(1)
@@ -122,7 +122,7 @@ interface BodyRecord2D extends PhysicsBodyRecordBase {
   lastSyncedVy: number,
   lastSyncedAvel: number,
   fixedRotation: boolean,
-  isBullet: boolean,
+  ccd: boolean,
   linearDamping: number,
   angularDamping: number,
   gravityScale: number,
@@ -410,7 +410,7 @@ export class Physics2DFeature extends Feature {
       vy: 0,
       angularVelocity: 0,
       fixedRotation: false,
-      isBullet: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -427,7 +427,7 @@ export class Physics2DFeature extends Feature {
     const scratchUpdateDesc = {
       type: "dynamic" as BodyType2D,
       fixedRotation: false,
-      isBullet: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -505,7 +505,7 @@ export class Physics2DFeature extends Feature {
           const rotBuf = tfCols.rotation as Float32Array;
           const rbTypes = rbCols.type as BodyType2D[];
           const rbFixed = rbCols.fixedRotation as Uint8Array;
-          const rbBullet = rbCols.isBullet as Uint8Array;
+          const rbCcd = rbCols.ccd as Uint8Array;
           const rbLinDamp = rbCols.linearDamping as Float32Array;
           const rbAngDamp = rbCols.angularDamping as Float32Array;
           const rbGrav = rbCols.gravityScale as Float32Array;
@@ -530,7 +530,7 @@ export class Physics2DFeature extends Feature {
 
             const rbType = rbTypes[i]!;
             const fixedRotation = rbFixed[i] !== 0;
-            const isBullet = rbBullet[i] !== 0;
+            const ccd = rbCcd[i] !== 0;
             const linearDamping = rbLinDamp[i]!;
             const angularDamping = rbAngDamp[i]!;
             const gravityScale = rbGrav[i]!;
@@ -561,7 +561,7 @@ export class Physics2DFeature extends Feature {
               scratchCreateDesc.vy = vy;
               scratchCreateDesc.angularVelocity = avelVal;
               scratchCreateDesc.fixedRotation = fixedRotation;
-              scratchCreateDesc.isBullet = isBullet;
+              scratchCreateDesc.ccd = ccd;
               scratchCreateDesc.linearDamping = linearDamping;
               scratchCreateDesc.angularDamping = angularDamping;
               scratchCreateDesc.gravityScale = gravityScale;
@@ -598,7 +598,7 @@ export class Physics2DFeature extends Feature {
                 lastSyncedVy: vy,
                 lastSyncedAvel: avelVal,
                 fixedRotation,
-                isBullet,
+                ccd,
                 linearDamping,
                 angularDamping,
                 gravityScale,
@@ -629,7 +629,7 @@ export class Physics2DFeature extends Feature {
                 shapeChanged ||
                 rbType !== rec.bodyType ||
                 fixedRotation !== rec.fixedRotation ||
-                isBullet !== rec.isBullet ||
+                ccd !== rec.ccd ||
                 Math.abs(linearDamping - rec.linearDamping) > 1e-5 ||
                 Math.abs(angularDamping - rec.angularDamping) > 1e-5 ||
                 Math.abs(gravityScale - rec.gravityScale) > 1e-5 ||
@@ -642,7 +642,7 @@ export class Physics2DFeature extends Feature {
               if(propsChanged) {
                 scratchUpdateDesc.type = rbType;
                 scratchUpdateDesc.fixedRotation = fixedRotation;
-                scratchUpdateDesc.isBullet = isBullet;
+                scratchUpdateDesc.ccd = ccd;
                 scratchUpdateDesc.linearDamping = linearDamping;
                 scratchUpdateDesc.angularDamping = angularDamping;
                 scratchUpdateDesc.gravityScale = gravityScale;
@@ -659,7 +659,7 @@ export class Physics2DFeature extends Feature {
                 physics.backend.queueUpdateBody(rec.handle, scratchUpdateDesc);
                 rec.bodyType = rbType;
                 rec.fixedRotation = fixedRotation;
-                rec.isBullet = isBullet;
+                rec.ccd = ccd;
                 rec.linearDamping = linearDamping;
                 rec.angularDamping = angularDamping;
                 rec.gravityScale = gravityScale;

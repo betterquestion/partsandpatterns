@@ -40,7 +40,7 @@ export const RigidBody3D = Component.Struct(
   {
     type: managed<BodyType3D>(() => "dynamic"),
     lockRotation: bool(false),
-    isBullet: bool(false),
+    ccd: bool(false),
     linearDamping: f32(0),
     angularDamping: f32(0),
     gravityScale: f32(1)
@@ -128,7 +128,7 @@ interface BodyRecord3D extends PhysicsBodyRecordBase {
   lastSyncedAvy: number,
   lastSyncedAvz: number,
   lockRotation: boolean,
-  isBullet: boolean,
+  ccd: boolean,
   linearDamping: number,
   angularDamping: number,
   gravityScale: number,
@@ -440,7 +440,7 @@ export class Physics3DFeature extends Feature {
       avy: 0,
       avz: 0,
       lockRotation: false,
-      isBullet: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -458,7 +458,7 @@ export class Physics3DFeature extends Feature {
     const scratchUpdateDesc = {
       type: "dynamic" as BodyType3D,
       lockRotation: false,
-      isBullet: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -536,7 +536,7 @@ export class Physics3DFeature extends Feature {
           const rotBuf = tfCols.rotation as Float32Array;
           const rbTypes = rbCols.type as BodyType3D[];
           const rbLockRot = rbCols.lockRotation as Uint8Array;
-          const rbBullet = rbCols.isBullet as Uint8Array;
+          const rbCcd = rbCols.ccd as Uint8Array;
           const rbLinDamp = rbCols.linearDamping as Float32Array;
           const rbAngDamp = rbCols.angularDamping as Float32Array;
           const rbGrav = rbCols.gravityScale as Float32Array;
@@ -561,7 +561,7 @@ export class Physics3DFeature extends Feature {
 
             const rbType = rbTypes[i]!;
             const lockRotation = rbLockRot[i] !== 0;
-            const isBullet = rbBullet[i] !== 0;
+            const ccd = rbCcd[i] !== 0;
             const linearDamping = rbLinDamp[i]!;
             const angularDamping = rbAngDamp[i]!;
             const gravityScale = rbGrav[i]!;
@@ -609,7 +609,7 @@ export class Physics3DFeature extends Feature {
               scratchCreateDesc.avy = avy;
               scratchCreateDesc.avz = avz;
               scratchCreateDesc.lockRotation = lockRotation;
-              scratchCreateDesc.isBullet = isBullet;
+              scratchCreateDesc.ccd = ccd;
               scratchCreateDesc.linearDamping = linearDamping;
               scratchCreateDesc.angularDamping = angularDamping;
               scratchCreateDesc.gravityScale = gravityScale;
@@ -650,7 +650,7 @@ export class Physics3DFeature extends Feature {
                 lastSyncedAvy: avy,
                 lastSyncedAvz: avz,
                 lockRotation,
-                isBullet,
+                ccd,
                 linearDamping,
                 angularDamping,
                 gravityScale,
@@ -683,7 +683,7 @@ export class Physics3DFeature extends Feature {
                 shapeChanged ||
                 rbType !== rec.bodyType ||
                 lockRotation !== rec.lockRotation ||
-                isBullet !== rec.isBullet ||
+                ccd !== rec.ccd ||
                 Math.abs(linearDamping - rec.linearDamping) > 1e-5 ||
                 Math.abs(angularDamping - rec.angularDamping) > 1e-5 ||
                 Math.abs(gravityScale - rec.gravityScale) > 1e-5 ||
@@ -696,7 +696,7 @@ export class Physics3DFeature extends Feature {
               if(propsChanged) {
                 scratchUpdateDesc.type = rbType;
                 scratchUpdateDesc.lockRotation = lockRotation;
-                scratchUpdateDesc.isBullet = isBullet;
+                scratchUpdateDesc.ccd = ccd;
                 scratchUpdateDesc.linearDamping = linearDamping;
                 scratchUpdateDesc.angularDamping = angularDamping;
                 scratchUpdateDesc.gravityScale = gravityScale;
@@ -714,7 +714,7 @@ export class Physics3DFeature extends Feature {
                 physics.backend.queueUpdateBody(rec.handle, scratchUpdateDesc);
                 rec.bodyType = rbType;
                 rec.lockRotation = lockRotation;
-                rec.isBullet = isBullet;
+                rec.ccd = ccd;
                 rec.linearDamping = linearDamping;
                 rec.angularDamping = angularDamping;
                 rec.gravityScale = gravityScale;

@@ -57,7 +57,7 @@ export interface BodyCreateDesc3D {
   readonly avy: number,
   readonly avz: number,
   readonly lockRotation: boolean,
-  readonly isBullet?: boolean,
+  readonly ccd?: boolean,
   readonly linearDamping: number,
   readonly angularDamping: number,
   readonly gravityScale: number,
@@ -76,7 +76,7 @@ export interface BodyCreateDesc3D {
 export interface BodyUpdateDesc3D {
   readonly type: BodyType3D,
   readonly lockRotation: boolean,
-  readonly isBullet?: boolean,
+  readonly ccd?: boolean,
   readonly linearDamping: number,
   readonly angularDamping: number,
   readonly gravityScale: number,
@@ -267,7 +267,7 @@ function writeCreatePayload3D(v: DataView, base: number, desc: BodyCreateDesc3D)
   v.setFloat32(base + 52, desc.avx, true);
   v.setFloat32(base + 56, desc.avy, true);
   v.setFloat32(base + 60, desc.avz, true);
-  v.setUint32(base + 64, (desc.lockRotation ? 1 : 0) | (desc.isBullet ? 2 : 0), true);
+  v.setUint32(base + 64, (desc.lockRotation ? 1 : 0) | (desc.ccd ? 2 : 0), true);
   v.setFloat32(base + 68, desc.linearDamping, true);
   v.setFloat32(base + 72, desc.angularDamping, true);
   v.setFloat32(base + 76, desc.gravityScale, true);
@@ -286,7 +286,7 @@ function writeCreatePayload3D(v: DataView, base: number, desc: BodyCreateDesc3D)
 function writeUpdatePayload3D(v: DataView, base: number, handle: number, desc: BodyUpdateDesc3D): void {
   v.setUint32(base + 0, handle, true);
   v.setUint32(base + 4, encodeBodyType(desc.type), true);
-  v.setUint32(base + 8, (desc.lockRotation ? 1 : 0) | (desc.isBullet ? 2 : 0), true);
+  v.setUint32(base + 8, (desc.lockRotation ? 1 : 0) | (desc.ccd ? 2 : 0), true);
   v.setFloat32(base + 12, desc.linearDamping, true);
   v.setFloat32(base + 16, desc.angularDamping, true);
   v.setFloat32(base + 20, desc.gravityScale, true);
@@ -854,7 +854,7 @@ interface HeadlessBody3D {
   avy: number,
   avz: number,
   lockRotation: boolean,
-  isBullet: boolean,
+  ccd: boolean,
   awake: boolean,
   enabled: boolean,
   fx: number,
@@ -1029,7 +1029,7 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
       avy: desc.avy,
       avz: desc.avz,
       lockRotation: desc.lockRotation,
-      isBullet: desc.isBullet ?? false,
+      ccd: desc.ccd ?? false,
       awake: true,
       enabled: true,
       fx: 0,
@@ -1066,7 +1066,7 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     const mass = desc.type === "dynamic" ? Math.max(0.01, vol * Math.max(0.01, desc.density)) : 0;
     b.type = desc.type;
     b.lockRotation = desc.lockRotation;
-    b.isBullet = desc.isBullet ?? false;
+    b.ccd = desc.ccd ?? false;
     b.invInertia = mass > 0 && !desc.lockRotation ? 1 / Math.max(0.01, mass * (hx * hx + hy * hy + hz * hz) / 3) : 0;
     b.linearDamping = desc.linearDamping;
     b.angularDamping = desc.angularDamping;
@@ -1412,7 +1412,7 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
           const dyStep = b.vy * stepDt;
           const dzStep = b.vz * stepDt;
           const distStep = Math.hypot(dxStep, dyStep, dzStep);
-          if(b.isBullet && distStep > Math.min(b.hx, b.hy, b.hz) * 0.5 && !b.isSensor) {
+          if(b.ccd && distStep > Math.min(b.hx, b.hy, b.hz) * 0.5 && !b.isSensor) {
             const hit = this.shapeCast(
               { kind: "box", halfWidth: b.hx, halfHeight: b.hy, halfDepth: b.hz },
               b.px,

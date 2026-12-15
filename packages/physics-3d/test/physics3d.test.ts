@@ -1065,7 +1065,7 @@ console.log(JSON.stringify({
       );
       const bullet = game.world.spawn(
         Transform({ position: new Vec3(45, 0, 0) }),
-        RigidBody3D({ type: "dynamic", isBullet: true }),
+        RigidBody3D({ type: "dynamic", ccd: true }),
         Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2, density: 1 }),
         LinearVelocity3D({ value: new Vec3(300, 0, 0) })
       );
@@ -1258,7 +1258,7 @@ game.world.spawn(
 );
 const bullet = game.world.spawn(
   Transform({ position: new Vec3(45, 0, 0) }),
-  RigidBody3D({ type: "dynamic", isBullet: true }),
+  RigidBody3D({ type: "dynamic", ccd: true }),
   Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2, density: 1 }),
   LinearVelocity3D({ value: new Vec3(300, 0, 0) })
 );

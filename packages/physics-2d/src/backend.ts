@@ -50,7 +50,7 @@ export interface BodyCreateDesc2D {
   readonly vy: number,
   readonly angularVelocity: number,
   readonly fixedRotation: boolean,
-  readonly isBullet?: boolean,
+  readonly ccd?: boolean,
   readonly linearDamping: number,
   readonly angularDamping: number,
   readonly gravityScale: number,
@@ -68,7 +68,7 @@ export interface BodyCreateDesc2D {
 export interface BodyUpdateDesc2D {
   readonly type: BodyType2D,
   readonly fixedRotation: boolean,
-  readonly isBullet?: boolean,
+  readonly ccd?: boolean,
   readonly linearDamping: number,
   readonly angularDamping: number,
   readonly gravityScale: number,
@@ -198,7 +198,7 @@ function writeCreatePayload2D(v: DataView, base: number, desc: BodyCreateDesc2D)
   v.setFloat32(base + 24, desc.vx, true);
   v.setFloat32(base + 28, desc.vy, true);
   v.setFloat32(base + 32, desc.angularVelocity, true);
-  v.setUint32(base + 36, (desc.fixedRotation ? 1 : 0) | (desc.isBullet ? 2 : 0), true);
+  v.setUint32(base + 36, (desc.fixedRotation ? 1 : 0) | (desc.ccd ? 2 : 0), true);
   v.setFloat32(base + 40, desc.linearDamping, true);
   v.setFloat32(base + 44, desc.angularDamping, true);
   v.setFloat32(base + 48, desc.gravityScale, true);
@@ -216,7 +216,7 @@ function writeCreatePayload2D(v: DataView, base: number, desc: BodyCreateDesc2D)
 function writeUpdatePayload2D(v: DataView, base: number, handle: number, desc: BodyUpdateDesc2D): void {
   v.setUint32(base + 0, handle, true);
   v.setUint32(base + 4, encodeBodyType(desc.type), true);
-  v.setUint32(base + 8, (desc.fixedRotation ? 1 : 0) | (desc.isBullet ? 2 : 0), true);
+  v.setUint32(base + 8, (desc.fixedRotation ? 1 : 0) | (desc.ccd ? 2 : 0), true);
   v.setFloat32(base + 12, desc.linearDamping, true);
   v.setFloat32(base + 16, desc.angularDamping, true);
   v.setFloat32(base + 20, desc.gravityScale, true);
@@ -692,7 +692,7 @@ interface HeadlessBody2D {
   vy: number,
   angularVelocity: number,
   fixedRotation: boolean,
-  isBullet: boolean,
+  ccd: boolean,
   awake: boolean,
   enabled: boolean,
   fx: number,
@@ -795,7 +795,7 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
       vy: desc.vy,
       angularVelocity: desc.angularVelocity,
       fixedRotation: desc.fixedRotation,
-      isBullet: desc.isBullet ?? false,
+      ccd: desc.ccd ?? false,
       awake: true,
       enabled: true,
       fx: 0,
@@ -828,7 +828,7 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     const mass = desc.type === "dynamic" ? Math.max(0.01, area * Math.max(0.01, desc.density)) : 0;
     b.type = desc.type;
     b.fixedRotation = desc.fixedRotation;
-    b.isBullet = desc.isBullet ?? false;
+    b.ccd = desc.ccd ?? false;
     b.invInertia = mass > 0 && !desc.fixedRotation ? 1 / Math.max(0.01, mass * (hx * hx + hy * hy) / 3) : 0;
     b.linearDamping = desc.linearDamping;
     b.angularDamping = desc.angularDamping;
@@ -1082,7 +1082,7 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
           const dxStep = b.vx * stepDt;
           const dyStep = b.vy * stepDt;
           const distStep = Math.hypot(dxStep, dyStep);
-          if(b.isBullet && distStep > Math.min(b.hx, b.hy) * 0.5 && !b.isSensor) {
+          if(b.ccd && distStep > Math.min(b.hx, b.hy) * 0.5 && !b.isSensor) {
             const hit = this.shapeCast(
               { kind: "box", halfWidth: b.hx, halfHeight: b.hy },
               b.x,
