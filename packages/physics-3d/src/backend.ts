@@ -12,15 +12,20 @@ import {
   ERR_BUFFER_TOO_SMALL,
   HeadlessHandleAllocator,
   HeadlessPairTracker,
+  OP_ADD_SHAPE,
   OP_APPLY_ANGULAR_IMPULSE,
   OP_APPLY_FORCE,
   OP_APPLY_FORCE_AT_POINT,
   OP_APPLY_IMPULSE,
   OP_APPLY_IMPULSE_AT_POINT,
   OP_APPLY_TORQUE,
+  OP_CLEAR_BODY_SHAPES,
   OP_CREATE_BODY,
+  OP_CREATE_JOINT,
   OP_CREATE_WORLD,
   OP_DESTROY_BODY,
+  OP_DESTROY_JOINT,
+  OP_MOVE_CHARACTER,
   OP_OVERLAP_AABB,
   OP_RAYCAST,
   OP_RAYCAST_ALL,
@@ -38,7 +43,87 @@ import {
 } from "../../physics-shared/src/protocol.ts";
 
 export type BodyType3D = PhysicsBodyType;
-export type ShapeKind3D = "box" | "sphere" | "capsule";
+export type ShapeKind3D = "box" | "sphere" | "capsule" | "convexHull" | "trimesh" | "heightfield";
+
+export interface ShapeDesc3D {
+  readonly shapeKind: ShapeKind3D,
+  readonly p0: number,
+  readonly p1: number,
+  readonly p2: number,
+  readonly offsetX?: number,
+  readonly offsetY?: number,
+  readonly offsetZ?: number,
+  readonly vertices?: Float32Array | null,
+  readonly indices?: Uint32Array | null,
+  readonly heights?: Float32Array | null,
+  readonly countX?: number,
+  readonly countZ?: number,
+  readonly friction: number,
+  readonly restitution: number,
+  readonly density: number,
+  readonly isSensor: boolean,
+  readonly categoryBits: number,
+  readonly maskBits: number
+}
+
+export type JointType3D = "distance" | "revolute" | "prismatic" | "weld" | "motor";
+
+export interface JointBackendDesc3D {
+  readonly type: JointType3D,
+  readonly handleA: number,
+  readonly handleB: number,
+  readonly anchorAX?: number,
+  readonly anchorAY?: number,
+  readonly anchorAZ?: number,
+  readonly anchorBX?: number,
+  readonly anchorBY?: number,
+  readonly anchorBZ?: number,
+  readonly axisX?: number,
+  readonly axisY?: number,
+  readonly axisZ?: number,
+  readonly length?: number,
+  readonly minLength?: number,
+  readonly maxLength?: number,
+  readonly lowerLimit?: number,
+  readonly upperLimit?: number,
+  readonly enableLimit?: boolean,
+  readonly enableMotor?: boolean,
+  readonly enableSpring?: boolean,
+  readonly motorSpeed?: number,
+  readonly maxMotorForce?: number,
+  readonly maxMotorTorque?: number,
+  readonly hertz?: number,
+  readonly dampingRatio?: number,
+  readonly angularHertz?: number,
+  readonly angularDampingRatio?: number,
+  readonly collideConnected?: boolean
+}
+
+export interface MoveCharacterOptions3D {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number,
+  readonly radius: number,
+  readonly halfLength?: number,
+  readonly dx: number,
+  readonly dy: number,
+  readonly dz: number,
+  readonly maxIterations?: number,
+  readonly maskBits?: number,
+  readonly excludeEntity?: Entity
+}
+
+export interface MoveCharacterResult3D {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number,
+  readonly collided: boolean,
+  readonly grounded: boolean,
+  readonly hitNormalX: number,
+  readonly hitNormalY: number,
+  readonly hitNormalZ: number,
+  readonly hitEntity: Entity | null
+}
 
 export interface BodyCreateDesc3D {
   readonly entity: Entity,
@@ -244,6 +329,11 @@ export interface Physics3DBackend {
     maskBits: number,
     includeSensors?: boolean
   ): Entity[],
+  clearBodyShapes(handle: number): void,
+  addShape(handle: number, shape: ShapeDesc3D): void,
+  createJoint(desc: JointBackendDesc3D): number,
+  destroyJoint(jointHandle: number): void,
+  moveCharacter(options: MoveCharacterOptions3D): MoveCharacterResult3D,
   destroy(): void
 }
 
@@ -828,6 +918,187 @@ export class NativeBox3DBackend implements Physics3DBackend {
     return this.channel.readOverlapEntities(this.worldId, this.channel.cmdU8_36, OP_OVERLAP_AABB, "OP_OVERLAP_AABB");
   }
 
+  clearBodyShapes(handle: number): void {
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle >>> 0, true);
+    const n = this.channel.addons.invoke("physics3d", OP_CLEAR_BODY_SHAPES, this.channel.cmdU8_8, this.channel.outBuf);
+    this.channel.assertOk("OP_CLEAR_BODY_SHAPES", n);
+  }
+
+  addShape(handle: number, shape: ShapeDesc3D): void {
+    const kindCode =
+      shape.shapeKind === "sphere" ? 1
+        : shape.shapeKind === "capsule" ? 2
+          : shape.shapeKind === "convexHull" ? 3
+            : shape.shapeKind === "trimesh" ? 4
+              : shape.shapeKind === "heightfield" ? 5
+                : 0;
+    let countA = 0;
+    let countB = 0;
+    let extraBytes = 0;
+    if(kindCode === 3 && shape.vertices) {
+      countA = Math.floor(shape.vertices.length / 3);
+      extraBytes = countA * 12;
+    } else if(kindCode === 4 && shape.vertices && shape.indices) {
+      countA = Math.floor(shape.vertices.length / 3);
+      countB = shape.indices.length;
+      extraBytes = countA * 12 + countB * 4;
+    } else if(kindCode === 5 && shape.heights) {
+      countA = shape.countX ?? 0;
+      countB = shape.countZ ?? 0;
+      extraBytes = countA * countB * 4;
+    }
+
+    const buf = new ArrayBuffer(68 + extraBytes);
+    const v = new DataView(buf);
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle >>> 0, true);
+    v.setUint32(8, kindCode, true);
+    v.setFloat32(12, shape.p0, true);
+    v.setFloat32(16, shape.p1, true);
+    v.setFloat32(20, shape.p2, true);
+    v.setFloat32(24, shape.offsetX ?? 0, true);
+    v.setFloat32(28, shape.offsetY ?? 0, true);
+    v.setFloat32(32, shape.offsetZ ?? 0, true);
+    v.setFloat32(36, shape.friction, true);
+    v.setFloat32(40, shape.restitution, true);
+    v.setFloat32(44, shape.density, true);
+    v.setUint32(48, shape.isSensor ? 1 : 0, true);
+    v.setUint32(52, shape.categoryBits >>> 0, true);
+    v.setUint32(56, shape.maskBits >>> 0, true);
+    v.setUint32(60, countA >>> 0, true);
+    v.setUint32(64, countB >>> 0, true);
+
+    let off = 68;
+    if((kindCode === 3 || kindCode === 4) && shape.vertices) {
+      for(let i = 0; i < countA * 3; i++) {
+        v.setFloat32(off, shape.vertices[i]!, true);
+        off += 4;
+      }
+      if(kindCode === 4 && shape.indices) {
+        for(let i = 0; i < countB; i++) {
+          v.setUint32(off, shape.indices[i]! >>> 0, true);
+          off += 4;
+        }
+      }
+    } else if(kindCode === 5 && shape.heights) {
+      const total = countA * countB;
+      for(let i = 0; i < total; i++) {
+        v.setFloat32(off, shape.heights[i]!, true);
+        off += 4;
+      }
+    }
+
+    const n = this.channel.addons.invoke("physics3d", OP_ADD_SHAPE, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_ADD_SHAPE", n);
+  }
+
+  createJoint(desc: JointBackendDesc3D): number {
+    const buf = new ArrayBuffer(76);
+    const v = new DataView(buf);
+    const jtype =
+      desc.type === "distance" ? 0
+        : desc.type === "revolute" ? 1
+          : desc.type === "prismatic" ? 2
+            : desc.type === "weld" ? 3
+              : 4;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, jtype, true);
+    v.setUint32(8, desc.handleA >>> 0, true);
+    v.setUint32(12, desc.handleB >>> 0, true);
+    v.setFloat32(16, desc.anchorAX ?? 0, true);
+    v.setFloat32(20, desc.anchorAY ?? 0, true);
+    v.setFloat32(24, desc.anchorAZ ?? 0, true);
+    v.setFloat32(28, desc.anchorBX ?? 0, true);
+    v.setFloat32(32, desc.anchorBY ?? 0, true);
+    v.setFloat32(36, desc.anchorBZ ?? 0, true);
+    v.setFloat32(40, desc.axisX ?? 1, true);
+    v.setFloat32(44, desc.axisY ?? 0, true);
+    v.setFloat32(48, desc.axisZ ?? 0, true);
+    if(desc.type === "distance") {
+      v.setFloat32(52, desc.length ?? 1, true);
+      v.setFloat32(56, desc.minLength ?? 0.01, true);
+      v.setFloat32(60, desc.maxLength ?? (desc.length ?? 1), true);
+      v.setFloat32(64, desc.hertz ?? 0, true);
+      v.setFloat32(68, desc.dampingRatio ?? 0.5, true);
+    } else if(desc.type === "revolute") {
+      v.setFloat32(52, desc.lowerLimit ?? 0, true);
+      v.setFloat32(56, desc.upperLimit ?? 0, true);
+      v.setFloat32(60, desc.motorSpeed ?? 0, true);
+      v.setFloat32(64, desc.maxMotorTorque ?? 100, true);
+      v.setFloat32(68, 0, true);
+    } else if(desc.type === "prismatic") {
+      v.setFloat32(52, desc.lowerLimit ?? 0, true);
+      v.setFloat32(56, desc.upperLimit ?? 0, true);
+      v.setFloat32(60, desc.motorSpeed ?? 0, true);
+      v.setFloat32(64, desc.maxMotorForce ?? 100, true);
+      v.setFloat32(68, 0, true);
+    } else if(desc.type === "weld") {
+      v.setFloat32(52, desc.hertz ?? 0, true);
+      v.setFloat32(56, desc.angularHertz ?? 0, true);
+      v.setFloat32(60, desc.dampingRatio ?? 1, true);
+      v.setFloat32(64, desc.angularDampingRatio ?? 1, true);
+      v.setFloat32(68, 0, true);
+    } else {
+      v.setFloat32(52, 0, true);
+      v.setFloat32(56, desc.maxMotorForce ?? 100, true);
+      v.setFloat32(60, desc.maxMotorTorque ?? 100, true);
+      v.setFloat32(64, 0, true);
+      v.setFloat32(68, 0, true);
+    }
+    const flags =
+      (desc.collideConnected ? 1 : 0) |
+      (desc.enableLimit ? 2 : 0) |
+      (desc.enableMotor ? 4 : 0) |
+      (desc.enableSpring ? 8 : 0);
+    v.setUint32(72, flags, true);
+    const n = this.channel.addons.invoke("physics3d", OP_CREATE_JOINT, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_CREATE_JOINT", n);
+    return this.channel.outView.getUint32(0, true);
+  }
+
+  destroyJoint(jointHandle: number): void {
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, jointHandle >>> 0, true);
+    const n = this.channel.addons.invoke("physics3d", OP_DESTROY_JOINT, this.channel.cmdU8_8, this.channel.outBuf);
+    this.channel.assertOk("OP_DESTROY_JOINT", n);
+  }
+
+  moveCharacter(options: MoveCharacterOptions3D): MoveCharacterResult3D {
+    const buf = new ArrayBuffer(52);
+    const v = new DataView(buf);
+    v.setUint32(0, this.worldId, true);
+    v.setFloat32(4, options.x, true);
+    v.setFloat32(8, options.y, true);
+    v.setFloat32(12, options.z, true);
+    v.setFloat32(16, options.radius, true);
+    v.setFloat32(20, options.halfLength ?? 0, true);
+    v.setFloat32(24, options.dx, true);
+    v.setFloat32(28, options.dy, true);
+    v.setFloat32(32, options.dz, true);
+    v.setUint32(36, (options.maxIterations ?? 4) >>> 0, true);
+    v.setUint32(40, (options.maskBits ?? 0xffffffff) >>> 0, true);
+    v.setFloat64(44, options.excludeEntity ? (options.excludeEntity as unknown as number) : 0, true);
+    const n = this.channel.addons.invoke("physics3d", OP_MOVE_CHARACTER, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_MOVE_CHARACTER", n);
+    const o = this.channel.outView;
+    const outFlags = o.getUint32(12, true);
+    const hitEnt = o.getFloat64(28, true);
+    return {
+      x: o.getFloat32(0, true),
+      y: o.getFloat32(4, true),
+      z: o.getFloat32(8, true),
+      collided: (outFlags & 1) !== 0,
+      grounded: (outFlags & 2) !== 0,
+      hitNormalX: o.getFloat32(16, true),
+      hitNormalY: o.getFloat32(20, true),
+      hitNormalZ: o.getFloat32(24, true),
+      hitEntity: hitEnt > 0 ? (hitEnt as unknown as Entity) : null
+    };
+  }
+
   destroy(): void {
     if(this.destroyed) return;
     this.destroyed = true;
@@ -965,6 +1236,8 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
   private gz: number;
   private readonly bodies = new Map<number, HeadlessBody3D>();
   private readonly bodyList: HeadlessBody3D[] = [];
+  private readonly joints = new Map<number, JointBackendDesc3D>();
+  private nextJointHandle = 1;
   private readonly handleAlloc = new HeadlessHandleAllocator();
   private readonly pairTracker = new HeadlessPairTracker();
   private readonly batchQueue: HeadlessBatchOp3D[] = [];
@@ -1087,6 +1360,11 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     const b = this.bodies.get(handle);
     if(!b) return;
     this.bodies.delete(handle);
+    for(const [jid, j] of this.joints) {
+      if(j.handleA === handle || j.handleB === handle) {
+        this.joints.delete(jid);
+      }
+    }
     const last = this.bodyList.pop()!;
     if(last !== b) {
       last.listIndex = b.listIndex;
@@ -1578,6 +1856,130 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
           );
         }
       }
+
+      // Solve active 3D joints
+      for(const j of this.joints.values()) {
+        const a = this.bodies.get(j.handleA);
+        const b = this.bodies.get(j.handleB);
+        if(!a || !b || !a.enabled || !b.enabled) continue;
+        const totalInv = a.invMass + b.invMass;
+        if(totalInv <= 0) continue;
+
+        if(j.type === "distance") {
+          const dx = (b.px + (j.anchorBX ?? 0)) - (a.px + (j.anchorAX ?? 0));
+          const dy = (b.py + (j.anchorBY ?? 0)) - (a.py + (j.anchorAY ?? 0));
+          const dz = (b.pz + (j.anchorBZ ?? 0)) - (a.pz + (j.anchorAZ ?? 0));
+          const dist = Math.hypot(dx, dy, dz);
+          if(dist > 1e-6) {
+            let target = j.length ?? 1;
+            if(j.enableLimit) {
+              const minL = j.minLength ?? 0.01;
+              const maxL = j.maxLength ?? target;
+              if(dist >= minL && dist <= maxL) continue;
+              target = dist < minL ? minL : maxL;
+            }
+            const err = dist - target;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const nz = dz / dist;
+            const corr = err / totalInv;
+            a.px += nx * corr * a.invMass;
+            a.py += ny * corr * a.invMass;
+            a.pz += nz * corr * a.invMass;
+            b.px -= nx * corr * b.invMass;
+            b.py -= ny * corr * b.invMass;
+            b.pz -= nz * corr * b.invMass;
+            const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+            const imp = vn / totalInv;
+            a.vx += nx * imp * a.invMass;
+            a.vy += ny * imp * a.invMass;
+            a.vz += nz * imp * a.invMass;
+            b.vx -= nx * imp * b.invMass;
+            b.vy -= ny * imp * b.invMass;
+            b.vz -= nz * imp * b.invMass;
+          }
+        } else if(j.type === "revolute" || j.type === "weld") {
+          const dx = (b.px + (j.anchorBX ?? 0)) - (a.px + (j.anchorAX ?? 0));
+          const dy = (b.py + (j.anchorBY ?? 0)) - (a.py + (j.anchorAY ?? 0));
+          const dz = (b.pz + (j.anchorBZ ?? 0)) - (a.pz + (j.anchorAZ ?? 0));
+          a.px += (dx / totalInv) * a.invMass;
+          a.py += (dy / totalInv) * a.invMass;
+          a.pz += (dz / totalInv) * a.invMass;
+          b.px -= (dx / totalInv) * b.invMass;
+          b.py -= (dy / totalInv) * b.invMass;
+          b.pz -= (dz / totalInv) * b.invMass;
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const rvz = b.vz - a.vz;
+          a.vx += (rvx / totalInv) * a.invMass;
+          a.vy += (rvy / totalInv) * a.invMass;
+          a.vz += (rvz / totalInv) * a.invMass;
+          b.vx -= (rvx / totalInv) * b.invMass;
+          b.vy -= (rvy / totalInv) * b.invMass;
+          b.vz -= (rvz / totalInv) * b.invMass;
+          if(j.type === "weld" && b.type === "dynamic" && !b.lockRotation) {
+            b.qx = a.qx;
+            b.qy = a.qy;
+            b.qz = a.qz;
+            b.qw = a.qw;
+            b.avx = a.avx;
+            b.avy = a.avy;
+            b.avz = a.avz;
+          } else if(j.type === "revolute" && j.enableMotor && b.type === "dynamic" && !b.lockRotation) {
+            const alen = Math.hypot(j.axisX ?? 1, j.axisY ?? 0, j.axisZ ?? 0) || 1;
+            const spd = j.motorSpeed ?? 0;
+            b.avx = ((j.axisX ?? 1) / alen) * spd;
+            b.avy = ((j.axisY ?? 0) / alen) * spd;
+            b.avz = ((j.axisZ ?? 0) / alen) * spd;
+          }
+        } else if(j.type === "prismatic") {
+          const alen = Math.hypot(j.axisX ?? 1, j.axisY ?? 0, j.axisZ ?? 0) || 1;
+          const ux = (j.axisX ?? 1) / alen;
+          const uy = (j.axisY ?? 0) / alen;
+          const uz = (j.axisZ ?? 0) / alen;
+          const dx = (b.px + (j.anchorBX ?? 0)) - (a.px + (j.anchorAX ?? 0));
+          const dy = (b.py + (j.anchorBY ?? 0)) - (a.py + (j.anchorAY ?? 0));
+          const dz = (b.pz + (j.anchorBZ ?? 0)) - (a.pz + (j.anchorAZ ?? 0));
+          const along = dx * ux + dy * uy + dz * uz;
+          const px = dx - ux * along;
+          const py = dy - uy * along;
+          const pz = dz - uz * along;
+          a.px += (px / totalInv) * a.invMass;
+          a.py += (py / totalInv) * a.invMass;
+          a.pz += (pz / totalInv) * a.invMass;
+          b.px -= (px / totalInv) * b.invMass;
+          b.py -= (py / totalInv) * b.invMass;
+          b.pz -= (pz / totalInv) * b.invMass;
+          if(j.enableLimit) {
+            const lo = j.lowerLimit ?? 0;
+            const hi = j.upperLimit ?? 0;
+            if(along < lo || along > hi) {
+              const err = along < lo ? along - lo : along - hi;
+              a.px += (ux * err / totalInv) * a.invMass;
+              a.py += (uy * err / totalInv) * a.invMass;
+              a.pz += (uz * err / totalInv) * a.invMass;
+              b.px -= (ux * err / totalInv) * b.invMass;
+              b.py -= (uy * err / totalInv) * b.invMass;
+              b.pz -= (uz * err / totalInv) * b.invMass;
+            }
+          }
+          if(j.enableMotor && b.type === "dynamic") {
+            const spd = j.motorSpeed ?? 0;
+            b.vx = a.vx + ux * spd;
+            b.vy = a.vy + uy * spd;
+            b.vz = a.vz + uz * spd;
+          }
+        } else if(j.type === "motor" && b.type === "dynamic") {
+          b.vx = a.vx + (j.anchorAX ?? 0);
+          b.vy = a.vy + (j.anchorAY ?? 0);
+          b.vz = a.vz + (j.anchorAZ ?? 0);
+          if(!b.lockRotation) {
+            b.avx = a.avx + (j.anchorBX ?? 0);
+            b.avy = a.avy + (j.anchorBY ?? 0);
+            b.avz = a.avz + (j.anchorBZ ?? 0);
+          }
+        }
+      }
     }
 
     for(let i = 0; i < n; i++) {
@@ -1915,9 +2317,140 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     return hits;
   }
 
+  clearBodyShapes(handle: number): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
+    b.hx = 0.001;
+    b.hy = 0.001;
+    b.hz = 0.001;
+  }
+
+  addShape(handle: number, shape: ShapeDesc3D): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
+    const ox = Math.abs(shape.offsetX ?? 0);
+    const oy = Math.abs(shape.offsetY ?? 0);
+    const oz = Math.abs(shape.offsetZ ?? 0);
+    let sx = 0.5;
+    let sy = 0.5;
+    let sz = 0.5;
+    if((shape.shapeKind === "convexHull" || shape.shapeKind === "trimesh") && shape.vertices && shape.vertices.length >= 3) {
+      let maxX = 0.01;
+      let maxY = 0.01;
+      let maxZ = 0.01;
+      for(let i = 0; i + 2 < shape.vertices.length; i += 3) {
+        maxX = Math.max(maxX, Math.abs(shape.vertices[i]! + (shape.offsetX ?? 0)));
+        maxY = Math.max(maxY, Math.abs(shape.vertices[i + 1]! + (shape.offsetY ?? 0)));
+        maxZ = Math.max(maxZ, Math.abs(shape.vertices[i + 2]! + (shape.offsetZ ?? 0)));
+      }
+      sx = maxX;
+      sy = maxY;
+      sz = maxZ;
+    } else if(shape.shapeKind === "heightfield" && shape.heights && shape.heights.length > 0) {
+      const cx = Math.max(2, shape.countX ?? 2);
+      const cz = Math.max(2, shape.countZ ?? 2);
+      let maxH = 0.05;
+      for(let i = 0; i < shape.heights.length; i++) {
+        maxH = Math.max(maxH, Math.abs(shape.heights[i]! * Math.max(0.01, shape.p1)));
+      }
+      sx = (cx - 1) * Math.max(0.01, shape.p0) * 0.5;
+      sy = maxH;
+      sz = (cz - 1) * Math.max(0.01, shape.p2) * 0.5;
+    } else {
+      const ext = computeExtents3D(shape.shapeKind, shape.p0, shape.p1, shape.p2);
+      sx = ext.hx + ox;
+      sy = ext.hy + oy;
+      sz = ext.hz + oz;
+    }
+    b.hx = Math.max(b.hx, sx);
+    b.hy = Math.max(b.hy, sy);
+    b.hz = Math.max(b.hz, sz);
+    b.friction = shape.friction;
+    b.restitution = shape.restitution;
+    b.isSensor = shape.isSensor;
+    b.categoryBits = shape.categoryBits >>> 0;
+    b.maskBits = shape.maskBits >>> 0;
+  }
+
+  createJoint(desc: JointBackendDesc3D): number {
+    const id = this.nextJointHandle++;
+    this.joints.set(id, desc);
+    return id;
+  }
+
+  destroyJoint(jointHandle: number): void {
+    this.joints.delete(jointHandle);
+  }
+
+  moveCharacter(options: MoveCharacterOptions3D): MoveCharacterResult3D {
+    const r = Math.max(0.01, options.radius);
+    const hh = Math.max(0, options.halfLength ?? 0);
+    const maskBits = (options.maskBits ?? 0xffffffff) >>> 0;
+    const exclude = options.excludeEntity;
+    const capHx = r;
+    const capHy = r + hh;
+    const capHz = r;
+
+    let px = options.x + options.dx;
+    let py = options.y + options.dy;
+    let pz = options.z + options.dz;
+    let collided = false;
+    let grounded = false;
+    let hitNormalX = 0;
+    let hitNormalY = 0;
+    let hitNormalZ = 0;
+    let hitEntity: Entity | null = null;
+
+    const maxIters = Math.max(1, Math.min(8, options.maxIterations ?? 4));
+    for(let iter = 0; iter < maxIters; iter++) {
+      let resolvedAny = false;
+      for(let i = 0; i < this.bodyList.length; i++) {
+        const b = this.bodyList[i]!;
+        if(!b.enabled || b.isSensor) continue;
+        if((b.categoryBits & maskBits) === 0) continue;
+        if(exclude !== undefined && b.entity === exclude) continue;
+
+        const dx = px - b.px;
+        const dy = py - b.py;
+        const dz = pz - b.pz;
+        const ox = capHx + b.hx - Math.abs(dx);
+        const oy = capHy + b.hy - Math.abs(dy);
+        const oz = capHz + b.hz - Math.abs(dz);
+        if(ox > 0 && oy > 0 && oz > 0) {
+          resolvedAny = true;
+          let nx = 0;
+          let ny = 0;
+          let nz = 0;
+          if(ox <= oy && ox <= oz) {
+            nx = dx < 0 ? -1 : 1;
+            px += nx * ox;
+          } else if(oy <= oz) {
+            ny = dy < 0 ? -1 : 1;
+            py += ny * oy;
+          } else {
+            nz = dz < 0 ? -1 : 1;
+            pz += nz * oz;
+          }
+          if(!collided || ny > 0.5) {
+            hitNormalX = nx;
+            hitNormalY = ny;
+            hitNormalZ = nz;
+            hitEntity = b.entity;
+          }
+          collided = true;
+          if(ny > 0.5) grounded = true;
+        }
+      }
+      if(!resolvedAny) break;
+    }
+
+    return { x: px, y: py, z: pz, collided, grounded, hitNormalX, hitNormalY, hitNormalZ, hitEntity };
+  }
+
   destroy(): void {
     this.bodies.clear();
     this.bodyList.length = 0;
+    this.joints.clear();
     this.handleAlloc.clear();
     this.pairTracker.clear();
     this.batchQueue.length = 0;

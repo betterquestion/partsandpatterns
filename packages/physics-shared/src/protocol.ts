@@ -63,6 +63,11 @@ export const OP_SET_BODY_ENABLED = 21;
 export const OP_RAYCAST_ALL = 22;
 export const OP_OVERLAP_AABB = 23;
 export const OP_SHAPE_CAST = 24;
+export const OP_CLEAR_BODY_SHAPES = 25;
+export const OP_ADD_SHAPE = 26;
+export const OP_CREATE_JOINT = 27;
+export const OP_DESTROY_JOINT = 28;
+export const OP_MOVE_CHARACTER = 29;
 
 export const BATCH_CMD_CREATE_BODY = 1;
 export const BATCH_CMD_DESTROY_BODY = 2;

@@ -14,13 +14,61 @@
 #define BODY3D_SET_STATE_PAYLOAD_BYTES 56u
 #define BODY3D_IMPULSE_PAYLOAD_BYTES 16u
 #define BODY3D_SYNC_RECORD_BYTES 56u
+#define PHYSICS3D_MAX_JOINTS 1024u
+
+typedef enum Physics3DGeomKind {
+  GEOM3D_HULL = 1,
+  GEOM3D_MESH = 2,
+  GEOM3D_HEIGHTFIELD = 3
+} Physics3DGeomKind;
+
+typedef struct Physics3DGeomAlloc {
+  Physics3DGeomKind kind;
+  void *ptr;
+  struct Physics3DGeomAlloc *next;
+} Physics3DGeomAlloc;
+
+typedef struct Physics3DJointSlot {
+  bool active;
+  uint32_t world_slot;
+  uint32_t generation;
+  uint32_t handle;
+  b3JointId joint_id;
+} Physics3DJointSlot;
 
 typedef struct Physics3DState {
   PhysicsSlotPool pool;
   b3WorldId world_ids[PHYSICS_MAX_WORLDS];
   b3BodyId body_ids[PHYSICS_MAX_BODIES];
   b3ShapeId shape_ids[PHYSICS_MAX_BODIES];
+  Physics3DGeomAlloc *body_geoms[PHYSICS_MAX_BODIES];
+  Physics3DJointSlot joints[PHYSICS3D_MAX_JOINTS];
 } Physics3DState;
+
+static void free_body_geoms_3d(Physics3DState *st, uint32_t slot_idx) {
+  Physics3DGeomAlloc *cur = st->body_geoms[slot_idx];
+  st->body_geoms[slot_idx] = NULL;
+  while (cur) {
+    Physics3DGeomAlloc *next = cur->next;
+    if (cur->ptr) {
+      if (cur->kind == GEOM3D_HULL) b3DestroyHull((b3HullData *)cur->ptr);
+      else if (cur->kind == GEOM3D_MESH) b3DestroyMesh((b3MeshData *)cur->ptr);
+      else if (cur->kind == GEOM3D_HEIGHTFIELD) b3DestroyHeightField((b3HeightFieldData *)cur->ptr);
+    }
+    free(cur);
+    cur = next;
+  }
+}
+
+static bool track_body_geom_3d(Physics3DState *st, uint32_t slot_idx, Physics3DGeomKind kind, void *ptr) {
+  Physics3DGeomAlloc *node = (Physics3DGeomAlloc *)malloc(sizeof(Physics3DGeomAlloc));
+  if (!node) return false;
+  node->kind = kind;
+  node->ptr = ptr;
+  node->next = st->body_geoms[slot_idx];
+  st->body_geoms[slot_idx] = node;
+  return true;
+}
 
 static const PhysicsBatchLayout kBatchLayout3D = {
   .create_payload_bytes = BODY3D_CREATE_PAYLOAD_BYTES,
@@ -193,6 +241,7 @@ static int exec_destroy_body(Physics3DState *st, uint32_t world_idx, uint32_t ha
   if (b3Body_IsValid(st->body_ids[slot_idx])) {
     b3DestroyBody(st->body_ids[slot_idx]);
   }
+  free_body_geoms_3d(st, slot_idx);
   st->body_ids[slot_idx] = b3_nullBodyId;
   st->shape_ids[slot_idx] = b3_nullShapeId;
   physics_pool_free_body(&st->pool, slot_idx);
@@ -788,6 +837,66 @@ static bool overlap_aabb_3d_cb(b3ShapeId shape_id, void *context) {
   return true;
 }
 
+#define MOVER3D_MAX_PLANES 16
+
+typedef struct Mover3DCtx {
+  uint64_t exclude_entity;
+  b3CollisionPlane planes[MOVER3D_MAX_PLANES];
+  int count;
+  bool collided;
+  bool grounded;
+  b3Vec3 hit_normal;
+  uint64_t hit_entity;
+} Mover3DCtx;
+
+static bool mover3d_plane_cb(b3ShapeId shape_id, const b3PlaneResult *planes, int plane_count, void *context) {
+  Mover3DCtx *ctx = (Mover3DCtx *)context;
+  if (!planes || plane_count <= 0) return true;
+  if (b3Shape_IsSensor(shape_id)) return true;
+  b3BodyId body_id = b3Shape_GetBody(shape_id);
+  PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(body_id);
+  uint64_t eid = (meta && meta->active) ? meta->entity_id : 0u;
+  if (ctx->exclude_entity != 0u && eid == ctx->exclude_entity) return true;
+
+  for (int i = 0; i < plane_count; i++) {
+    const b3PlaneResult *pr = &planes[i];
+    if (ctx->count < MOVER3D_MAX_PLANES) {
+      ctx->planes[ctx->count].plane = pr->plane;
+      ctx->planes[ctx->count].pushLimit = 1e30f;
+      ctx->planes[ctx->count].push = 0.0f;
+      ctx->planes[ctx->count].clipVelocity = true;
+      ctx->count++;
+    }
+    if (!ctx->collided) {
+      ctx->collided = true;
+      ctx->hit_normal = pr->plane.normal;
+      ctx->hit_entity = eid;
+    }
+    if (pr->plane.normal.y > 0.5f) {
+      ctx->grounded = true;
+      ctx->hit_normal = pr->plane.normal;
+      ctx->hit_entity = eid;
+    }
+  }
+  return true;
+}
+
+static b3Quat quat_from_axis_x(float ax, float ay, float az) {
+  float len = sqrtf(ax * ax + ay * ay + az * az);
+  if (len < 1e-5f) return b3Quat_identity;
+  b3Vec3 dst = { ax / len, ay / len, az / len };
+  b3Vec3 src = { 1.0f, 0.0f, 0.0f };
+  float dot = src.x * dst.x + src.y * dst.y + src.z * dst.z;
+  if (dot > 0.9999f) return b3Quat_identity;
+  if (dot < -0.9999f) return (b3Quat){ { 0.0f, 1.0f, 0.0f }, 0.0f };
+  b3Vec3 cross = {
+    src.y * dst.z - src.z * dst.y,
+    src.z * dst.x - src.x * dst.z,
+    src.x * dst.y - src.y * dst.x
+  };
+  return b3NormalizeQuat((b3Quat){ cross, 1.0f + dot });
+}
+
 static int physics3d_invoke(
   void *user_data,
   uint32_t op,
@@ -829,8 +938,19 @@ static int physics3d_invoke(
         st->shape_ids[cur] = b3_nullShapeId;
         cur = st->pool.bodies[cur].next_in_world;
       }
+      for (uint32_t j = 0; j < PHYSICS3D_MAX_JOINTS; j++) {
+        if (st->joints[j].active && st->joints[j].world_slot == world_idx) {
+          st->joints[j].active = false;
+          st->joints[j].joint_id = b3_nullJointId;
+        }
+      }
       b3DestroyWorld(st->world_ids[world_idx]);
       st->world_ids[world_idx] = b3_nullWorldId;
+      cur = w->body_head;
+      while (cur != PHYSICS_INVALID_INDEX) {
+        free_body_geoms_3d(st, cur);
+        cur = st->pool.bodies[cur].next_in_world;
+      }
       physics_pool_release_world(&st->pool, world_idx);
       return 0;
     }
@@ -1299,6 +1419,457 @@ static int physics3d_invoke(
       return 0;
     }
 
+    case OP_CLEAR_BODY_SHAPES: {
+      if (in_len < 8u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+
+      int count = b3Body_GetShapeCount(st->body_ids[slot_idx]);
+      if (count > 0) {
+        b3ShapeId stack_shapes[32];
+        b3ShapeId *shapes = count <= 32 ? stack_shapes : (b3ShapeId *)malloc((size_t)count * sizeof(b3ShapeId));
+        if (!shapes) return ERR_OUT_OF_MEMORY;
+        int got = b3Body_GetShapes(st->body_ids[slot_idx], shapes, count);
+        for (int i = 0; i < got; i++) {
+          if (b3Shape_IsValid(shapes[i])) {
+            b3DestroyShape(shapes[i], true);
+          }
+        }
+        if (shapes != stack_shapes) free(shapes);
+      }
+      free_body_geoms_3d(st, slot_idx);
+      st->shape_ids[slot_idx] = b3_nullShapeId;
+      return 0;
+    }
+
+    case OP_ADD_SHAPE: {
+      /* Header (68 bytes):
+         0: u32 wid, 4: u32 bodyHandle, 8: u32 shapeKind (0=box,1=sphere,2=capsule,3=hull,4=trimesh,5=heightfield)
+         12: f32 p0, 16: f32 p1, 20: f32 p2
+         24: f32 ox, 28: f32 oy, 32: f32 oz
+         36: f32 friction, 40: f32 restitution, 44: f32 density
+         48: u32 flags (bit0=isSensor), 52: u32 catBits, 56: u32 maskBits
+         60: u32 countA (vertexCount or countX), 64: u32 countB (indexCount or countZ) */
+      if (in_len < 68u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t shape_kind = physics_rd_u32(in_bytes + 8u);
+      float p0 = physics_rd_f32(in_bytes + 12u);
+      float p1 = physics_rd_f32(in_bytes + 16u);
+      float p2 = physics_rd_f32(in_bytes + 20u);
+      float ox = physics_rd_f32(in_bytes + 24u);
+      float oy = physics_rd_f32(in_bytes + 28u);
+      float oz = physics_rd_f32(in_bytes + 32u);
+      float friction = physics_rd_f32(in_bytes + 36u);
+      float restitution = physics_rd_f32(in_bytes + 40u);
+      float density = physics_rd_f32(in_bytes + 44u);
+      uint32_t flags = physics_rd_u32(in_bytes + 48u);
+      uint32_t cat_bits = physics_rd_u32(in_bytes + 52u);
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 56u);
+      uint32_t count_a = physics_rd_u32(in_bytes + 60u);
+      uint32_t count_b = physics_rd_u32(in_bytes + 64u);
+
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+
+      b3BodyId body_id = st->body_ids[slot_idx];
+      b3ShapeDef sdef = b3DefaultShapeDef();
+      sdef.density = density;
+      sdef.baseMaterial.friction = friction;
+      sdef.baseMaterial.restitution = restitution;
+      sdef.isSensor = (flags & 1u) != 0u;
+      sdef.enableContactEvents = true;
+      sdef.enableSensorEvents = true;
+      sdef.filter.categoryBits = (uint64_t)cat_bits;
+      sdef.filter.maskBits = (uint64_t)mask_bits;
+
+      b3ShapeId sid = b3_nullShapeId;
+      if (shape_kind == 1u) {
+        b3Sphere sphere = { { ox, oy, oz }, p0 > 0.001f ? p0 : 0.5f };
+        sid = b3CreateSphereShape(body_id, &sdef, &sphere);
+      } else if (shape_kind == 2u) {
+        float r = p0 > 0.001f ? p0 : 0.25f;
+        float hh = p1 > 0.001f ? p1 : 0.5f;
+        b3Capsule cap = { { ox, oy - hh, oz }, { ox, oy + hh, oz }, r };
+        sid = b3CreateCapsuleShape(body_id, &sdef, &cap);
+      } else if (shape_kind == 3u) {
+        if (count_a < 4u || in_len < 68u + (size_t)count_a * 12u) return ERR_INVALID_ARGS;
+        b3Vec3 *pts = (b3Vec3 *)malloc((size_t)count_a * sizeof(b3Vec3));
+        if (!pts) return ERR_OUT_OF_MEMORY;
+        for (uint32_t i = 0; i < count_a; i++) {
+          pts[i].x = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u);
+          pts[i].y = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u + 4u);
+          pts[i].z = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u + 8u);
+        }
+        b3HullData *hull = b3CreateHull(pts, (int)count_a, 64);
+        free(pts);
+        if (!hull) return ERR_INVALID_ARGS;
+        if (!track_body_geom_3d(st, slot_idx, GEOM3D_HULL, hull)) {
+          b3DestroyHull(hull);
+          return ERR_OUT_OF_MEMORY;
+        }
+        if (ox != 0.0f || oy != 0.0f || oz != 0.0f) {
+          b3Transform xf = { { ox, oy, oz }, b3Quat_identity };
+          sid = b3CreateTransformedHullShape(body_id, &sdef, hull, xf, (b3Vec3){ 1.0f, 1.0f, 1.0f });
+        } else {
+          sid = b3CreateHullShape(body_id, &sdef, hull);
+        }
+      } else if (shape_kind == 4u) {
+        if (count_a < 3u || count_b < 3u || (count_b % 3u) != 0u) return ERR_INVALID_ARGS;
+        size_t vert_bytes = (size_t)count_a * 12u;
+        size_t idx_bytes = (size_t)count_b * 4u;
+        if (in_len < 68u + vert_bytes + idx_bytes) return ERR_INVALID_ARGS;
+        b3Vec3 *verts = (b3Vec3 *)malloc((size_t)count_a * sizeof(b3Vec3));
+        int32_t *indices = (int32_t *)malloc((size_t)count_b * sizeof(int32_t));
+        if (!verts || !indices) {
+          free(verts);
+          free(indices);
+          return ERR_OUT_OF_MEMORY;
+        }
+        for (uint32_t i = 0; i < count_a; i++) {
+          verts[i].x = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u) + ox;
+          verts[i].y = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u + 4u) + oy;
+          verts[i].z = physics_rd_f32(in_bytes + 68u + (size_t)i * 12u + 8u) + oz;
+        }
+        for (uint32_t i = 0; i < count_b; i++) {
+          indices[i] = (int32_t)physics_rd_u32(in_bytes + 68u + vert_bytes + (size_t)i * 4u);
+        }
+        b3MeshDef mdef;
+        memset(&mdef, 0, sizeof(mdef));
+        mdef.vertices = verts;
+        mdef.indices = indices;
+        mdef.vertexCount = (int)count_a;
+        mdef.triangleCount = (int)(count_b / 3u);
+        mdef.weldVertices = false;
+        mdef.identifyEdges = true;
+        b3MeshData *mesh = b3CreateMesh(&mdef, NULL, 0);
+        free(verts);
+        free(indices);
+        if (!mesh) return ERR_INVALID_ARGS;
+        if (!track_body_geom_3d(st, slot_idx, GEOM3D_MESH, mesh)) {
+          b3DestroyMesh(mesh);
+          return ERR_OUT_OF_MEMORY;
+        }
+        sid = b3CreateMeshShape(body_id, &sdef, mesh, (b3Vec3){ 1.0f, 1.0f, 1.0f });
+      } else if (shape_kind == 5u) {
+        if (count_a < 2u || count_b < 2u) return ERR_INVALID_ARGS;
+        size_t h_count = (size_t)count_a * (size_t)count_b;
+        if (in_len < 68u + h_count * 4u) return ERR_INVALID_ARGS;
+        float *heights = (float *)malloc(h_count * sizeof(float));
+        if (!heights) return ERR_OUT_OF_MEMORY;
+        float min_h = 1e30f;
+        float max_h = -1e30f;
+        for (size_t i = 0; i < h_count; i++) {
+          float h = physics_rd_f32(in_bytes + 68u + i * 4u);
+          heights[i] = h;
+          if (h < min_h) min_h = h;
+          if (h > max_h) max_h = h;
+        }
+        if (max_h <= min_h + 1e-4f) max_h = min_h + 1.0f;
+        b3HeightFieldDef hfdef;
+        memset(&hfdef, 0, sizeof(hfdef));
+        hfdef.heights = heights;
+        hfdef.countX = (int)count_a;
+        hfdef.countZ = (int)count_b;
+        hfdef.scale = (b3Vec3){
+          p0 > 0.001f ? p0 : 1.0f,
+          p1 > 0.001f ? p1 : 1.0f,
+          p2 > 0.001f ? p2 : 1.0f
+        };
+        hfdef.globalMinimumHeight = min_h;
+        hfdef.globalMaximumHeight = max_h;
+        b3HeightFieldData *hf = b3CreateHeightField(&hfdef);
+        free(heights);
+        if (!hf) return ERR_INVALID_ARGS;
+        if (!track_body_geom_3d(st, slot_idx, GEOM3D_HEIGHTFIELD, hf)) {
+          b3DestroyHeightField(hf);
+          return ERR_OUT_OF_MEMORY;
+        }
+        sid = b3CreateHeightFieldShape(body_id, &sdef, hf);
+      } else {
+        b3BoxHull box = b3MakeBoxHull(
+          p0 > 0.001f ? p0 : 0.5f,
+          p1 > 0.001f ? p1 : 0.5f,
+          p2 > 0.001f ? p2 : 0.5f
+        );
+        if (ox != 0.0f || oy != 0.0f || oz != 0.0f) {
+          b3Transform xf = { { ox, oy, oz }, b3Quat_identity };
+          sid = b3CreateTransformedHullShape(body_id, &sdef, &box.base, xf, (b3Vec3){ 1.0f, 1.0f, 1.0f });
+        } else {
+          sid = b3CreateHullShape(body_id, &sdef, &box.base);
+        }
+      }
+      if (!b3Shape_IsValid(sid)) return ERR_INVALID_ARGS;
+      if (!b3Shape_IsValid(st->shape_ids[slot_idx])) {
+        st->shape_ids[slot_idx] = sid;
+      }
+      return 0;
+    }
+
+    case OP_CREATE_JOINT: {
+      /* Payload (76 bytes):
+         0: u32 wid, 4: u32 jtype (0=distance,1=revolute,2=prismatic,3=weld,4=motor)
+         8: u32 handleA, 12: u32 handleB
+         16: f32 ax, 20: f32 ay, 24: f32 az (localAnchorA or linearVelocity for motor)
+         28: f32 bx, 32: f32 by, 36: f32 bz (localAnchorB or angularVelocity for motor)
+         40: f32 axisX, 44: f32 axisY, 48: f32 axisZ
+         52: f32 f0, 56: f32 f1, 60: f32 f2, 64: f32 f3, 68: f32 f4
+         72: u32 flags (bit0=collideConnected, bit1=enableLimit, bit2=enableMotor, bit3=enableSpring) */
+      if (in_len < 76u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t jtype = physics_rd_u32(in_bytes + 4u);
+      uint32_t handle_a = physics_rd_u32(in_bytes + 8u);
+      uint32_t handle_b = physics_rd_u32(in_bytes + 12u);
+      float ax = physics_rd_f32(in_bytes + 16u);
+      float ay = physics_rd_f32(in_bytes + 20u);
+      float az = physics_rd_f32(in_bytes + 24u);
+      float bx = physics_rd_f32(in_bytes + 28u);
+      float by = physics_rd_f32(in_bytes + 32u);
+      float bz = physics_rd_f32(in_bytes + 36u);
+      float axis_x = physics_rd_f32(in_bytes + 40u);
+      float axis_y = physics_rd_f32(in_bytes + 44u);
+      float axis_z = physics_rd_f32(in_bytes + 48u);
+      float f0 = physics_rd_f32(in_bytes + 52u);
+      float f1 = physics_rd_f32(in_bytes + 56u);
+      float f2 = physics_rd_f32(in_bytes + 60u);
+      float f3 = physics_rd_f32(in_bytes + 64u);
+      float f4 = physics_rd_f32(in_bytes + 68u);
+      uint32_t flags = physics_rd_u32(in_bytes + 72u);
+
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t slot_a = 0u, slot_b = 0u;
+      PhysicsBodyMeta *ma = physics_pool_find_body(&st->pool, handle_a, &slot_a);
+      PhysicsBodyMeta *mb = physics_pool_find_body(&st->pool, handle_b, &slot_b);
+      if (!ma || !mb || ma->world_slot != world_idx || mb->world_slot != world_idx) return ERR_INVALID_HANDLE;
+      if (!b3Body_IsValid(st->body_ids[slot_a]) || !b3Body_IsValid(st->body_ids[slot_b])) return ERR_INVALID_HANDLE;
+
+      uint32_t jslot = PHYSICS3D_MAX_JOINTS;
+      for (uint32_t i = 0; i < PHYSICS3D_MAX_JOINTS; i++) {
+        if (!st->joints[i].active) {
+          jslot = i;
+          break;
+        }
+      }
+      if (jslot == PHYSICS3D_MAX_JOINTS) return ERR_CAPACITY_EXCEEDED;
+
+      bool collide = (flags & 1u) != 0u;
+      bool enable_limit = (flags & 2u) != 0u;
+      bool enable_motor = (flags & 4u) != 0u;
+      bool enable_spring = (flags & 8u) != 0u;
+      b3Quat axis_q = quat_from_axis_x(axis_x, axis_y, axis_z);
+      b3JointId jid = b3_nullJointId;
+
+      if (jtype == 0u) {
+        b3DistanceJointDef jd = b3DefaultDistanceJointDef();
+        jd.base.bodyIdA = st->body_ids[slot_a];
+        jd.base.bodyIdB = st->body_ids[slot_b];
+        jd.base.localFrameA = (b3Transform){ { ax, ay, az }, b3Quat_identity };
+        jd.base.localFrameB = (b3Transform){ { bx, by, bz }, b3Quat_identity };
+        jd.base.collideConnected = collide;
+        jd.length = f0 > 0.001f ? f0 : 1.0f;
+        jd.enableLimit = enable_limit;
+        if (enable_limit) {
+          jd.minLength = f1 > 0.001f ? f1 : 0.001f;
+          jd.maxLength = f2 >= jd.minLength ? f2 : jd.minLength;
+        }
+        jd.enableSpring = enable_spring;
+        if (enable_spring) {
+          jd.hertz = f3 > 0.0f ? f3 : 4.0f;
+          jd.dampingRatio = f4 >= 0.0f ? f4 : 0.5f;
+        }
+        jid = b3CreateDistanceJoint(st->world_ids[world_idx], &jd);
+      } else if (jtype == 1u) {
+        b3RevoluteJointDef jd = b3DefaultRevoluteJointDef();
+        jd.base.bodyIdA = st->body_ids[slot_a];
+        jd.base.bodyIdB = st->body_ids[slot_b];
+        jd.base.localFrameA = (b3Transform){ { ax, ay, az }, axis_q };
+        jd.base.localFrameB = (b3Transform){ { bx, by, bz }, axis_q };
+        jd.base.collideConnected = collide;
+        jd.enableLimit = enable_limit;
+        jd.lowerAngle = f0;
+        jd.upperAngle = f1;
+        jd.enableMotor = enable_motor;
+        jd.motorSpeed = f2;
+        jd.maxMotorTorque = f3;
+        jid = b3CreateRevoluteJoint(st->world_ids[world_idx], &jd);
+      } else if (jtype == 2u) {
+        b3PrismaticJointDef jd = b3DefaultPrismaticJointDef();
+        jd.base.bodyIdA = st->body_ids[slot_a];
+        jd.base.bodyIdB = st->body_ids[slot_b];
+        jd.base.localFrameA = (b3Transform){ { ax, ay, az }, axis_q };
+        jd.base.localFrameB = (b3Transform){ { bx, by, bz }, axis_q };
+        jd.base.collideConnected = collide;
+        jd.enableLimit = enable_limit;
+        jd.lowerTranslation = f0;
+        jd.upperTranslation = f1;
+        jd.enableMotor = enable_motor;
+        jd.motorSpeed = f2;
+        jd.maxMotorForce = f3;
+        jid = b3CreatePrismaticJoint(st->world_ids[world_idx], &jd);
+      } else if (jtype == 3u) {
+        b3WeldJointDef jd = b3DefaultWeldJointDef();
+        jd.base.bodyIdA = st->body_ids[slot_a];
+        jd.base.bodyIdB = st->body_ids[slot_b];
+        jd.base.localFrameA = (b3Transform){ { ax, ay, az }, b3Quat_identity };
+        jd.base.localFrameB = (b3Transform){ { bx, by, bz }, b3Quat_identity };
+        jd.base.collideConnected = collide;
+        jd.linearHertz = f0;
+        jd.angularHertz = f1;
+        jd.linearDampingRatio = f2 > 0.0f ? f2 : 1.0f;
+        jd.angularDampingRatio = f3 > 0.0f ? f3 : 1.0f;
+        jid = b3CreateWeldJoint(st->world_ids[world_idx], &jd);
+      } else if (jtype == 4u) {
+        b3MotorJointDef jd = b3DefaultMotorJointDef();
+        jd.base.bodyIdA = st->body_ids[slot_a];
+        jd.base.bodyIdB = st->body_ids[slot_b];
+        jd.base.localFrameA = b3Transform_identity;
+        jd.base.localFrameB = b3Transform_identity;
+        jd.base.collideConnected = collide;
+        jd.linearVelocity = (b3Vec3){ ax, ay, az };
+        jd.angularVelocity = (b3Vec3){ bx, by, bz };
+        jd.maxVelocityForce = f1 > 0.0f ? f1 : 100.0f;
+        jd.maxVelocityTorque = f2 > 0.0f ? f2 : 100.0f;
+        jid = b3CreateMotorJoint(st->world_ids[world_idx], &jd);
+      } else {
+        return ERR_INVALID_ARGS;
+      }
+
+      if (!b3Joint_IsValid(jid)) return ERR_INVALID_ARGS;
+      st->joints[jslot].active = true;
+      st->joints[jslot].world_slot = world_idx;
+      st->joints[jslot].generation = (st->joints[jslot].generation + 1u) & 0xFFFFFu;
+      if (st->joints[jslot].generation == 0u) st->joints[jslot].generation = 1u;
+      uint32_t jhandle = (st->joints[jslot].generation << 12u) | jslot;
+      st->joints[jslot].handle = jhandle;
+      st->joints[jslot].joint_id = jid;
+      physics_wr_u32(out_bytes, jhandle);
+      *out_len = 4u;
+      return 0;
+    }
+
+    case OP_DESTROY_JOINT: {
+      if (in_len < 8u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t jhandle = physics_rd_u32(in_bytes + 4u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t jslot = jhandle & 0xFFFu;
+      if (jslot >= PHYSICS3D_MAX_JOINTS || !st->joints[jslot].active ||
+          st->joints[jslot].handle != jhandle || st->joints[jslot].world_slot != world_idx) {
+        return 0;
+      }
+      if (b3Joint_IsValid(st->joints[jslot].joint_id)) {
+        b3DestroyJoint(st->joints[jslot].joint_id, true);
+      }
+      st->joints[jslot].active = false;
+      st->joints[jslot].joint_id = b3_nullJointId;
+      return 0;
+    }
+
+    case OP_MOVE_CHARACTER: {
+      /* In (52 bytes):
+         0: u32 wid, 4: f32 x, 8: f32 y, 12: f32 z
+         16: f32 radius, 20: f32 halfLength
+         24: f32 dx, 28: f32 dy, 32: f32 dz
+         36: u32 maxIterations, 40: u32 maskBits, 44: f64 excludeEntity
+         Out (36 bytes):
+         0: f32 x, 4: f32 y, 8: f32 z, 12: u32 flags (bit0=collided, bit1=grounded)
+         16: f32 nx, 20: f32 ny, 24: f32 nz, 28: f64 hitEntity */
+      if (in_len < 52u || out_cap < 36u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      float x = physics_rd_f32(in_bytes + 4u);
+      float y = physics_rd_f32(in_bytes + 8u);
+      float z = physics_rd_f32(in_bytes + 12u);
+      float radius = physics_rd_f32(in_bytes + 16u);
+      float half_len = physics_rd_f32(in_bytes + 20u);
+      float dx = physics_rd_f32(in_bytes + 24u);
+      float dy = physics_rd_f32(in_bytes + 28u);
+      float dz = physics_rd_f32(in_bytes + 32u);
+      uint32_t max_iters = physics_rd_u32(in_bytes + 36u);
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 40u);
+      uint64_t exclude_entity = (uint64_t)physics_rd_f64(in_bytes + 44u);
+
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+
+      if (radius < 0.01f) radius = 0.01f;
+      if (half_len < 0.0f) half_len = 0.0f;
+      if (max_iters == 0u) max_iters = 4u;
+      if (max_iters > 8u) max_iters = 8u;
+
+      b3QueryFilter filter = b3DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+
+      b3Pos pos = { (double)x, (double)y, (double)z };
+      b3Vec3 target = { dx, dy, dz };
+      bool any_collided = false;
+      bool any_grounded = false;
+      b3Vec3 best_normal = { 0.0f, 0.0f, 0.0f };
+      uint64_t best_entity = 0u;
+
+      for (uint32_t iter = 0; iter < max_iters; iter++) {
+        b3Pos cand = { pos.x + (double)target.x, pos.y + (double)target.y, pos.z + (double)target.z };
+        b3Capsule cap = {
+          .center1 = { 0.0f, -half_len, 0.0f },
+          .center2 = { 0.0f, half_len, 0.0f },
+          .radius = radius
+        };
+        Mover3DCtx mctx;
+        memset(&mctx, 0, sizeof(mctx));
+        mctx.exclude_entity = exclude_entity;
+        b3World_CollideMover(st->world_ids[world_idx], cand, &cap, filter, mover3d_plane_cb, &mctx);
+        if (mctx.count == 0) {
+          pos = cand;
+          break;
+        }
+        if (mctx.collided) {
+          if (!any_collided || mctx.grounded) {
+            best_normal = mctx.hit_normal;
+            best_entity = mctx.hit_entity;
+          }
+          any_collided = true;
+        }
+        if (mctx.grounded) any_grounded = true;
+
+        b3PlaneSolverResult solved = b3SolvePlanes(target, mctx.planes, mctx.count);
+        pos.x += (double)solved.delta.x;
+        pos.y += (double)solved.delta.y;
+        pos.z += (double)solved.delta.z;
+
+        b3Vec3 rem = {
+          target.x - solved.delta.x,
+          target.y - solved.delta.y,
+          target.z - solved.delta.z
+        };
+        target = b3ClipVector(rem, mctx.planes, mctx.count);
+        if (target.x * target.x + target.y * target.y + target.z * target.z < 1e-8f) {
+          break;
+        }
+      }
+
+      uint32_t out_flags = (any_collided ? 1u : 0u) | (any_grounded ? 2u : 0u);
+      physics_wr_f32(out_bytes + 0u, (float)pos.x);
+      physics_wr_f32(out_bytes + 4u, (float)pos.y);
+      physics_wr_f32(out_bytes + 8u, (float)pos.z);
+      physics_wr_u32(out_bytes + 12u, out_flags);
+      physics_wr_f32(out_bytes + 16u, best_normal.x);
+      physics_wr_f32(out_bytes + 20u, best_normal.y);
+      physics_wr_f32(out_bytes + 24u, best_normal.z);
+      physics_wr_f64(out_bytes + 28u, (double)best_entity);
+      *out_len = 36u;
+      return 0;
+    }
+
     default:
       return ERR_UNKNOWN_OP;
   }
@@ -1312,6 +1883,9 @@ static void physics3d_shutdown(void *user_data) {
       b3DestroyWorld(st->world_ids[i]);
       physics_pool_release_world(&st->pool, i);
     }
+  }
+  for (uint32_t i = 0; i < PHYSICS_MAX_BODIES; i++) {
+    free_body_geoms_3d(st, i);
   }
   free(st);
 }

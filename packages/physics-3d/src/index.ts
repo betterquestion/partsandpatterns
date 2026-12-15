@@ -8,8 +8,9 @@ import {
   Update,
   type Game
 } from "partsandpatterns/app";
-import { bool, Component, defineResource, f32, managed, mut, query, u32, vec3, type Entity } from "partsandpatterns/ecs";
-import { Quat, Vec3 } from "partsandpatterns/math";
+import { Gizmos } from "partsandpatterns/diagnostics";
+import { bool, Component, defineResource, f32, i32, managed, mut, not, query, u32, vec3, type Entity } from "partsandpatterns/ecs";
+import { Color, Quat, Vec3 } from "partsandpatterns/math";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
 import { FixedTime } from "partsandpatterns/time";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
@@ -27,13 +28,80 @@ import {
   HeadlessPhysics3DBackend,
   NativeBox3DBackend,
   type BodyType3D,
+  type JointBackendDesc3D,
+  type JointType3D,
+  type MoveCharacterOptions3D,
+  type MoveCharacterResult3D,
   type Physics3DBackend,
   type RaycastHit3D,
   type ShapeCastShape3D,
+  type ShapeDesc3D,
   type ShapeKind3D
 } from "./backend.ts";
 
-export type { BodyType3D, RaycastHit3D, ShapeCastShape3D, ShapeKind3D };
+export type {
+  BodyType3D,
+  JointType3D,
+  MoveCharacterOptions3D,
+  MoveCharacterResult3D,
+  RaycastHit3D,
+  ShapeCastShape3D,
+  ShapeDesc3D,
+  ShapeKind3D
+};
+
+export interface Collider3DSubShape {
+  readonly shape: ShapeKind3D,
+  readonly p0?: number,
+  readonly p1?: number,
+  readonly p2?: number,
+  readonly offsetX?: number,
+  readonly offsetY?: number,
+  readonly offsetZ?: number,
+  readonly vertices?: Float32Array | null,
+  readonly indices?: Uint32Array | null,
+  readonly heights?: Float32Array | null,
+  readonly countX?: number,
+  readonly countZ?: number,
+  readonly density?: number,
+  readonly friction?: number,
+  readonly restitution?: number,
+  readonly isSensor?: boolean
+}
+
+export interface JointDesc3D {
+  readonly type: JointType3D,
+  readonly bodyA: Entity,
+  readonly bodyB: Entity,
+  readonly anchorA?: readonly [number, number, number],
+  readonly anchorB?: readonly [number, number, number],
+  readonly axis?: readonly [number, number, number],
+  readonly length?: number,
+  readonly minLength?: number,
+  readonly maxLength?: number,
+  readonly lowerLimit?: number,
+  readonly upperLimit?: number,
+  readonly enableLimit?: boolean,
+  readonly enableMotor?: boolean,
+  readonly enableSpring?: boolean,
+  readonly motorSpeed?: number,
+  readonly maxMotorForce?: number,
+  readonly maxMotorTorque?: number,
+  readonly hertz?: number,
+  readonly dampingRatio?: number,
+  readonly angularHertz?: number,
+  readonly angularDampingRatio?: number,
+  readonly collideConnected?: boolean
+}
+
+export interface PhysicsDebugDraw3DState {
+  enabled: boolean
+}
+
+export const PhysicsDebugDraw3D = defineResource<PhysicsDebugDraw3DState, PhysicsDebugDraw3DState>(
+  "PhysicsDebugDraw3D",
+  () => ({ enabled: false })
+);
 
 export const RigidBody3D = Component.Struct(
   "RigidBody3D",
@@ -54,16 +122,29 @@ export const Collider3D = Component.Struct(
   "Collider3D",
   {
     shape: managed<ShapeKind3D>(() => "box"),
-    /** Half-width for box, radius for sphere/capsule. */
+    /** Half-width for box, radius for sphere/capsule, or X scale for heightfield. */
     p0: f32(0.5),
-    /** Half-height for box/capsule (unused for sphere). */
+    /** Half-height for box/capsule, or Y scale for heightfield. */
     p1: f32(0.5),
-    /** Half-depth for box (unused for sphere/capsule). */
+    /** Half-depth for box, or Z scale for heightfield. */
     p2: f32(0.5),
-    density: f32(1)
+    density: f32(1),
+    offsetX: f32(0),
+    offsetY: f32(0),
+    offsetZ: f32(0),
+    /** Interleaved [x0, y0, z0, ...] vertices for "convexHull" and "trimesh". */
+    vertices: managed<Float32Array | null>(() => null),
+    /** Triangle indices for "trimesh". */
+    indices: managed<Uint32Array | null>(() => null),
+    /** Grid heights (countX * countZ) for "heightfield". */
+    heights: managed<Float32Array | null>(() => null),
+    countX: i32(0),
+    countZ: i32(0),
+    /** Optional additional sub-shapes for compound colliders. */
+    shapes: managed<readonly Collider3DSubShape[] | null>(() => null)
   },
   {
-    requires: [() => Friction3D(), () => Restitution3D(), () => CollisionLayers3D()]
+    requires: [() => Transform(), () => Friction3D(), () => Restitution3D(), () => CollisionLayers3D()]
   }
 );
 
@@ -136,12 +217,33 @@ interface BodyRecord3D extends PhysicsBodyRecordBase {
   p0: number,
   p1: number,
   p2: number,
+  offsetX: number,
+  offsetY: number,
+  offsetZ: number,
+  vertices: Float32Array | null,
+  indices: Uint32Array | null,
+  heights: Float32Array | null,
+  countX: number,
+  countZ: number,
+  shapes: readonly Collider3DSubShape[] | null,
   density: number,
   friction: number,
   restitution: number,
   isSensor: boolean,
   categoryBits: number,
   maskBits: number
+}
+
+interface PendingCustomShape3D {
+  readonly entity: Entity,
+  readonly primary: ShapeDesc3D,
+  readonly subShapes: readonly ShapeDesc3D[]
+}
+
+interface JointRecord3D {
+  readonly id: number,
+  readonly desc: JointDesc3D,
+  backendHandle: number
 }
 
 interface PendingTeleport3D {
@@ -190,6 +292,9 @@ export class PhysicsWorld3D {
   readonly impulseZ: number[] = [];
   impulseCount = 0;
   readonly pendingActions: PendingBodyAction3D[] = [];
+  readonly pendingCustomShapes: PendingCustomShape3D[] = [];
+  readonly joints = new Map<number, JointRecord3D>();
+  private nextJointId = 1;
   readonly interpolate: boolean;
   readonly subSteps: number;
   private destroyed = false;
@@ -334,6 +439,44 @@ export class PhysicsWorld3D {
     this.pendingActions.push({ kind: "enabled", entity, enabled });
   }
 
+  createJoint(desc: JointDesc3D): number {
+    const id = this.nextJointId++;
+    const rec: JointRecord3D = { id, desc, backendHandle: 0 };
+    this.joints.set(id, rec);
+    const bodyA = this.entityToBody.get(desc.bodyA);
+    const bodyB = this.entityToBody.get(desc.bodyB);
+    if(bodyA && bodyB && bodyA.handle !== 0 && bodyB.handle !== 0) {
+      rec.backendHandle = this.backend.createJoint(toBackendJointDesc3D(desc, bodyA.handle, bodyB.handle));
+    }
+    return id;
+  }
+
+  destroyJoint(jointId: number): void {
+    const rec = this.joints.get(jointId);
+    if(!rec) return;
+    if(rec.backendHandle !== 0) {
+      this.backend.destroyJoint(rec.backendHandle);
+      rec.backendHandle = 0;
+    }
+    this.joints.delete(jointId);
+  }
+
+  removeJointsForEntity(entity: Entity): void {
+    for(const [id, rec] of this.joints) {
+      if(rec.desc.bodyA === entity || rec.desc.bodyB === entity) {
+        if(rec.backendHandle !== 0) {
+          this.backend.destroyJoint(rec.backendHandle);
+        }
+        this.joints.delete(id);
+      }
+    }
+  }
+
+  moveCharacter(options: MoveCharacterOptions3D): MoveCharacterResult3D {
+    this.flushPendingBatch();
+    return this.backend.moveCharacter(options);
+  }
+
   /** Move a body on the next physics step using its ECS rotation and velocities. */
   teleport(entity: Entity, x: number, y: number, z: number): void {
     let entry = this.pendingTeleports.get(entity);
@@ -366,6 +509,8 @@ export class PhysicsWorld3D {
     this.impulseY.length = 0;
     this.impulseZ.length = 0;
     this.pendingActions.length = 0;
+    this.pendingCustomShapes.length = 0;
+    this.joints.clear();
     this.clearPendingTeleports();
     this.teleportPool.length = 0;
     this.backend.destroy();
@@ -381,7 +526,130 @@ export interface Physics3DFeatureOptions {
   readonly gravity?: readonly [number, number, number],
   readonly subSteps?: number,
   readonly interpolate?: boolean,
-  readonly forceHeadless?: boolean
+  readonly forceHeadless?: boolean,
+  readonly debugDraw?: boolean
+}
+
+function toBackendJointDesc3D(desc: JointDesc3D, handleA: number, handleB: number): JointBackendDesc3D {
+  return {
+    type: desc.type,
+    handleA,
+    handleB,
+    anchorAX: desc.anchorA?.[0],
+    anchorAY: desc.anchorA?.[1],
+    anchorAZ: desc.anchorA?.[2],
+    anchorBX: desc.anchorB?.[0],
+    anchorBY: desc.anchorB?.[1],
+    anchorBZ: desc.anchorB?.[2],
+    axisX: desc.axis?.[0],
+    axisY: desc.axis?.[1],
+    axisZ: desc.axis?.[2],
+    length: desc.length,
+    minLength: desc.minLength,
+    maxLength: desc.maxLength,
+    lowerLimit: desc.lowerLimit,
+    upperLimit: desc.upperLimit,
+    enableLimit: desc.enableLimit,
+    enableMotor: desc.enableMotor,
+    enableSpring: desc.enableSpring,
+    motorSpeed: desc.motorSpeed,
+    maxMotorForce: desc.maxMotorForce,
+    maxMotorTorque: desc.maxMotorTorque,
+    hertz: desc.hertz,
+    dampingRatio: desc.dampingRatio,
+    angularHertz: desc.angularHertz,
+    angularDampingRatio: desc.angularDampingRatio,
+    collideConnected: desc.collideConnected
+  };
+}
+
+function needsCustomShapes3D(
+  shapeKind: ShapeKind3D,
+  offsetX: number,
+  offsetY: number,
+  offsetZ: number,
+  shapes: readonly Collider3DSubShape[] | null
+): boolean {
+  return (
+    shapeKind === "convexHull" ||
+    shapeKind === "trimesh" ||
+    shapeKind === "heightfield" ||
+    Math.abs(offsetX) > 1e-5 ||
+    Math.abs(offsetY) > 1e-5 ||
+    Math.abs(offsetZ) > 1e-5 ||
+    (shapes !== null && shapes.length > 0)
+  );
+}
+
+function buildPendingCustomShape3D(
+  entity: Entity,
+  shapeKind: ShapeKind3D,
+  p0: number,
+  p1: number,
+  p2: number,
+  offsetX: number,
+  offsetY: number,
+  offsetZ: number,
+  vertices: Float32Array | null,
+  indices: Uint32Array | null,
+  heights: Float32Array | null,
+  countX: number,
+  countZ: number,
+  shapes: readonly Collider3DSubShape[] | null,
+  friction: number,
+  restitution: number,
+  density: number,
+  isSensor: boolean,
+  categoryBits: number,
+  maskBits: number
+): PendingCustomShape3D {
+  const primary: ShapeDesc3D = {
+    shapeKind,
+    p0,
+    p1,
+    p2,
+    offsetX,
+    offsetY,
+    offsetZ,
+    vertices,
+    indices,
+    heights,
+    countX,
+    countZ,
+    friction,
+    restitution,
+    density,
+    isSensor,
+    categoryBits,
+    maskBits
+  };
+  const subShapes: ShapeDesc3D[] = [];
+  if(shapes) {
+    for(let i = 0; i < shapes.length; i++) {
+      const s = shapes[i]!;
+      subShapes.push({
+        shapeKind: s.shape,
+        p0: s.p0 ?? 0.5,
+        p1: s.p1 ?? 0.5,
+        p2: s.p2 ?? 0.5,
+        offsetX: s.offsetX ?? 0,
+        offsetY: s.offsetY ?? 0,
+        offsetZ: s.offsetZ ?? 0,
+        vertices: s.vertices ?? null,
+        indices: s.indices ?? null,
+        heights: s.heights ?? null,
+        countX: s.countX ?? 0,
+        countZ: s.countZ ?? 0,
+        friction: s.friction ?? friction,
+        restitution: s.restitution ?? restitution,
+        density: s.density ?? density,
+        isSensor: s.isSensor ?? isSensor,
+        categoryBits,
+        maskBits
+      });
+    }
+  }
+  return { entity, primary, subShapes };
 }
 
 export class Physics3DFeature extends Feature {
@@ -419,6 +687,8 @@ export class Physics3DFeature extends Feature {
         physicsWorld.destroy();
       }
     );
+
+    game.insertResource(PhysicsDebugDraw3D, { enabled: this.options.debugDraw ?? false });
 
     const ecsWorld = game.world;
     const scratchLoc = createScratchEntityLocation();
@@ -488,9 +758,16 @@ export class Physics3DFeature extends Feature {
           rest: Restitution3D,
           layers: CollisionLayers3D
         }),
+        staticColliders: query({
+          tf: Transform,
+          col: Collider3D,
+          fric: Friction3D,
+          rest: Restitution3D,
+          layers: CollisionLayers3D
+        }).where(not(RigidBody3D)),
         sensors: query({}).where(Sensor3D)
       },
-      ({ physics, bodies, sensors }) => {
+      ({ physics, bodies, staticColliders, sensors }) => {
         const scratch = physics.scratch;
         const sensorSet = scratch.sensorSet;
         sensorSet.clear();
@@ -545,6 +822,15 @@ export class Physics3DFeature extends Feature {
           const colP1 = colCols.p1 as Float32Array;
           const colP2 = colCols.p2 as Float32Array;
           const colDensity = colCols.density as Float32Array;
+          const colOffX = colCols.offsetX as Float32Array;
+          const colOffY = colCols.offsetY as Float32Array;
+          const colOffZ = colCols.offsetZ as Float32Array;
+          const colVerts = colCols.vertices as Array<Float32Array | null>;
+          const colIdx = colCols.indices as Array<Uint32Array | null>;
+          const colHeights = colCols.heights as Array<Float32Array | null>;
+          const colCountX = colCols.countX as Int32Array;
+          const colCountZ = colCols.countZ as Int32Array;
+          const colSubShapes = colCols.shapes as Array<readonly Collider3DSubShape[] | null>;
           const velBuf = velCols.value as Float32Array;
           const avelBuf = avelCols.value as Float32Array;
           const fricBuf = fricCols.value as Float32Array;
@@ -570,6 +856,15 @@ export class Physics3DFeature extends Feature {
             const p1 = colP1[i]!;
             const p2 = colP2[i]!;
             const density = colDensity[i]!;
+            const offsetX = colOffX[i]!;
+            const offsetY = colOffY[i]!;
+            const offsetZ = colOffZ[i]!;
+            const vertices = colVerts[i] ?? null;
+            const indices = colIdx[i] ?? null;
+            const heights = colHeights[i] ?? null;
+            const countX = colCountX[i]!;
+            const countZ = colCountZ[i]!;
+            const subShapes = colSubShapes[i] ?? null;
             const vx = velBuf[pOff]!;
             const vy = velBuf[pOff + 1]!;
             const vz = velBuf[pOff + 2]!;
@@ -658,6 +953,15 @@ export class Physics3DFeature extends Feature {
                 p0,
                 p1,
                 p2,
+                offsetX,
+                offsetY,
+                offsetZ,
+                vertices,
+                indices,
+                heights,
+                countX,
+                countZ,
+                shapes: subShapes,
                 density,
                 friction,
                 restitution,
@@ -667,6 +971,15 @@ export class Physics3DFeature extends Feature {
               };
               physics.entityToBody.set(entity, rec);
               scratch.pendingCreatedRecords.push(rec);
+              if(needsCustomShapes3D(shapeKind, offsetX, offsetY, offsetZ, subShapes)) {
+                physics.pendingCustomShapes.push(
+                  buildPendingCustomShape3D(
+                    entity, shapeKind, p0, p1, p2, offsetX, offsetY, offsetZ,
+                    vertices, indices, heights, countX, countZ, subShapes,
+                    friction, restitution, density, isSensor, category, mask
+                  )
+                );
+              }
               if(teleport !== undefined) {
                 scratch.teleportedRecords.push(rec);
               }
@@ -678,6 +991,15 @@ export class Physics3DFeature extends Feature {
                 Math.abs(p0 - rec.p0) > 1e-5 ||
                 Math.abs(p1 - rec.p1) > 1e-5 ||
                 Math.abs(p2 - rec.p2) > 1e-5 ||
+                Math.abs(offsetX - rec.offsetX) > 1e-5 ||
+                Math.abs(offsetY - rec.offsetY) > 1e-5 ||
+                Math.abs(offsetZ - rec.offsetZ) > 1e-5 ||
+                vertices !== rec.vertices ||
+                indices !== rec.indices ||
+                heights !== rec.heights ||
+                countX !== rec.countX ||
+                countZ !== rec.countZ ||
+                subShapes !== rec.shapes ||
                 isSensor !== rec.isSensor;
               const propsChanged =
                 shapeChanged ||
@@ -722,12 +1044,30 @@ export class Physics3DFeature extends Feature {
                 rec.p0 = p0;
                 rec.p1 = p1;
                 rec.p2 = p2;
+                rec.offsetX = offsetX;
+                rec.offsetY = offsetY;
+                rec.offsetZ = offsetZ;
+                rec.vertices = vertices;
+                rec.indices = indices;
+                rec.heights = heights;
+                rec.countX = countX;
+                rec.countZ = countZ;
+                rec.shapes = subShapes;
                 rec.density = density;
                 rec.friction = friction;
                 rec.restitution = restitution;
                 rec.isSensor = isSensor;
                 rec.categoryBits = category >>> 0;
                 rec.maskBits = mask >>> 0;
+                if(shapeChanged && needsCustomShapes3D(shapeKind, offsetX, offsetY, offsetZ, subShapes)) {
+                  physics.pendingCustomShapes.push(
+                    buildPendingCustomShape3D(
+                      entity, shapeKind, p0, p1, p2, offsetX, offsetY, offsetZ,
+                      vertices, indices, heights, countX, countZ, subShapes,
+                      friction, restitution, density, isSensor, category, mask
+                    )
+                  );
+                }
               }
 
               const velChanged =
@@ -813,6 +1153,263 @@ export class Physics3DFeature extends Feature {
             }
           }
         }
+
+        // Sync standalone static colliders (Collider3D without RigidBody3D)
+        for(const chunk of staticColliders.chunks()) {
+          const count = chunk.count;
+          const ents = chunk.entities;
+          const tfCols = chunk.columns.tf!;
+          const colCols = chunk.columns.col!;
+          const fricCols = chunk.columns.fric!;
+          const restCols = chunk.columns.rest!;
+          const layerCols = chunk.columns.layers!;
+
+          const posBuf = tfCols.position as Float32Array;
+          const rotBuf = tfCols.rotation as Float32Array;
+          const colShapes = colCols.shape as ShapeKind3D[];
+          const colP0 = colCols.p0 as Float32Array;
+          const colP1 = colCols.p1 as Float32Array;
+          const colP2 = colCols.p2 as Float32Array;
+          const colDensity = colCols.density as Float32Array;
+          const colOffX = colCols.offsetX as Float32Array;
+          const colOffY = colCols.offsetY as Float32Array;
+          const colOffZ = colCols.offsetZ as Float32Array;
+          const colVerts = colCols.vertices as Array<Float32Array | null>;
+          const colIdx = colCols.indices as Array<Uint32Array | null>;
+          const colHeights = colCols.heights as Array<Float32Array | null>;
+          const colCountX = colCols.countX as Int32Array;
+          const colCountZ = colCols.countZ as Int32Array;
+          const colSubShapes = colCols.shapes as Array<readonly Collider3DSubShape[] | null>;
+          const fricBuf = fricCols.value as Float32Array;
+          const restBuf = restCols.value as Float32Array;
+          const catBuf = layerCols.category as Uint32Array;
+          const maskBuf = layerCols.mask as Uint32Array;
+
+          for(let i = 0; i < count; i++) {
+            const entity = ents[i] as Entity;
+            const isSensor = hasSensors && sensorSet.has(entity);
+            const teleport = hasTeleports ? physics.pendingTeleports.get(entity) : undefined;
+            const pOff = i * 3;
+            const rOff = i * 4;
+            const shapeKind = colShapes[i]!;
+            const p0 = colP0[i]!;
+            const p1 = colP1[i]!;
+            const p2 = colP2[i]!;
+            const density = colDensity[i]!;
+            const offsetX = colOffX[i]!;
+            const offsetY = colOffY[i]!;
+            const offsetZ = colOffZ[i]!;
+            const vertices = colVerts[i] ?? null;
+            const indices = colIdx[i] ?? null;
+            const heights = colHeights[i] ?? null;
+            const countX = colCountX[i]!;
+            const countZ = colCountZ[i]!;
+            const subShapes = colSubShapes[i] ?? null;
+            const friction = fricBuf[i]!;
+            const restitution = restBuf[i]!;
+            const category = catBuf[i]!;
+            const mask = maskBuf[i]!;
+
+            let rec = physics.entityToBody.get(entity);
+            if(!rec) {
+              const px = teleport ? teleport.x : posBuf[pOff]!;
+              const py = teleport ? teleport.y : posBuf[pOff + 1]!;
+              const pz = teleport ? teleport.z : posBuf[pOff + 2]!;
+              const qx = rotBuf[rOff]!;
+              const qy = rotBuf[rOff + 1]!;
+              const qz = rotBuf[rOff + 2]!;
+              const qw = rotBuf[rOff + 3]!;
+              scratchCreateDesc.entity = entity;
+              scratchCreateDesc.type = "static";
+              scratchCreateDesc.px = px;
+              scratchCreateDesc.py = py;
+              scratchCreateDesc.pz = pz;
+              scratchCreateDesc.qx = qx;
+              scratchCreateDesc.qy = qy;
+              scratchCreateDesc.qz = qz;
+              scratchCreateDesc.qw = qw;
+              scratchCreateDesc.vx = 0;
+              scratchCreateDesc.vy = 0;
+              scratchCreateDesc.vz = 0;
+              scratchCreateDesc.avx = 0;
+              scratchCreateDesc.avy = 0;
+              scratchCreateDesc.avz = 0;
+              scratchCreateDesc.lockRotation = true;
+              scratchCreateDesc.ccd = false;
+              scratchCreateDesc.linearDamping = 0;
+              scratchCreateDesc.angularDamping = 0;
+              scratchCreateDesc.gravityScale = 0;
+              scratchCreateDesc.shapeKind = shapeKind;
+              scratchCreateDesc.p0 = p0;
+              scratchCreateDesc.p1 = p1;
+              scratchCreateDesc.p2 = p2;
+              scratchCreateDesc.friction = friction;
+              scratchCreateDesc.restitution = restitution;
+              scratchCreateDesc.density = density;
+              scratchCreateDesc.isSensor = isSensor;
+              scratchCreateDesc.categoryBits = category;
+              scratchCreateDesc.maskBits = mask;
+
+              const createIdx = physics.backend.queueCreateBody(scratchCreateDesc);
+              rec = {
+                handle: 0,
+                entity,
+                pendingCreateIndex: createIdx,
+                bodyType: "static",
+                movedLastStep: false,
+                prevX: px,
+                prevY: py,
+                prevZ: pz,
+                prevQ: new Quat(qx, qy, qz, qw),
+                currX: px,
+                currY: py,
+                currZ: pz,
+                currQ: new Quat(qx, qy, qz, qw),
+                lastSyncedX: px,
+                lastSyncedY: py,
+                lastSyncedZ: pz,
+                lastSyncedQ: new Quat(qx, qy, qz, qw),
+                lastSyncedVx: 0,
+                lastSyncedVy: 0,
+                lastSyncedVz: 0,
+                lastSyncedAvx: 0,
+                lastSyncedAvy: 0,
+                lastSyncedAvz: 0,
+                lockRotation: true,
+                ccd: false,
+                linearDamping: 0,
+                angularDamping: 0,
+                gravityScale: 0,
+                shapeKind,
+                p0,
+                p1,
+                p2,
+                offsetX,
+                offsetY,
+                offsetZ,
+                vertices,
+                indices,
+                heights,
+                countX,
+                countZ,
+                shapes: subShapes,
+                density,
+                friction,
+                restitution,
+                isSensor,
+                categoryBits: category >>> 0,
+                maskBits: mask >>> 0
+              };
+              physics.entityToBody.set(entity, rec);
+              scratch.pendingCreatedRecords.push(rec);
+              if(needsCustomShapes3D(shapeKind, offsetX, offsetY, offsetZ, subShapes)) {
+                physics.pendingCustomShapes.push(
+                  buildPendingCustomShape3D(
+                    entity, shapeKind, p0, p1, p2, offsetX, offsetY, offsetZ,
+                    vertices, indices, heights, countX, countZ, subShapes,
+                    friction, restitution, density, isSensor, category, mask
+                  )
+                );
+              }
+            } else {
+              matchedExisting++;
+              const shapeChanged =
+                shapeKind !== rec.shapeKind ||
+                Math.abs(p0 - rec.p0) > 1e-5 ||
+                Math.abs(p1 - rec.p1) > 1e-5 ||
+                Math.abs(p2 - rec.p2) > 1e-5 ||
+                Math.abs(offsetX - rec.offsetX) > 1e-5 ||
+                Math.abs(offsetY - rec.offsetY) > 1e-5 ||
+                Math.abs(offsetZ - rec.offsetZ) > 1e-5 ||
+                vertices !== rec.vertices ||
+                indices !== rec.indices ||
+                heights !== rec.heights ||
+                countX !== rec.countX ||
+                countZ !== rec.countZ ||
+                subShapes !== rec.shapes ||
+                isSensor !== rec.isSensor;
+              const propsChanged =
+                shapeChanged ||
+                rec.bodyType !== "static" ||
+                Math.abs(friction - rec.friction) > 1e-5 ||
+                Math.abs(restitution - rec.restitution) > 1e-5 ||
+                (category >>> 0) !== rec.categoryBits ||
+                (mask >>> 0) !== rec.maskBits;
+              if(propsChanged) {
+                scratchUpdateDesc.type = "static";
+                scratchUpdateDesc.lockRotation = true;
+                scratchUpdateDesc.ccd = false;
+                scratchUpdateDesc.linearDamping = 0;
+                scratchUpdateDesc.angularDamping = 0;
+                scratchUpdateDesc.gravityScale = 0;
+                scratchUpdateDesc.shapeKind = shapeKind;
+                scratchUpdateDesc.p0 = p0;
+                scratchUpdateDesc.p1 = p1;
+                scratchUpdateDesc.p2 = p2;
+                scratchUpdateDesc.friction = friction;
+                scratchUpdateDesc.restitution = restitution;
+                scratchUpdateDesc.density = density;
+                scratchUpdateDesc.isSensor = isSensor;
+                scratchUpdateDesc.categoryBits = category;
+                scratchUpdateDesc.maskBits = mask;
+                scratchUpdateDesc.recreateShape = shapeChanged;
+                physics.backend.queueUpdateBody(rec.handle, scratchUpdateDesc);
+                rec.bodyType = "static";
+                rec.shapeKind = shapeKind;
+                rec.p0 = p0;
+                rec.p1 = p1;
+                rec.p2 = p2;
+                rec.offsetX = offsetX;
+                rec.offsetY = offsetY;
+                rec.offsetZ = offsetZ;
+                rec.vertices = vertices;
+                rec.indices = indices;
+                rec.heights = heights;
+                rec.countX = countX;
+                rec.countZ = countZ;
+                rec.shapes = subShapes;
+                rec.friction = friction;
+                rec.restitution = restitution;
+                rec.isSensor = isSensor;
+                rec.categoryBits = category >>> 0;
+                rec.maskBits = mask >>> 0;
+                if(shapeChanged && needsCustomShapes3D(shapeKind, offsetX, offsetY, offsetZ, subShapes)) {
+                  physics.pendingCustomShapes.push(
+                    buildPendingCustomShape3D(
+                      entity, shapeKind, p0, p1, p2, offsetX, offsetY, offsetZ,
+                      vertices, indices, heights, countX, countZ, subShapes,
+                      friction, restitution, density, isSensor, category, mask
+                    )
+                  );
+                }
+              }
+              const tfX = posBuf[pOff]!;
+              const tfY = posBuf[pOff + 1]!;
+              const tfZ = posBuf[pOff + 2]!;
+              const posChanged =
+                teleport !== undefined ||
+                Math.abs(tfX - rec.lastSyncedX) > 1e-5 ||
+                Math.abs(tfY - rec.lastSyncedY) > 1e-5 ||
+                Math.abs(tfZ - rec.lastSyncedZ) > 1e-5;
+              if(posChanged) {
+                const px = teleport ? teleport.x : tfX;
+                const py = teleport ? teleport.y : tfY;
+                const pz = teleport ? teleport.z : tfZ;
+                physics.backend.queueSetBodyState(
+                  rec.handle, px, py, pz,
+                  rec.currQ.x, rec.currQ.y, rec.currQ.z, rec.currQ.w,
+                  0, 0, 0, 0, 0, 0
+                );
+                rec.currX = px;
+                rec.currY = py;
+                rec.currZ = pz;
+                rec.lastSyncedX = px;
+                rec.lastSyncedY = py;
+                rec.lastSyncedZ = pz;
+              }
+            }
+          }
+        }
         physics.clearPendingTeleports();
 
         if(matchedExisting < prevEntityCount) {
@@ -824,8 +1421,15 @@ export class Physics3DFeature extends Feature {
               seen.add(ents[i] as Entity);
             }
           }
+          for(const chunk of staticColliders.chunks()) {
+            const ents = chunk.entities;
+            for(let i = 0; i < chunk.count; i++) {
+              seen.add(ents[i] as Entity);
+            }
+          }
           for(const [entity, rec] of physics.entityToBody) {
             if(!seen.has(entity)) {
+              physics.removeJointsForEntity(entity);
               if(rec.handle !== 0) {
                 physics.backend.queueDestroyBody(rec.handle);
                 physics.handleToBody.delete(rec.handle);
@@ -850,6 +1454,42 @@ export class Physics3DFeature extends Feature {
             }
           }
           physics.impulseCount = 0;
+        }
+
+        // Flush custom shapes (convex hulls, trimeshes, heightfields, offsets, compound sub-shapes)
+        if(physics.pendingCustomShapes.length > 0) {
+          physics.flushPendingBatch();
+          for(let i = 0; i < physics.pendingCustomShapes.length; i++) {
+            const item = physics.pendingCustomShapes[i]!;
+            const rec = physics.entityToBody.get(item.entity);
+            if(!rec || rec.handle === 0) continue;
+            physics.backend.clearBodyShapes(rec.handle);
+            physics.backend.addShape(rec.handle, item.primary);
+            for(let s = 0; s < item.subShapes.length; s++) {
+              physics.backend.addShape(rec.handle, item.subShapes[s]!);
+            }
+          }
+          physics.pendingCustomShapes.length = 0;
+        }
+
+        // Flush any pending joints whose bodies were created this tick
+        let hasPendingJoints = false;
+        for(const j of physics.joints.values()) {
+          if(j.backendHandle === 0) {
+            hasPendingJoints = true;
+            break;
+          }
+        }
+        if(hasPendingJoints) {
+          physics.flushPendingBatch();
+          for(const j of physics.joints.values()) {
+            if(j.backendHandle !== 0) continue;
+            const a = physics.entityToBody.get(j.desc.bodyA);
+            const b = physics.entityToBody.get(j.desc.bodyB);
+            if(a && b && a.handle !== 0 && b.handle !== 0) {
+              j.backendHandle = physics.backend.createJoint(toBackendJointDesc3D(j.desc, a.handle, b.handle));
+            }
+          }
         }
 
         // Flush force/torque/wake/sleep/enable actions after body creates/state updates
@@ -1062,9 +1702,137 @@ export class Physics3DFeature extends Feature {
       }
     ).named("Physics3DFeature::interpolate");
 
+    const debugDraw3D = system(
+      {
+        debug: PhysicsDebugDraw3D,
+        physics: SpatialQuery3D
+      },
+      ({ debug, physics }) => {
+        if(!debug.enabled || !ecsWorld.hasResource(Gizmos)) return;
+        const gizmos = ecsWorld.requireResource(Gizmos);
+        const sensorColor = Color.srgb(0.2, 0.85, 1.0);
+        const dynamicColor = Color.srgb(0.2, 0.95, 0.35);
+        const staticColor = Color.srgb(0.65, 0.72, 0.85);
+        const jointColor = Color.srgb(1.0, 0.85, 0.2);
+
+        function drawShape3D(
+          cx: number,
+          cy: number,
+          cz: number,
+          kind: ShapeKind3D,
+          p0: number,
+          p1: number,
+          p2: number,
+          ox: number,
+          oy: number,
+          oz: number,
+          vertices: Float32Array | null,
+          indices: Uint32Array | null,
+          heights: Float32Array | null,
+          countX: number,
+          countZ: number,
+          color: Color
+        ): void {
+          const wx = cx + ox;
+          const wy = cy + oy;
+          const wz = cz + oz;
+          if(kind === "sphere") {
+            gizmos.sphere({ x: wx, y: wy, z: wz }, p0, color);
+          } else if(kind === "capsule") {
+            const r = Math.max(0.01, p0);
+            const hh = Math.max(0.01, p1);
+            gizmos.sphere({ x: wx, y: wy + hh, z: wz }, r, color, 12);
+            gizmos.sphere({ x: wx, y: wy - hh, z: wz }, r, color, 12);
+            gizmos.box({ x: wx, y: wy, z: wz }, { x: r, y: hh, z: r }, color);
+          } else if(kind === "trimesh" && vertices && indices && indices.length >= 3) {
+            for(let t = 0; t + 2 < indices.length; t += 3) {
+              const i0 = indices[t]! * 3;
+              const i1 = indices[t + 1]! * 3;
+              const i2 = indices[t + 2]! * 3;
+              const a = { x: wx + vertices[i0]!, y: wy + vertices[i0 + 1]!, z: wz + vertices[i0 + 2]! };
+              const b = { x: wx + vertices[i1]!, y: wy + vertices[i1 + 1]!, z: wz + vertices[i1 + 2]! };
+              const c = { x: wx + vertices[i2]!, y: wy + vertices[i2 + 1]!, z: wz + vertices[i2 + 2]! };
+              gizmos.line(a, b, color);
+              gizmos.line(b, c, color);
+              gizmos.line(c, a, color);
+            }
+          } else if(kind === "convexHull" && vertices && vertices.length >= 3) {
+            let minX = Infinity, minY = Infinity, minZ = Infinity;
+            let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+            for(let k = 0; k + 2 < vertices.length; k += 3) {
+              const vx = vertices[k]!;
+              const vy = vertices[k + 1]!;
+              const vz = vertices[k + 2]!;
+              if(vx < minX) minX = vx;
+              if(vx > maxX) maxX = vx;
+              if(vy < minY) minY = vy;
+              if(vy > maxY) maxY = vy;
+              if(vz < minZ) minZ = vz;
+              if(vz > maxZ) maxZ = vz;
+            }
+            gizmos.box(
+              { x: wx + (minX + maxX) * 0.5, y: wy + (minY + maxY) * 0.5, z: wz + (minZ + maxZ) * 0.5 },
+              { x: Math.max(0.01, (maxX - minX) * 0.5), y: Math.max(0.01, (maxY - minY) * 0.5), z: Math.max(0.01, (maxZ - minZ) * 0.5) },
+              color
+            );
+          } else if(kind === "heightfield" && heights && countX >= 2 && countZ >= 2) {
+            const sx = Math.max(0.01, p0);
+            const sy = Math.max(0.01, p1);
+            const sz = Math.max(0.01, p2);
+            for(let z = 0; z < countZ; z++) {
+              for(let x = 0; x < countX; x++) {
+                const h = heights[z * countX + x]! * sy;
+                const p = { x: wx + x * sx, y: wy + h, z: wz + z * sz };
+                if(x + 1 < countX) {
+                  const h2 = heights[z * countX + (x + 1)]! * sy;
+                  gizmos.line(p, { x: wx + (x + 1) * sx, y: wy + h2, z: wz + z * sz }, color);
+                }
+                if(z + 1 < countZ) {
+                  const h2 = heights[(z + 1) * countX + x]! * sy;
+                  gizmos.line(p, { x: wx + x * sx, y: wy + h2, z: wz + (z + 1) * sz }, color);
+                }
+              }
+            }
+          } else {
+            gizmos.box({ x: wx, y: wy, z: wz }, { x: p0, y: p1, z: p2 }, color);
+          }
+        }
+
+        for(const rec of physics.entityToBody.values()) {
+          const color = rec.isSensor ? sensorColor : rec.bodyType === "dynamic" ? dynamicColor : staticColor;
+          drawShape3D(
+            rec.currX, rec.currY, rec.currZ,
+            rec.shapeKind, rec.p0, rec.p1, rec.p2, rec.offsetX, rec.offsetY, rec.offsetZ,
+            rec.vertices, rec.indices, rec.heights, rec.countX, rec.countZ,
+            color
+          );
+          if(rec.shapes) {
+            for(let i = 0; i < rec.shapes.length; i++) {
+              const s = rec.shapes[i]!;
+              drawShape3D(
+                rec.currX, rec.currY, rec.currZ,
+                s.shape, s.p0 ?? 0.5, s.p1 ?? 0.5, s.p2 ?? 0.5, s.offsetX ?? 0, s.offsetY ?? 0, s.offsetZ ?? 0,
+                s.vertices ?? null, s.indices ?? null, s.heights ?? null, s.countX ?? 0, s.countZ ?? 0,
+                s.isSensor ? sensorColor : color
+              );
+            }
+          }
+        }
+
+        for(const j of physics.joints.values()) {
+          const a = physics.entityToBody.get(j.desc.bodyA);
+          const b = physics.entityToBody.get(j.desc.bodyB);
+          if(a && b) {
+            gizmos.line({ x: a.currX, y: a.currY, z: a.currZ }, { x: b.currX, y: b.currY, z: b.currZ }, jointColor);
+          }
+        }
+      }
+    ).named("Physics3DFeature::debugDraw");
+
     game
       .addSystem(FixedPostUpdate, syncToPhysics)
       .addSystem(FixedPostUpdate, stepAndSyncBack)
-      .addSystem(Update, interpolateTransforms);
+      .addSystem(Update, interpolateTransforms)
+      .addSystem(Update, debugDraw3D.after(interpolateTransforms));
   }
 }
