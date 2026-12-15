@@ -1327,19 +1327,30 @@ static int physics2d_invoke(
       bool is_loop = (flags & 2u) != 0u;
 
       if (shape_kind == 4u) {
-        if (pt_count < 4u || in_len < 56u + (size_t)pt_count * 8u) return ERR_INVALID_ARGS;
-        b2Vec2 *pts = (b2Vec2 *)malloc((size_t)pt_count * sizeof(b2Vec2));
+        uint32_t min_pts = is_loop ? 4u : 2u;
+        if (pt_count < min_pts || in_len < 56u + (size_t)pt_count * 8u) return ERR_INVALID_ARGS;
+        /* Box2D treats points[0] and points[count-1] of an open chain as non-colliding ghost vertices.
+           Synthesize collinear ghost endpoints so every user-provided segment collides as drawn. */
+        uint32_t b2_count = is_loop ? pt_count : (pt_count + 2u);
+        b2Vec2 *pts = (b2Vec2 *)malloc((size_t)b2_count * sizeof(b2Vec2));
         if (!pts) return ERR_OUT_OF_MEMORY;
+        uint32_t dst_off = is_loop ? 0u : 1u;
         for (uint32_t i = 0; i < pt_count; i++) {
-          pts[i].x = physics_rd_f32(in_bytes + 56u + (size_t)i * 8u) + ox;
-          pts[i].y = physics_rd_f32(in_bytes + 56u + (size_t)i * 8u + 4u) + oy;
+          pts[dst_off + i].x = physics_rd_f32(in_bytes + 56u + (size_t)i * 8u) + ox;
+          pts[dst_off + i].y = physics_rd_f32(in_bytes + 56u + (size_t)i * 8u + 4u) + oy;
+        }
+        if (!is_loop) {
+          pts[0].x = 2.0f * pts[1].x - pts[2].x;
+          pts[0].y = 2.0f * pts[1].y - pts[2].y;
+          pts[b2_count - 1u].x = 2.0f * pts[b2_count - 2u].x - pts[b2_count - 3u].x;
+          pts[b2_count - 1u].y = 2.0f * pts[b2_count - 2u].y - pts[b2_count - 3u].y;
         }
         b2SurfaceMaterial mat = b2DefaultSurfaceMaterial();
         mat.friction = friction;
         mat.restitution = restitution;
         b2ChainDef cdef = b2DefaultChainDef();
         cdef.points = pts;
-        cdef.count = (int)pt_count;
+        cdef.count = (int)b2_count;
         cdef.materials = &mat;
         cdef.materialCount = 1;
         cdef.isLoop = is_loop;
