@@ -159,7 +159,9 @@ export interface Platform {
   readonly httpBridge: HttpBridge,
   readonly input: PlatformInputQueue,
   rumbleGamepad?(gamepadId: number, lowFrequency: number, highFrequency: number, durationMs: number): boolean,
-  setTextInputEnabled?(enabled: boolean): boolean
+  setTextInputEnabled?(enabled: boolean): boolean,
+  getClipboardText?(): string,
+  setClipboardText?(text: string): boolean
 }
 
 export interface HeadlessPlatformOptions {
@@ -208,6 +210,8 @@ export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): P
     dpiScale
   };
 
+  let clipboardText = "";
+
   return {
     application,
     windowing,
@@ -221,6 +225,13 @@ export function createHeadlessPlatform(options: HeadlessPlatformOptions = {}): P
     },
     setTextInputEnabled() {
       return false;
+    },
+    getClipboardText() {
+      return clipboardText;
+    },
+    setClipboardText(text: string) {
+      clipboardText = text;
+      return true;
     }
   };
 }
@@ -349,6 +360,12 @@ export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions)
     };
     plat.setTextInputEnabled = (enabled: boolean) => {
       return native.setTextInputEnabled ? native.setTextInputEnabled(enabled) : false;
+    };
+    plat.getClipboardText = () => {
+      return native.getClipboardText ? native.getClipboardText() : "";
+    };
+    plat.setClipboardText = (text: string) => {
+      return native.setClipboardText ? native.setClipboardText(text) : false;
     };
 
     return plat;
