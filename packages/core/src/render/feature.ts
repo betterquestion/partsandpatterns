@@ -296,7 +296,17 @@ export class RenderFeature extends Feature {
     }
 
     const scratchModelMat = new Mat4();
+    function compareOpaque(a: ExtractedMeshDraw, b: ExtractedMeshDraw) {
+      return Number(!!a.material.custom) - Number(!!b.material.custom)
+        || Number(!!a.material.doubleSided) - Number(!!b.material.doubleSided)
+        || a.meshHandle - b.meshHandle
+        || (a.materialHandle ?? 0) - (b.materialHandle ?? 0)
+        || Number(a.receiveShadows) - Number(b.receiveShadows)
+        || Number(a.castShadows) - Number(b.castShadows);
+    }
+
     interface MutableMeshDraw {
+      materialHandle: number,
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
       modelMatrix: Mat4,
@@ -316,6 +326,7 @@ export class RenderFeature extends Feature {
       }
       const entry: MutableMeshDraw = {
         meshHandle: 0 as ExtractedMeshDraw["meshHandle"],
+        materialHandle: 0,
         material: FALLBACK_MATERIAL,
         modelMatrix: new Mat4(),
         worldPosition: new Vec3(),
@@ -544,6 +555,7 @@ export class RenderFeature extends Feature {
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
             const draw = allocMeshDraw();
             draw.meshHandle = meshHandle;
+            draw.materialHandle = mat.material;
             draw.material = material;
             draw.modelMatrix.data.set(rawBuf);
             draw.worldPosition.set(wx, wy, wz);
@@ -628,11 +640,7 @@ export class RenderFeature extends Feature {
               }
 
               if(passOpaque.length > 1) {
-                passOpaque.sort((a, b) => {
-                  const md = a.meshHandle - b.meshHandle;
-                  if(md !== 0) return md;
-                  return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
-                });
+                passOpaque.sort(compareOpaque);
               }
 
               if(passTransparent.length > 1) {
@@ -668,11 +676,7 @@ export class RenderFeature extends Feature {
 
             // Keep top-level union lists sorted consistently for packet consumers
             if(opaqueMeshes.length > 1) {
-              opaqueMeshes.sort((a, b) => {
-                const md = a.meshHandle - b.meshHandle;
-                if(md !== 0) return md;
-                return (a.material.baseColorTexture ?? 0) - (b.material.baseColorTexture ?? 0);
-              });
+              opaqueMeshes.sort(compareOpaque);
             }
             if(transparentMeshes.length > 1) {
               const camPos = cameras[0]!.position;

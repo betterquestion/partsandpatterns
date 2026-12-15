@@ -4,9 +4,6 @@ struct FrameUniforms {
   camera_pos: vec4<f32>,
 };
 
-struct DrawUniforms {
-  model: mat4x4<f32>,
-};
 
 struct LightUniforms {
   camera_pos: vec4<f32>,
@@ -41,7 +38,7 @@ struct MaterialUniforms {
 };
 
 @group(1) @binding(0) var<uniform> u_frame: FrameUniforms;
-@group(1) @binding(1) var<uniform> u_draw: DrawUniforms;
+
 
 @group(2) @binding(0) var u_base_tex: texture_2d<f32>;
 @group(2) @binding(1) var u_shadow_map: texture_depth_2d;
@@ -65,6 +62,13 @@ struct VertexInput {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
+  @location(3) m0: vec4<f32>,
+  @location(4) m1: vec4<f32>,
+  @location(5) m2: vec4<f32>,
+  @location(6) m3: vec4<f32>,
+  @location(7) tint: vec4<f32>,
+  @location(8) rect: vec4<f32>,
+
 };
 
 struct VertexOutput {
@@ -72,6 +76,8 @@ struct VertexOutput {
   @location(0) world_pos: vec3<f32>,
   @location(1) world_normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
+  @location(3) @interpolate(flat) tint: vec4<f32>,
+  @location(4) @interpolate(flat) rect: vec4<f32>,
 };
 
 fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -84,19 +90,22 @@ fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
+  let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
   var out: VertexOutput;
+  out.tint = in.tint;
+  out.rect = in.rect;
   // The reserved fullscreen quad has a zero model matrix.
-  if (u_draw.model[3].w == 0.0) {
+  if (model[3].w == 0.0) {
     out.clip_position = vec4<f32>(in.position.xy * 2.0, 0.999999, 1.0);
     out.world_pos = out.clip_position.xyz;
     return out;
   }
-  let world = u_draw.model * vec4<f32>(in.position, 1.0);
+  let world = model * vec4<f32>(in.position, 1.0);
   out.clip_position = u_frame.view_proj * world;
   out.world_pos = world.xyz;
-  let c0 = u_draw.model[0].xyz;
-  let c1 = u_draw.model[1].xyz;
-  let c2 = u_draw.model[2].xyz;
+  let c0 = model[0].xyz;
+  let c1 = model[1].xyz;
+  let c2 = model[2].xyz;
   let cof0 = cross(c1, c2);
   let cof1 = cross(c2, c0);
   let cof2 = cross(c0, c1);
@@ -232,10 +241,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let sky = radiance(b.xyz / b.w - a.xyz / a.w, 0.0);
     return vec4<f32>(select(apply_grading_and_tonemap(sky), sky, u_lights.post_grading.w > 0.5), 1.0);
   }
-  let u0 = u_material.uv_rect.x;
-  let v0 = u_material.uv_rect.y;
-  let u1 = u_material.uv_rect.z;
-  let v1 = u_material.uv_rect.w;
+  let u0 = in.rect.x;
+  let v0 = in.rect.y;
+  let u1 = in.rect.z;
+  let v1 = in.rect.w;
   let mapped_uv = vec2<f32>(mix(u0, u1, in.uv.x), mix(v0, v1, in.uv.y));
 
   var tex_srgb: vec4<f32>;
@@ -252,8 +261,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   }
 
   let tex_linear = select(pow(max(tex_srgb.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), tex_srgb.rgb, (texture_flags & 2u) != 0u);
-  let albedo = u_material.base_color.rgb * tex_linear;
-  let coverage = u_material.base_color.a * tex_srgb.a;
+  let albedo = in.tint.rgb * tex_linear;
+  let coverage = in.tint.a * tex_srgb.a;
   let cutoff = u_material.maps.z;
   let alpha = select(1.0, coverage, cutoff < -1.5);
   let mask = u32(u_material.maps.w);

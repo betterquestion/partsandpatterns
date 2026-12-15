@@ -358,7 +358,7 @@ export interface NativeHostGpuBinding {
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,
-  endFrame(): void
+  endFrame(): void | number
 }
 
 export interface NativeHostImageBinding {
