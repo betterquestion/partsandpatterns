@@ -1,6 +1,7 @@
 import { system } from "partsandpatterns/app";
 import { Assets } from "partsandpatterns/assets";
 import { AudioBus, AudioClip, AudioPlayer, createToneClip, SpatialAudio } from "partsandpatterns/audio";
+const MusicBus = new AudioBus("music");
 import { Commands, Component, mut, query } from "partsandpatterns/ecs";
 import { Color, Quat } from "partsandpatterns/math";
 import {
@@ -83,7 +84,7 @@ export const setupBeacon = system(
       MeshMaterial({ material: beaconMat }),
       CastShadows(),
       SpatialAudio({ minDistance: 1.5, maxDistance: 16, rolloff: 1.0 }),
-      AudioPlayer({ clip: beaconClip, mode: "loop", volume: 0.35, bus: AudioBus.Music }),
+      AudioPlayer({ clip: beaconClip, mode: "loop", volume: 0.35, bus: MusicBus }),
       Transform.fromXYZ(3.0, 0.4, 0)
     );
   }

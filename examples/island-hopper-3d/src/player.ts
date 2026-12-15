@@ -1,5 +1,6 @@
 import { system } from "partsandpatterns/app";
 import { AudioBus, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import { Commands, mut, query } from "partsandpatterns/ecs";
 import { Keyboard, ScanCode } from "partsandpatterns/input";
 import { Quat } from "partsandpatterns/math";
@@ -55,7 +56,7 @@ export const updatePlayer = system(
     const respawn = keyboard.justPressed(ScanCode.KeyR);
     if(tf.position.y < -8 || respawn) {
       if(tf.position.y < -8 && state.sfxFall !== null) {
-        commands.spawn(AudioPlayer({ clip: state.sfxFall, bus: AudioBus.Sfx, mode: "despawn", volume: 0.75 }));
+        commands.spawn(AudioPlayer({ clip: state.sfxFall, bus: SfxBus, mode: "despawn", volume: 0.75 }));
       }
       physics.teleport(player, ...PLAYER_SPAWN);
       tf.position.set(...PLAYER_SPAWN);
@@ -98,7 +99,7 @@ export const updatePlayer = system(
       physics.raycast([tf.position.x, tf.position.y - 0.35, tf.position.z], [0, -1, 0], 0.3) !== null;
 
     if(grounded && !state.wasGrounded && vel.value.y <= 0.5 && state.sfxLand !== null) {
-      commands.spawn(AudioPlayer({ clip: state.sfxLand, bus: AudioBus.Sfx, mode: "despawn", volume: 0.5 }));
+      commands.spawn(AudioPlayer({ clip: state.sfxLand, bus: SfxBus, mode: "despawn", volume: 0.5 }));
     }
     if(grounded && vel.value.y <= 0.1 && state.jumpCooldown <= 0) {
       state.jumpsLeft = 2;
@@ -112,7 +113,7 @@ export const updatePlayer = system(
       state.jumpCooldown = 0.12;
       if(state.sfxJump !== null) {
         const pitch = state.jumpsLeft === 0 ? 1.2 : 1.0;
-        commands.spawn(AudioPlayer({ clip: state.sfxJump, bus: AudioBus.Sfx, mode: "despawn", volume: 0.75, pitch }));
+        commands.spawn(AudioPlayer({ clip: state.sfxJump, bus: SfxBus, mode: "despawn", volume: 0.75, pitch }));
       }
     }
 

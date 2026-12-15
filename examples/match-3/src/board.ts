@@ -1,4 +1,5 @@
 import { AudioBus, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import type { Commands } from "partsandpatterns/ecs";
 import { Color } from "partsandpatterns/math";
 import { Sprite } from "partsandpatterns/render";
@@ -185,6 +186,6 @@ export function beginSwap(
   board.combo = 0;
 
   if(assets.sfxSwap !== null) {
-    commands.spawn(AudioPlayer({ clip: assets.sfxSwap, bus: AudioBus.Sfx, mode: "despawn", volume: 0.8 }));
+    commands.spawn(AudioPlayer({ clip: assets.sfxSwap, bus: SfxBus, mode: "despawn", volume: 0.8 }));
   }
 }

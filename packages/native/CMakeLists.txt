@@ -135,6 +135,56 @@ endif()
 
 add_subdirectory("${PP_SDLTTF_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-build" EXCLUDE_FROM_ALL)
 
+# --- SDL3_mixer (pinned release-3.2.6, built-in WAV/AIFF/OGG(stb_vorbis)/MP3(dr_mp3)/FLAC(dr_flac)) ---
+set(SDLMIXER_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_STATIC ON CACHE BOOL "" FORCE)
+set(SDLMIXER_TESTS OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_VENDORED OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_DEPS_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_WAVE ON CACHE BOOL "" FORCE)
+set(SDLMIXER_AIFF ON CACHE BOOL "" FORCE)
+set(SDLMIXER_VOC OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_AU OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_FLAC ON CACHE BOOL "" FORCE)
+set(SDLMIXER_FLAC_DRFLAC ON CACHE BOOL "" FORCE)
+set(SDLMIXER_FLAC_LIBFLAC OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_MP3 ON CACHE BOOL "" FORCE)
+set(SDLMIXER_MP3_DRMP3 ON CACHE BOOL "" FORCE)
+set(SDLMIXER_MP3_MPG123 OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_VORBIS_STB ON CACHE BOOL "" FORCE)
+set(SDLMIXER_VORBIS_VORBISFILE OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_VORBIS_TREMOR OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_GME OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_MOD OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_MIDI OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_OPUS OFF CACHE BOOL "" FORCE)
+set(SDLMIXER_WAVPACK OFF CACHE BOOL "" FORCE)
+
+set(PP_SDLMIXER_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-src")
+set(PP_SDLMIXER_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/_deps/SDL3_mixer-3.2.6.tar.gz")
+if(NOT EXISTS "${PP_SDLMIXER_DIR}/CMakeLists.txt")
+  file(DOWNLOAD
+    "https://github.com/libsdl-org/SDL_mixer/releases/download/release-3.2.6/SDL3_mixer-3.2.6.tar.gz"
+    "${PP_SDLMIXER_ARCHIVE}"
+    EXPECTED_HASH SHA256=21ae2d101350e0aae075383c01a51aa5a66f18bf87181fd83df1707926b50569
+    SHOW_PROGRESS
+  )
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-extract")
+  file(ARCHIVE_EXTRACT INPUT "${PP_SDLMIXER_ARCHIVE}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-extract")
+  file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-extract/SDL3_mixer-3.2.6" "${PP_SDLMIXER_DIR}")
+  file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-extract")
+endif()
+
+add_subdirectory("${PP_SDLMIXER_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-build" EXCLUDE_FROM_ALL)
+target_sources(SDL3_mixer-static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.c")
+if(MSVC)
+  target_compile_options(SDL3_mixer-static PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.h")
+else()
+  target_compile_options(SDL3_mixer-static PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.h")
+endif()
+
 # --- cgltf (pinned v1.9, header-only glTF 2.0 / GLB parser) ---
 FetchContent_Declare(
   cgltf
@@ -217,7 +267,7 @@ target_include_directories(host-services
 )
 
 find_package(ZLIB REQUIRED)
-target_link_libraries(host-services PRIVATE ZLIB::ZLIB SDL3_ttf::SDL3_ttf-static)
+target_link_libraries(host-services PRIVATE ZLIB::ZLIB SDL3_ttf::SDL3_ttf-static SDL3_mixer::SDL3_mixer-static)
 target_link_libraries(host-services PUBLIC SDL3::SDL3-static)
 
 if(CURL_FOUND)

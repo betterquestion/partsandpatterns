@@ -1,6 +1,7 @@
 import { Ease } from "partsandpatterns/animation";
 import { system } from "partsandpatterns/app";
 import { AudioBus, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import { Commands, mut, query, type Entity } from "partsandpatterns/ecs";
 import { Color } from "partsandpatterns/math";
 import { Sprite } from "partsandpatterns/render";
@@ -68,7 +69,7 @@ export const stepBoard = system(
               board.phaseTimer = 0;
               board.combo = 1;
               if(assets.sfxMatch !== null) {
-                commands.spawn(AudioPlayer({ clip: assets.sfxMatch, bus: AudioBus.Sfx, mode: "despawn", volume: 0.85, pitch: 1.0 }));
+                commands.spawn(AudioPlayer({ clip: assets.sfxMatch, bus: SfxBus, mode: "despawn", volume: 0.85, pitch: 1.0 }));
               }
             } else {
               // Revert swap in grid
@@ -79,7 +80,7 @@ export const stepBoard = system(
               sw.elapsed = 0;
               board.phase = "reverting";
               if(assets.sfxSwap !== null) {
-                commands.spawn(AudioPlayer({ clip: assets.sfxSwap, bus: AudioBus.Sfx, mode: "despawn", volume: 0.5, pitch: 0.75 }));
+                commands.spawn(AudioPlayer({ clip: assets.sfxSwap, bus: SfxBus, mode: "despawn", volume: 0.5, pitch: 0.75 }));
               }
             }
           } else {
@@ -195,7 +196,7 @@ export const stepBoard = system(
 
       if(!moving) {
         if(assets.sfxLand !== null) {
-          commands.spawn(AudioPlayer({ clip: assets.sfxLand, bus: AudioBus.Sfx, mode: "despawn", volume: 0.45 }));
+          commands.spawn(AudioPlayer({ clip: assets.sfxLand, bus: SfxBus, mode: "despawn", volume: 0.45 }));
         }
         const nextMatches = findMatches(board.kinds);
         if(nextMatches.length > 0) {
@@ -205,7 +206,7 @@ export const stepBoard = system(
           board.phaseTimer = 0;
           if(assets.sfxMatch !== null) {
             const pitch = Math.min(1.6, 1.0 + (board.combo - 1) * 0.12);
-            commands.spawn(AudioPlayer({ clip: assets.sfxMatch, bus: AudioBus.Sfx, mode: "despawn", volume: 0.9, pitch }));
+            commands.spawn(AudioPlayer({ clip: assets.sfxMatch, bus: SfxBus, mode: "despawn", volume: 0.9, pitch }));
           }
         } else {
           board.phase = "idle";

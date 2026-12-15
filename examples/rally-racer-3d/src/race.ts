@@ -1,5 +1,6 @@
 import { system } from "partsandpatterns/app";
 import { AudioBus, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import { Gizmos } from "partsandpatterns/diagnostics";
 import { Commands, mut, query } from "partsandpatterns/ecs";
 import { Keyboard, ScanCode } from "partsandpatterns/input";
@@ -97,7 +98,7 @@ export const updateRace = system(
         // Skid SFX when cornering hard at speed
         if(Math.abs(steerInput) > 0.7 && racer.speed > 11.5 && racer.skidCooldown <= 0 && state.sfxSkid !== null) {
           racer.skidCooldown = 0.55;
-          commands.spawn(AudioPlayer({ clip: state.sfxSkid, bus: AudioBus.Sfx, mode: "despawn", volume: 0.35 }));
+          commands.spawn(AudioPlayer({ clip: state.sfxSkid, bus: SfxBus, mode: "despawn", volume: 0.35 }));
         }
       } else {
         // AI rival steering toward next circuit waypoint
@@ -132,7 +133,7 @@ export const updateRace = system(
         racer.speed *= 0.62;
         if(racer.isPlayer && racer.impactCooldown <= 0 && state.sfxImpact !== null) {
           racer.impactCooldown = 0.35;
-          commands.spawn(AudioPlayer({ clip: state.sfxImpact, bus: AudioBus.Sfx, mode: "despawn", volume: 0.55 }));
+          commands.spawn(AudioPlayer({ clip: state.sfxImpact, bus: SfxBus, mode: "despawn", volume: 0.55 }));
         }
       }
 
@@ -181,7 +182,7 @@ export const updateRace = system(
         const player = a.racer.isPlayer ? a.racer : b.racer.isPlayer ? b.racer : undefined;
         if(player && player.impactCooldown <= 0 && state.sfxImpact !== null) {
           player.impactCooldown = 0.35;
-          commands.spawn(AudioPlayer({ clip: state.sfxImpact, bus: AudioBus.Sfx, mode: "despawn", volume: 0.6 }));
+          commands.spawn(AudioPlayer({ clip: state.sfxImpact, bus: SfxBus, mode: "despawn", volume: 0.6 }));
         }
       }
     }

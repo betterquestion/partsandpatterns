@@ -1,5 +1,7 @@
 import { read, system } from "partsandpatterns/app";
 import { AudioBus, AudioBuses, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
+const UiBus = new AudioBus("ui");
 import { Commands, Component, managed, mut, query } from "partsandpatterns/ecs";
 import { Color } from "partsandpatterns/math";
 import { ChildOf } from "partsandpatterns/transform";
@@ -161,9 +163,9 @@ export const handleButtonClicks = system(
       changed = true;
 
       if(kind === "chime" && state.chimeClip !== null) {
-        commands.spawn(AudioPlayer({ clip: state.chimeClip, mode: "despawn", volume: 0.9, bus: AudioBus.Ui }));
+        commands.spawn(AudioPlayer({ clip: state.chimeClip, mode: "despawn", volume: 0.9, bus: UiBus }));
       } else if(kind === "ping" && state.pingClip !== null) {
-        commands.spawn(AudioPlayer({ clip: state.pingClip, mode: "despawn", volume: 0.85, bus: AudioBus.Sfx }));
+        commands.spawn(AudioPlayer({ clip: state.pingClip, mode: "despawn", volume: 0.85, bus: SfxBus }));
       } else if(kind === "mute") {
         buses.setMuted(AudioBus.Master, !buses.isMuted(AudioBus.Master));
       }

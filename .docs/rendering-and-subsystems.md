@@ -103,7 +103,7 @@ Backed by **`SDL3_mixer`** via the `platform.audio` capability:
   - `AudioPlayer({ clip: Handle<AudioClip>, mode: "once" | "loop" | "despawn", volume, pitch, bus })`
   - `SpatialAudio({ minDistance, maxDistance, rolloff })` (uses `GlobalTransform`)
   - `AudioListener` (typically attached to the active camera or player entity)
-- **Mixer Buses:** `AudioBuses` resource (`master`, `sfx`, `music`, `ui`, plus custom buses) with volume, mute, and automatic pause/resume on `Application` backgrounding.
+- **Mixer Buses:** `AudioBuses` resource rooted at `AudioBus.Master`, with arbitrary user-defined hierarchical submix buses (`new AudioBus("sfx")`, `new AudioBus("weapons", SfxBus)`), per-bus volume, mute, DSP effects, and automatic pause/resume on `Application` backgrounding.
 
 ---
 
