@@ -12,15 +12,20 @@ import {
   ERR_BUFFER_TOO_SMALL,
   HeadlessHandleAllocator,
   HeadlessPairTracker,
+  OP_ADD_SHAPE,
   OP_APPLY_ANGULAR_IMPULSE,
   OP_APPLY_FORCE,
   OP_APPLY_FORCE_AT_POINT,
   OP_APPLY_IMPULSE,
   OP_APPLY_IMPULSE_AT_POINT,
   OP_APPLY_TORQUE,
+  OP_CLEAR_BODY_SHAPES,
   OP_CREATE_BODY,
+  OP_CREATE_JOINT,
   OP_CREATE_WORLD,
   OP_DESTROY_BODY,
+  OP_DESTROY_JOINT,
+  OP_MOVE_CHARACTER,
   OP_OVERLAP_AABB,
   OP_RAYCAST,
   OP_RAYCAST_ALL,
@@ -38,7 +43,77 @@ import {
 } from "../../physics-shared/src/protocol.ts";
 
 export type BodyType2D = PhysicsBodyType;
-export type ShapeKind2D = "box" | "circle" | "capsule";
+export type ShapeKind2D = "box" | "circle" | "capsule" | "polygon" | "chain";
+
+export interface ShapeDesc2D {
+  readonly shapeKind: ShapeKind2D,
+  readonly p0: number,
+  readonly p1: number,
+  readonly offsetX?: number,
+  readonly offsetY?: number,
+  readonly points?: Float32Array | null,
+  readonly loop?: boolean,
+  readonly friction: number,
+  readonly restitution: number,
+  readonly density: number,
+  readonly isSensor: boolean,
+  readonly categoryBits: number,
+  readonly maskBits: number
+}
+
+export type JointType2D = "distance" | "revolute" | "prismatic" | "weld" | "motor";
+
+export interface JointBackendDesc2D {
+  readonly type: JointType2D,
+  readonly handleA: number,
+  readonly handleB: number,
+  readonly anchorAX?: number,
+  readonly anchorAY?: number,
+  readonly anchorBX?: number,
+  readonly anchorBY?: number,
+  readonly axisX?: number,
+  readonly axisY?: number,
+  readonly length?: number,
+  readonly minLength?: number,
+  readonly maxLength?: number,
+  readonly lowerLimit?: number,
+  readonly upperLimit?: number,
+  readonly enableLimit?: boolean,
+  readonly enableMotor?: boolean,
+  readonly enableSpring?: boolean,
+  readonly motorSpeed?: number,
+  readonly maxMotorForce?: number,
+  readonly maxMotorTorque?: number,
+  readonly hertz?: number,
+  readonly dampingRatio?: number,
+  readonly angularHertz?: number,
+  readonly angularDampingRatio?: number,
+  readonly angularOffset?: number,
+  readonly correctionFactor?: number,
+  readonly collideConnected?: boolean
+}
+
+export interface MoveCharacterOptions2D {
+  readonly x: number,
+  readonly y: number,
+  readonly radius: number,
+  readonly halfLength?: number,
+  readonly dx: number,
+  readonly dy: number,
+  readonly maxIterations?: number,
+  readonly maskBits?: number,
+  readonly excludeEntity?: Entity
+}
+
+export interface MoveCharacterResult2D {
+  readonly x: number,
+  readonly y: number,
+  readonly collided: boolean,
+  readonly grounded: boolean,
+  readonly hitNormalX: number,
+  readonly hitNormalY: number,
+  readonly hitEntity: Entity | null
+}
 
 export interface BodyCreateDesc2D {
   readonly entity: Entity,
@@ -182,6 +257,11 @@ export interface Physics2DBackend {
   ): RaycastHit2D | null,
   overlapPoint(px: number, py: number, maskBits: number, includeSensors?: boolean): Entity[],
   overlapAABB(minX: number, minY: number, maxX: number, maxY: number, maskBits: number, includeSensors?: boolean): Entity[],
+  clearBodyShapes(handle: number): void,
+  addShape(handle: number, shape: ShapeDesc2D): void,
+  createJoint(desc: JointBackendDesc2D): number,
+  destroyJoint(jointHandle: number): void,
+  moveCharacter(options: MoveCharacterOptions2D): MoveCharacterResult2D,
   destroy(): void
 }
 
@@ -673,6 +753,148 @@ export class NativeBox2DBackend implements Physics2DBackend {
     return this.channel.readOverlapEntities(this.worldId, this.channel.cmdU8_28, OP_OVERLAP_AABB, "OP_OVERLAP_AABB");
   }
 
+  clearBodyShapes(handle: number): void {
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle >>> 0, true);
+    const n = this.channel.addons.invoke("physics2d", OP_CLEAR_BODY_SHAPES, this.channel.cmdU8_8, this.channel.outBuf);
+    this.channel.assertOk("OP_CLEAR_BODY_SHAPES", n);
+  }
+
+  addShape(handle: number, shape: ShapeDesc2D): void {
+    const pts = shape.points;
+    const ptCount = pts ? Math.floor(pts.length / 2) : 0;
+    const byteLen = 56 + ptCount * 8;
+    const buf = new ArrayBuffer(byteLen);
+    const v = new DataView(buf);
+    const kindCode =
+      shape.shapeKind === "circle" ? 1
+        : shape.shapeKind === "capsule" ? 2
+          : shape.shapeKind === "polygon" ? 3
+            : shape.shapeKind === "chain" ? 4
+              : 0;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle >>> 0, true);
+    v.setUint32(8, kindCode, true);
+    v.setFloat32(12, shape.p0, true);
+    v.setFloat32(16, shape.p1, true);
+    v.setFloat32(20, shape.offsetX ?? 0, true);
+    v.setFloat32(24, shape.offsetY ?? 0, true);
+    v.setFloat32(28, shape.friction, true);
+    v.setFloat32(32, shape.restitution, true);
+    v.setFloat32(36, shape.density, true);
+    v.setUint32(40, (shape.isSensor ? 1 : 0) | (shape.loop ? 2 : 0), true);
+    v.setUint32(44, shape.categoryBits >>> 0, true);
+    v.setUint32(48, shape.maskBits >>> 0, true);
+    v.setUint32(52, ptCount >>> 0, true);
+    if(pts) {
+      for(let i = 0; i < ptCount; i++) {
+        v.setFloat32(56 + i * 8, pts[i * 2]!, true);
+        v.setFloat32(56 + i * 8 + 4, pts[i * 2 + 1]!, true);
+      }
+    }
+    const n = this.channel.addons.invoke("physics2d", OP_ADD_SHAPE, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_ADD_SHAPE", n);
+  }
+
+  createJoint(desc: JointBackendDesc2D): number {
+    const buf = new ArrayBuffer(64);
+    const v = new DataView(buf);
+    const jtype =
+      desc.type === "distance" ? 0
+        : desc.type === "revolute" ? 1
+          : desc.type === "prismatic" ? 2
+            : desc.type === "weld" ? 3
+              : 4;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, jtype, true);
+    v.setUint32(8, desc.handleA >>> 0, true);
+    v.setUint32(12, desc.handleB >>> 0, true);
+    v.setFloat32(16, desc.anchorAX ?? 0, true);
+    v.setFloat32(20, desc.anchorAY ?? 0, true);
+    v.setFloat32(24, desc.anchorBX ?? 0, true);
+    v.setFloat32(28, desc.anchorBY ?? 0, true);
+    v.setFloat32(32, desc.axisX ?? 1, true);
+    v.setFloat32(36, desc.axisY ?? 0, true);
+    if(desc.type === "distance") {
+      v.setFloat32(40, desc.length ?? 1, true);
+      v.setFloat32(44, desc.minLength ?? 0.01, true);
+      v.setFloat32(48, desc.maxLength ?? (desc.length ?? 1), true);
+      v.setFloat32(52, desc.hertz ?? 0, true);
+      v.setFloat32(56, desc.dampingRatio ?? 0.5, true);
+    } else if(desc.type === "revolute") {
+      v.setFloat32(40, desc.lowerLimit ?? 0, true);
+      v.setFloat32(44, desc.upperLimit ?? 0, true);
+      v.setFloat32(48, desc.motorSpeed ?? 0, true);
+      v.setFloat32(52, desc.maxMotorTorque ?? 100, true);
+      v.setFloat32(56, 0, true);
+    } else if(desc.type === "prismatic") {
+      v.setFloat32(40, desc.lowerLimit ?? 0, true);
+      v.setFloat32(44, desc.upperLimit ?? 0, true);
+      v.setFloat32(48, desc.motorSpeed ?? 0, true);
+      v.setFloat32(52, desc.maxMotorForce ?? 100, true);
+      v.setFloat32(56, 0, true);
+    } else if(desc.type === "weld") {
+      v.setFloat32(40, desc.hertz ?? 0, true);
+      v.setFloat32(44, desc.angularHertz ?? 0, true);
+      v.setFloat32(48, desc.dampingRatio ?? 1, true);
+      v.setFloat32(52, desc.angularDampingRatio ?? 1, true);
+      v.setFloat32(56, 0, true);
+    } else {
+      v.setFloat32(40, desc.angularOffset ?? 0, true);
+      v.setFloat32(44, desc.maxMotorForce ?? 100, true);
+      v.setFloat32(48, desc.maxMotorTorque ?? 100, true);
+      v.setFloat32(52, desc.correctionFactor ?? 0.3, true);
+      v.setFloat32(56, 0, true);
+    }
+    const flags =
+      (desc.collideConnected ? 1 : 0) |
+      (desc.enableLimit ? 2 : 0) |
+      (desc.enableMotor ? 4 : 0) |
+      (desc.enableSpring ? 8 : 0);
+    v.setUint32(60, flags, true);
+    const n = this.channel.addons.invoke("physics2d", OP_CREATE_JOINT, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_CREATE_JOINT", n);
+    return this.channel.outView.getUint32(0, true);
+  }
+
+  destroyJoint(jointHandle: number): void {
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, jointHandle >>> 0, true);
+    const n = this.channel.addons.invoke("physics2d", OP_DESTROY_JOINT, this.channel.cmdU8_8, this.channel.outBuf);
+    this.channel.assertOk("OP_DESTROY_JOINT", n);
+  }
+
+  moveCharacter(options: MoveCharacterOptions2D): MoveCharacterResult2D {
+    const buf = new ArrayBuffer(44);
+    const v = new DataView(buf);
+    v.setUint32(0, this.worldId, true);
+    v.setFloat32(4, options.x, true);
+    v.setFloat32(8, options.y, true);
+    v.setFloat32(12, options.radius, true);
+    v.setFloat32(16, options.halfLength ?? 0, true);
+    v.setFloat32(20, options.dx, true);
+    v.setFloat32(24, options.dy, true);
+    v.setUint32(28, (options.maxIterations ?? 4) >>> 0, true);
+    v.setUint32(32, (options.maskBits ?? 0xffffffff) >>> 0, true);
+    v.setFloat64(36, options.excludeEntity ? (options.excludeEntity as unknown as number) : 0, true);
+    const n = this.channel.addons.invoke("physics2d", OP_MOVE_CHARACTER, new Uint8Array(buf), this.channel.outBuf);
+    this.channel.assertOk("OP_MOVE_CHARACTER", n);
+    const o = this.channel.outView;
+    const outFlags = o.getUint32(8, true);
+    const hitEnt = o.getFloat64(20, true);
+    return {
+      x: o.getFloat32(0, true),
+      y: o.getFloat32(4, true),
+      collided: (outFlags & 1) !== 0,
+      grounded: (outFlags & 2) !== 0,
+      hitNormalX: o.getFloat32(12, true),
+      hitNormalY: o.getFloat32(16, true),
+      hitEntity: hitEnt > 0 ? (hitEnt as unknown as Entity) : null
+    };
+  }
+
   destroy(): void {
     if(this.destroyed) return;
     this.destroyed = true;
@@ -747,6 +969,8 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
   private gy: number;
   private readonly bodies = new Map<number, HeadlessBody2D>();
   private readonly bodyList: HeadlessBody2D[] = [];
+  private readonly joints = new Map<number, JointBackendDesc2D>();
+  private nextJointHandle = 1;
   private readonly handleAlloc = new HeadlessHandleAllocator();
   private readonly pairTracker = new HeadlessPairTracker();
   private readonly batchQueue: HeadlessBatchOp2D[] = [];
@@ -848,6 +1072,11 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     const b = this.bodies.get(handle);
     if(!b) return;
     this.bodies.delete(handle);
+    for(const [jid, j] of this.joints) {
+      if(j.handleA === handle || j.handleB === handle) {
+        this.joints.delete(jid);
+      }
+    }
     const last = this.bodyList.pop()!;
     if(last !== b) {
       last.listIndex = b.listIndex;
@@ -1205,6 +1434,124 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
           );
         }
       }
+
+      // Solve active joints
+      for(const j of this.joints.values()) {
+        const a = this.bodies.get(j.handleA);
+        const b = this.bodies.get(j.handleB);
+        if(!a || !b || !a.enabled || !b.enabled) continue;
+        const totalInv = a.invMass + b.invMass;
+        if(totalInv <= 0) continue;
+
+        if(j.type === "distance") {
+          const ax = a.x + (j.anchorAX ?? 0);
+          const ay = a.y + (j.anchorAY ?? 0);
+          const bx = b.x + (j.anchorBX ?? 0);
+          const by = b.y + (j.anchorBY ?? 0);
+          const dx = bx - ax;
+          const dy = by - ay;
+          const dist = Math.hypot(dx, dy);
+          if(dist > 1e-6) {
+            let target = j.length ?? 1;
+            if(j.enableLimit) {
+              const minL = j.minLength ?? 0.01;
+              const maxL = j.maxLength ?? target;
+              if(dist >= minL && dist <= maxL) continue;
+              target = dist < minL ? minL : maxL;
+            }
+            const err = dist - target;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const corr = err / totalInv;
+            a.x += nx * corr * a.invMass;
+            a.y += ny * corr * a.invMass;
+            b.x -= nx * corr * b.invMass;
+            b.y -= ny * corr * b.invMass;
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const vn = rvx * nx + rvy * ny;
+            const imp = vn / totalInv;
+            a.vx += nx * imp * a.invMass;
+            a.vy += ny * imp * a.invMass;
+            b.vx -= nx * imp * b.invMass;
+            b.vy -= ny * imp * b.invMass;
+          }
+        } else if(j.type === "revolute" || j.type === "weld") {
+          const ax = a.x + (j.anchorAX ?? 0);
+          const ay = a.y + (j.anchorAY ?? 0);
+          const bx = b.x + (j.anchorBX ?? 0);
+          const by = b.y + (j.anchorBY ?? 0);
+          const dx = bx - ax;
+          const dy = by - ay;
+          a.x += (dx / totalInv) * a.invMass;
+          a.y += (dy / totalInv) * a.invMass;
+          b.x -= (dx / totalInv) * b.invMass;
+          b.y -= (dy / totalInv) * b.invMass;
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          a.vx += (rvx / totalInv) * a.invMass;
+          a.vy += (rvy / totalInv) * a.invMass;
+          b.vx -= (rvx / totalInv) * b.invMass;
+          b.vy -= (rvy / totalInv) * b.invMass;
+          if(j.type === "weld") {
+            const dAng = b.angle - a.angle;
+            if(b.type === "dynamic" && !b.fixedRotation) {
+              b.angle -= dAng * 0.5;
+              b.angularVelocity = a.angularVelocity;
+            }
+          } else if(j.enableMotor && b.type === "dynamic" && !b.fixedRotation) {
+            b.angularVelocity = j.motorSpeed ?? 0;
+          }
+        } else if(j.type === "prismatic") {
+          const alen = Math.hypot(j.axisX ?? 1, j.axisY ?? 0) || 1;
+          const ux = (j.axisX ?? 1) / alen;
+          const uy = (j.axisY ?? 0) / alen;
+          const px = -uy;
+          const py = ux;
+          const dx = (b.x + (j.anchorBX ?? 0)) - (a.x + (j.anchorAX ?? 0));
+          const dy = (b.y + (j.anchorBY ?? 0)) - (a.y + (j.anchorAY ?? 0));
+          const perp = dx * px + dy * py;
+          a.x += (px * perp / totalInv) * a.invMass;
+          a.y += (py * perp / totalInv) * a.invMass;
+          b.x -= (px * perp / totalInv) * b.invMass;
+          b.y -= (py * perp / totalInv) * b.invMass;
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const vPerp = rvx * px + rvy * py;
+          a.vx += (px * vPerp / totalInv) * a.invMass;
+          a.vy += (py * vPerp / totalInv) * a.invMass;
+          b.vx -= (px * vPerp / totalInv) * b.invMass;
+          b.vy -= (py * vPerp / totalInv) * b.invMass;
+          const along = dx * ux + dy * uy;
+          if(j.enableLimit) {
+            const lo = j.lowerLimit ?? 0;
+            const hi = j.upperLimit ?? 0;
+            if(along < lo || along > hi) {
+              const clampErr = along < lo ? along - lo : along - hi;
+              a.x += (ux * clampErr / totalInv) * a.invMass;
+              a.y += (uy * clampErr / totalInv) * a.invMass;
+              b.x -= (ux * clampErr / totalInv) * b.invMass;
+              b.y -= (uy * clampErr / totalInv) * b.invMass;
+            }
+          }
+          if(j.enableMotor && b.type === "dynamic") {
+            const spd = j.motorSpeed ?? 0;
+            b.vx = a.vx + ux * spd;
+            b.vy = a.vy + uy * spd;
+          }
+        } else if(j.type === "motor") {
+          const targetX = a.x + (j.anchorAX ?? 0);
+          const targetY = a.y + (j.anchorAY ?? 0);
+          const corr = j.correctionFactor ?? 0.3;
+          if(b.type === "dynamic") {
+            b.vx += (targetX - b.x) * corr / Math.max(1e-4, stepDt) * 0.25;
+            b.vy += (targetY - b.y) * corr / Math.max(1e-4, stepDt) * 0.25;
+            if(!b.fixedRotation) {
+              b.angularVelocity += ((a.angle + (j.angularOffset ?? 0)) - b.angle) * corr * 10;
+            }
+          }
+        }
+      }
     }
 
     for(let i = 0; i < n; i++) {
@@ -1450,9 +1797,112 @@ export class HeadlessPhysics2DBackend implements Physics2DBackend {
     return hits;
   }
 
+  clearBodyShapes(handle: number): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
+    b.hx = 0.001;
+    b.hy = 0.001;
+  }
+
+  addShape(handle: number, shape: ShapeDesc2D): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
+    const ox = Math.abs(shape.offsetX ?? 0);
+    const oy = Math.abs(shape.offsetY ?? 0);
+    let sx = 0.5;
+    let sy = 0.5;
+    if((shape.shapeKind === "polygon" || shape.shapeKind === "chain") && shape.points && shape.points.length >= 2) {
+      let maxX = 0.01;
+      let maxY = 0.01;
+      for(let i = 0; i + 1 < shape.points.length; i += 2) {
+        maxX = Math.max(maxX, Math.abs(shape.points[i]! + (shape.offsetX ?? 0)));
+        maxY = Math.max(maxY, Math.abs(shape.points[i + 1]! + (shape.offsetY ?? 0)));
+      }
+      sx = maxX;
+      sy = maxY;
+    } else {
+      const ext = computeExtents2D(shape.shapeKind, shape.p0, shape.p1);
+      sx = ext.hx + ox;
+      sy = ext.hy + oy;
+    }
+    b.hx = Math.max(b.hx, sx);
+    b.hy = Math.max(b.hy, sy);
+    b.friction = shape.friction;
+    b.restitution = shape.restitution;
+    b.isSensor = shape.isSensor;
+    b.categoryBits = shape.categoryBits >>> 0;
+    b.maskBits = shape.maskBits >>> 0;
+  }
+
+  createJoint(desc: JointBackendDesc2D): number {
+    const id = this.nextJointHandle++;
+    this.joints.set(id, desc);
+    return id;
+  }
+
+  destroyJoint(jointHandle: number): void {
+    this.joints.delete(jointHandle);
+  }
+
+  moveCharacter(options: MoveCharacterOptions2D): MoveCharacterResult2D {
+    const r = Math.max(0.01, options.radius);
+    const hh = Math.max(0, options.halfLength ?? 0);
+    const maskBits = (options.maskBits ?? 0xffffffff) >>> 0;
+    const exclude = options.excludeEntity;
+    const capHx = r;
+    const capHy = r + hh;
+
+    let px = options.x + options.dx;
+    let py = options.y + options.dy;
+    let collided = false;
+    let grounded = false;
+    let hitNormalX = 0;
+    let hitNormalY = 0;
+    let hitEntity: Entity | null = null;
+
+    const maxIters = Math.max(1, Math.min(8, options.maxIterations ?? 4));
+    for(let iter = 0; iter < maxIters; iter++) {
+      let resolvedAny = false;
+      for(let i = 0; i < this.bodyList.length; i++) {
+        const b = this.bodyList[i]!;
+        if(!b.enabled || b.isSensor) continue;
+        if((b.categoryBits & maskBits) === 0) continue;
+        if(exclude !== undefined && b.entity === exclude) continue;
+
+        const dx = px - b.x;
+        const dy = py - b.y;
+        const ox = capHx + b.hx - Math.abs(dx);
+        const oy = capHy + b.hy - Math.abs(dy);
+        if(ox > 0 && oy > 0) {
+          resolvedAny = true;
+          let nx = 0;
+          let ny = 0;
+          if(ox < oy) {
+            nx = dx < 0 ? -1 : 1;
+            px += nx * ox;
+          } else {
+            ny = dy < 0 ? -1 : 1;
+            py += ny * oy;
+          }
+          if(!collided || ny > 0.5) {
+            hitNormalX = nx;
+            hitNormalY = ny;
+            hitEntity = b.entity;
+          }
+          collided = true;
+          if(ny > 0.5) grounded = true;
+        }
+      }
+      if(!resolvedAny) break;
+    }
+
+    return { x: px, y: py, collided, grounded, hitNormalX, hitNormalY, hitEntity };
+  }
+
   destroy(): void {
     this.bodies.clear();
     this.bodyList.length = 0;
+    this.joints.clear();
     this.handleAlloc.clear();
     this.pairTracker.clear();
     this.batchQueue.length = 0;

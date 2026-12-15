@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createGame, FixedUpdate, read, Startup, system, Update } from "partsandpatterns/app";
+import { createGame, FixedUpdate, PostUpdate, read, Startup, system, Update } from "partsandpatterns/app";
 import { changed, Commands, mut, query, type Entity } from "partsandpatterns/ecs";
+import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
 import { Quat, Vec3 } from "partsandpatterns/math";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
 import { runNativePhysicsScript } from "../../physics-shared/test/native-runner.ts";
@@ -361,7 +362,7 @@ describe("@partsandpatterns/physics-3d", () => {
       capacityOverflowThrewAndRecycled: boolean,
       worldsCreatedAndDestroyed: number
     }>(`
-import { createGame, FixedUpdate, read, Startup, system, Update } from "partsandpatterns/app";
+import { createGame, FixedUpdate, PostUpdate, read, Startup, system, Update } from "partsandpatterns/app";
 import { changed, Commands, mut, query } from "partsandpatterns/ecs";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
@@ -1335,5 +1336,325 @@ console.log(JSON.stringify({
     expect(native.allHitOrdered).toBe(true);
     expect(native.castHitOk).toBe(true);
     expect(native.aabbCount).toBe(3);
+  });
+
+  it("supports standalone static colliders, convexHull/trimesh/heightfield/compounds, joints, character mover, and debug draw with native-vs-headless parity (#17)", async () => {
+    interface Phase2Result3D {
+      readonly backend: string,
+      readonly standaloneLandedY: number,
+      readonly hullLandedY: number,
+      readonly trimeshLandedY: number,
+      readonly hfLandedY: number,
+      readonly compoundLandedY: number,
+      readonly distanceDist: number,
+      readonly weldGap: number,
+      readonly prismaticY: number,
+      readonly prismaticMovedX: number,
+      readonly revoluteSpin: number,
+      readonly motorMovedX: number,
+      readonly moverGrounded: boolean,
+      readonly moverCollided: boolean,
+      readonly moverY: number,
+      readonly debugSegments: number
+    }
+
+    function runHeadless(): Phase2Result3D {
+      const game = createGame()
+        .use(DiagnosticsFeature)
+        .use(TransformFeature)
+        .use(new Physics3DFeature({ gravity: [0, -20, 0], forceHeadless: true, interpolate: false, debugDraw: true }));
+      let debugSegments = 0;
+      game.addSystem(
+        PostUpdate,
+        system({ gizmos: Gizmos }, ({ gizmos }) => {
+          if(gizmos.segmentCount > debugSegments) debugSegments = gizmos.segmentCount;
+        })
+      );
+      game.start();
+      const spatial = game.world.requireResource(SpatialQuery3D);
+
+      // 1. Standalone static collider (NO RigidBody3D) catches a falling box
+      game.world.spawn(
+        Transform.fromXYZ(0, 0, 0),
+        Collider3D({ shape: "box", p0: 5, p1: 0.5, p2: 5 })
+      );
+      const boxOnStatic = game.world.spawn(
+        Transform.fromXYZ(0, 2, 0),
+        RigidBody3D({ type: "dynamic" }),
+        Collider3D({ shape: "box", p0: 0.5, p1: 0.5, p2: 0.5, density: 1 })
+      );
+
+      // 2. ConvexHull shape (octahedron / pyramid)
+      const hullVerts = new Float32Array([-1.5, -0.5, -1.5, 1.5, -0.5, -1.5, 1.5, -0.5, 1.5, -1.5, -0.5, 1.5, -1.5, 0.5, -1.5, 1.5, 0.5, -1.5, 1.5, 0.5, 1.5, -1.5, 0.5, 1.5]);
+      game.world.spawn(
+        Transform.fromXYZ(20, 0, 0),
+        Collider3D({ shape: "convexHull", vertices: hullVerts })
+      );
+      const hullDyn = game.world.spawn(
+        Transform.fromXYZ(20, 2, 0),
+        RigidBody3D({ type: "dynamic" }),
+        Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+      );
+
+      // 3. TriMesh static floor
+      const meshVerts = new Float32Array([-4, 0, -4, 4, 0, -4, 4, 0, 4, -4, 0, 4]);
+      const meshIndices = new Uint32Array([0, 2, 1, 0, 3, 2]);
+      game.world.spawn(
+        Transform.fromXYZ(40, 0, 0),
+        Collider3D({ shape: "trimesh", vertices: meshVerts, indices: meshIndices })
+      );
+      const meshDyn = game.world.spawn(
+        Transform.fromXYZ(40, 2, 0),
+        RigidBody3D({ type: "dynamic" }),
+        Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+      );
+
+      // 4. Heightfield terrain
+      const heights = new Float32Array(16);
+      heights.fill(0.0);
+      game.world.spawn(
+        Transform.fromXYZ(60, 0, 0),
+        Collider3D({ shape: "heightfield", heights, countX: 4, countZ: 4, p0: 2, p1: 1, p2: 2 })
+      );
+      const hfDyn = game.world.spawn(
+        Transform.fromXYZ(63, 2, 3),
+        RigidBody3D({ type: "dynamic" }),
+        Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+      );
+
+      // 5. Compound + offset shape
+      game.world.spawn(
+        Transform.fromXYZ(80, 0, 0),
+        Collider3D({
+          shape: "box",
+          p0: 2,
+          p1: 0.5,
+          p2: 2,
+          shapes: [{ shape: "box", p0: 0.5, p1: 1, p2: 0.5, offsetX: 2, offsetY: 0.5, offsetZ: 0 }]
+        })
+      );
+      const compDyn = game.world.spawn(
+        Transform.fromXYZ(80, 2, 0),
+        RigidBody3D({ type: "dynamic" }),
+        Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+      );
+
+      // 6. Joints: distance, weld, prismatic, revolute, motor
+      const distA = game.world.spawn(Transform.fromXYZ(100, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+      const distB = game.world.spawn(Transform.fromXYZ(100, 3, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+      spatial.createJoint({ type: "distance", bodyA: distA, bodyB: distB, length: 2.0 });
+
+      const weldA = game.world.spawn(Transform.fromXYZ(115, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+      const weldB = game.world.spawn(Transform.fromXYZ(116, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+      spatial.createJoint({ type: "weld", bodyA: weldA, bodyB: weldB, anchorA: [1, 0, 0], anchorB: [0, 0, 0] });
+
+      const prisA = game.world.spawn(Transform.fromXYZ(130, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+      const prisB = game.world.spawn(Transform.fromXYZ(130, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+      spatial.createJoint({ type: "prismatic", bodyA: prisA, bodyB: prisB, axis: [1, 0, 0], enableMotor: true, motorSpeed: 4, maxMotorForce: 500, enableLimit: true, lowerLimit: -2, upperLimit: 3 });
+
+      const revA = game.world.spawn(Transform.fromXYZ(145, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+      const revB = game.world.spawn(Transform.fromXYZ(145, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+      spatial.createJoint({ type: "revolute", bodyA: revA, bodyB: revB, axis: [0, 1, 0], enableMotor: true, motorSpeed: 5, maxMotorTorque: 500 });
+
+      const motA = game.world.spawn(Transform.fromXYZ(160, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+      const motB = game.world.spawn(Transform.fromXYZ(160, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+      const motJ = spatial.createJoint({ type: "motor", bodyA: motA, bodyB: motB, anchorA: [4, 0, 0], maxMotorForce: 500, maxMotorTorque: 500 });
+
+      for(let i = 0; i < 45; i++) game.frame(1 / 60);
+      spatial.destroyJoint(motJ);
+
+      // 7. Character mover sliding onto standalone floor
+      const moveRes = spatial.moveCharacter({ x: 3.0, y: 1.5, z: 0, radius: 0.4, halfLength: 0.3, dx: 0.5, dy: -0.6, dz: 0.2 });
+
+      const pDistA = game.world.get(distA, Transform)!.position;
+      const pDistB = game.world.get(distB, Transform)!.position;
+      const pWeldB = game.world.get(weldB, Transform)!.position;
+      const pPrisB = game.world.get(prisB, Transform)!.position;
+      const avRevB = game.world.get(revB, AngularVelocity3D)!.value;
+      const pMotB = game.world.get(motB, Transform)!.position;
+
+      const result: Phase2Result3D = {
+        backend: spatial.backendName,
+        standaloneLandedY: game.world.get(boxOnStatic, Transform)!.position.y,
+        hullLandedY: game.world.get(hullDyn, Transform)!.position.y,
+        trimeshLandedY: game.world.get(meshDyn, Transform)!.position.y,
+        hfLandedY: game.world.get(hfDyn, Transform)!.position.y,
+        compoundLandedY: game.world.get(compDyn, Transform)!.position.y,
+        distanceDist: Math.hypot(pDistB.x - pDistA.x, pDistB.y - pDistA.y, pDistB.z - pDistA.z),
+        weldGap: Math.hypot(pWeldB.x - 116, pWeldB.y - 5, pWeldB.z),
+        prismaticY: pPrisB.y,
+        prismaticMovedX: pPrisB.x - 130,
+        revoluteSpin: Math.hypot(avRevB.x, avRevB.y, avRevB.z),
+        motorMovedX: pMotB.x - 160,
+        moverGrounded: moveRes.grounded,
+        moverCollided: moveRes.collided,
+        moverY: moveRes.y,
+        debugSegments
+      };
+      game.destroy();
+      return result;
+    }
+
+    const headless = runHeadless();
+    expect(headless.backend).toBe("headless");
+    expect(headless.standaloneLandedY).toBeGreaterThan(0.5);
+    expect(headless.standaloneLandedY).toBeLessThan(1.5);
+    expect(headless.hullLandedY).toBeGreaterThan(0.4);
+    expect(headless.trimeshLandedY).toBeGreaterThan(0.0);
+    expect(headless.hfLandedY).toBeGreaterThan(0.0);
+    expect(headless.compoundLandedY).toBeGreaterThan(0.5);
+    expect(headless.distanceDist).toBeCloseTo(2.0, 1);
+    expect(headless.weldGap).toBeLessThan(0.2);
+    expect(headless.prismaticY).toBeCloseTo(5.0, 1);
+    expect(headless.prismaticMovedX).toBeGreaterThan(0.5);
+    expect(headless.revoluteSpin).toBeGreaterThan(0.5);
+    expect(headless.motorMovedX).toBeGreaterThan(0.5);
+    expect(headless.moverCollided).toBe(true);
+    expect(headless.moverGrounded).toBe(true);
+    expect(headless.moverY).toBeGreaterThan(0.9);
+    expect(headless.debugSegments).toBeGreaterThan(20);
+
+    // Run identical scenario on real native Box3D plugin!
+    const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)));
+    const native = await runNativePhysicsScript<Phase2Result3D>(pkgDir, "3d", `
+import { createGame, PostUpdate, system } from "partsandpatterns/app";
+import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { AngularVelocity3D, Collider3D, Physics3DFeature, RigidBody3D, SpatialQuery3D } from "@partsandpatterns/physics-3d";
+
+const game = createGame()
+  .use(DiagnosticsFeature)
+  .use(TransformFeature)
+  .use(new Physics3DFeature({ gravity: [0, -20, 0], interpolate: false, debugDraw: true }));
+let debugSegments = 0;
+game.addSystem(
+  PostUpdate,
+  system({ gizmos: Gizmos }, ({ gizmos }) => {
+    if(gizmos.segmentCount > debugSegments) debugSegments = gizmos.segmentCount;
+  })
+);
+game.start();
+const spatial = game.world.requireResource(SpatialQuery3D);
+
+game.world.spawn(Transform.fromXYZ(0, 0, 0), Collider3D({ shape: "box", p0: 5, p1: 0.5, p2: 5 }));
+const boxOnStatic = game.world.spawn(
+  Transform.fromXYZ(0, 2, 0),
+  RigidBody3D({ type: "dynamic" }),
+  Collider3D({ shape: "box", p0: 0.5, p1: 0.5, p2: 0.5, density: 1 })
+);
+
+const hullVerts = new Float32Array([
+  -1.5, -0.5, -1.5, 1.5, -0.5, -1.5, 1.5, -0.5, 1.5, -1.5, -0.5, 1.5,
+  -1.5, 0.5, -1.5, 1.5, 0.5, -1.5, 1.5, 0.5, 1.5, -1.5, 0.5, 1.5
+]);
+game.world.spawn(Transform.fromXYZ(20, 0, 0), Collider3D({ shape: "convexHull", vertices: hullVerts }));
+const hullDyn = game.world.spawn(
+  Transform.fromXYZ(20, 2, 0),
+  RigidBody3D({ type: "dynamic" }),
+  Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+);
+
+const meshVerts = new Float32Array([-4, 0, -4, 4, 0, -4, 4, 0, 4, -4, 0, 4]);
+const meshIndices = new Uint32Array([0, 2, 1, 0, 3, 2]);
+game.world.spawn(Transform.fromXYZ(40, 0, 0), Collider3D({ shape: "trimesh", vertices: meshVerts, indices: meshIndices }));
+const meshDyn = game.world.spawn(
+  Transform.fromXYZ(40, 2, 0),
+  RigidBody3D({ type: "dynamic" }),
+  Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+);
+
+const heights = new Float32Array(16);
+heights.fill(0.0);
+game.world.spawn(Transform.fromXYZ(60, 0, 0), Collider3D({ shape: "heightfield", heights, countX: 4, countZ: 4, p0: 2, p1: 1, p2: 2 }));
+const hfDyn = game.world.spawn(
+  Transform.fromXYZ(63, 2, 3),
+  RigidBody3D({ type: "dynamic" }),
+  Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+);
+
+game.world.spawn(
+  Transform.fromXYZ(80, 0, 0),
+  Collider3D({
+    shape: "box",
+    p0: 2,
+    p1: 0.5,
+    p2: 2,
+    shapes: [{ shape: "box", p0: 0.5, p1: 1, p2: 0.5, offsetX: 2, offsetY: 0.5, offsetZ: 0 }]
+  })
+);
+const compDyn = game.world.spawn(
+  Transform.fromXYZ(80, 2, 0),
+  RigidBody3D({ type: "dynamic" }),
+  Collider3D({ shape: "box", p0: 0.4, p1: 0.4, p2: 0.4, density: 1 })
+);
+
+const distA = game.world.spawn(Transform.fromXYZ(100, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+const distB = game.world.spawn(Transform.fromXYZ(100, 3, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+spatial.createJoint({ type: "distance", bodyA: distA, bodyB: distB, length: 2.0 });
+
+const weldA = game.world.spawn(Transform.fromXYZ(115, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+const weldB = game.world.spawn(Transform.fromXYZ(116, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+spatial.createJoint({ type: "weld", bodyA: weldA, bodyB: weldB, anchorA: [1, 0, 0], anchorB: [0, 0, 0] });
+
+const prisA = game.world.spawn(Transform.fromXYZ(130, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+const prisB = game.world.spawn(Transform.fromXYZ(130, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+spatial.createJoint({ type: "prismatic", bodyA: prisA, bodyB: prisB, axis: [1, 0, 0], enableMotor: true, motorSpeed: 4, maxMotorForce: 500, enableLimit: true, lowerLimit: -2, upperLimit: 3 });
+
+const revA = game.world.spawn(Transform.fromXYZ(145, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+const revB = game.world.spawn(Transform.fromXYZ(145, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+spatial.createJoint({ type: "revolute", bodyA: revA, bodyB: revB, axis: [0, 1, 0], enableMotor: true, motorSpeed: 5, maxMotorTorque: 500 });
+
+const motA = game.world.spawn(Transform.fromXYZ(160, 5, 0), RigidBody3D({ type: "static" }), Collider3D({ shape: "box", p0: 0.2, p1: 0.2, p2: 0.2 }));
+const motB = game.world.spawn(Transform.fromXYZ(160, 5, 0), RigidBody3D({ type: "dynamic" }), Collider3D({ shape: "box", p0: 0.3, p1: 0.3, p2: 0.3, density: 1 }));
+const motJ = spatial.createJoint({ type: "motor", bodyA: motA, bodyB: motB, anchorA: [4, 0, 0], maxMotorForce: 500, maxMotorTorque: 500 });
+
+for(let i = 0; i < 45; i++) game.frame(1 / 60);
+spatial.destroyJoint(motJ);
+
+const moveRes = spatial.moveCharacter({ x: 3.0, y: 1.5, z: 0, radius: 0.4, halfLength: 0.3, dx: 0.5, dy: -0.6, dz: 0.2 });
+
+const pDistA = game.world.get(distA, Transform)!.position;
+const pDistB = game.world.get(distB, Transform)!.position;
+const pWeldB = game.world.get(weldB, Transform)!.position;
+const pPrisB = game.world.get(prisB, Transform)!.position;
+const avRevB = game.world.get(revB, AngularVelocity3D)!.value;
+const pMotB = game.world.get(motB, Transform)!.position;
+
+console.log(JSON.stringify({
+  backend: spatial.backendName,
+  standaloneLandedY: game.world.get(boxOnStatic, Transform)!.position.y,
+  hullLandedY: game.world.get(hullDyn, Transform)!.position.y,
+  trimeshLandedY: game.world.get(meshDyn, Transform)!.position.y,
+  hfLandedY: game.world.get(hfDyn, Transform)!.position.y,
+  compoundLandedY: game.world.get(compDyn, Transform)!.position.y,
+  distanceDist: Math.hypot(pDistB.x - pDistA.x, pDistB.y - pDistA.y, pDistB.z - pDistA.z),
+  weldGap: Math.hypot(pWeldB.x - 116, pWeldB.y - 5, pWeldB.z),
+  prismaticY: pPrisB.y,
+  prismaticMovedX: pPrisB.x - 130,
+  revoluteSpin: Math.hypot(avRevB.x, avRevB.y, avRevB.z),
+  motorMovedX: pMotB.x - 160,
+  moverGrounded: moveRes.grounded,
+  moverCollided: moveRes.collided,
+  moverY: moveRes.y,
+  debugSegments
+}));
+`);
+    expect(native.backend).toBe("box3d");
+    expect(native.standaloneLandedY).toBeGreaterThan(0.5);
+    expect(native.standaloneLandedY).toBeLessThan(1.5);
+    expect(native.hullLandedY).toBeGreaterThan(0.4);
+    expect(native.trimeshLandedY).toBeGreaterThan(0.0);
+    expect(native.hfLandedY).toBeGreaterThan(0.0);
+    expect(native.compoundLandedY).toBeGreaterThan(0.5);
+    expect(native.distanceDist).toBeCloseTo(2.0, 1);
+    expect(native.weldGap).toBeLessThan(0.2);
+    expect(native.prismaticY).toBeCloseTo(5.0, 1);
+    expect(native.prismaticMovedX).toBeGreaterThan(0.5);
+    expect(native.revoluteSpin).toBeGreaterThan(0.5);
+    expect(native.motorMovedX).toBeGreaterThan(0.5);
+    expect(native.moverCollided).toBe(true);
+    expect(native.moverGrounded).toBe(true);
+    expect(native.moverY).toBeGreaterThan(0.9);
+    expect(native.debugSegments).toBeGreaterThan(20);
   });
 });
