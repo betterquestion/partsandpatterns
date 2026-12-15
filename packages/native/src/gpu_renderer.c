@@ -1717,7 +1717,9 @@ static void render_ui_in_pass(
     GpuTexSlot *tex_slot = b->tex_id != 0 ? find_tex_slot(b->tex_id, false) : NULL;
     SDL_GPUTexture *bound_tex = (tex_slot && tex_slot->texture) ? tex_slot->texture : g_gpu.white_texture;
     if (bound_tex) {
-      SDL_GPUTextureSamplerBinding binding = { bound_tex, g_gpu.nearest_sampler };
+      // Use nearest filtering for the legacy 5x7 bitmap fallback (0xfffffffd) and linear filtering for TTF text/images.
+      SDL_GPUSampler *ui_sampler = b->tex_id == 0xfffffffdu ? g_gpu.nearest_sampler : g_gpu.clamp_sampler;
+      SDL_GPUTextureSamplerBinding binding = { bound_tex, ui_sampler };
       SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
     }
     SDL_DrawGPUPrimitives(pass, b->vertex_count, 1, b->vertex_offset, 0);

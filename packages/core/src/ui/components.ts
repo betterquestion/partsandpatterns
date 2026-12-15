@@ -10,6 +10,7 @@ import {
   type Entity
 } from "../ecs/index.ts";
 import type { TextureData } from "../render/index.ts";
+import type { FontData, UiFontStyle, UiVerticalAlign } from "./font.ts";
 
 export type UiVal = number | "auto" | `${number}%`;
 export type UiDisplay = "flex" | "none";
@@ -96,9 +97,12 @@ export const UiImage = Component.Struct("UiImage", {
 
 export const UiText = Component.Struct("UiText", {
   text: managed<string>(() => ""),
+  font: handle<FontData>(),
   fontSize: f32(16),
+  fontStyle: managed<UiFontStyle>(() => "normal"),
   color: color(1, 1, 1, 1),
   align: managed<UiTextAlign>(() => "left"),
+  verticalAlign: managed<UiVerticalAlign>(() => "center"),
   wrap: bool(false)
 });
 

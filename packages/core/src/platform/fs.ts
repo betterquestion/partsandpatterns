@@ -441,6 +441,60 @@ export interface NativeHostGltfBinding {
   ): NativeHostGltfParsedScene
 }
 
+export interface NativeHostFontInfo {
+  readonly familyName: string,
+  readonly styleName: string,
+  readonly hasHarfBuzz: boolean
+}
+
+export interface NativeHostFontMetrics {
+  readonly ascent: number,
+  readonly descent: number,
+  readonly height: number,
+  readonly lineSkip: number
+}
+
+export interface NativeHostTextMeasure {
+  readonly width: number,
+  readonly height: number,
+  readonly ascent: number,
+  readonly descent: number,
+  readonly lineSkip: number
+}
+
+export interface NativeHostTextRaster {
+  readonly width: number,
+  readonly height: number,
+  readonly logicalWidth: number,
+  readonly logicalHeight: number,
+  readonly pixels: Uint8Array
+}
+
+export interface NativeHostFontBinding {
+  isAvailable(): boolean,
+  hasHarfBuzz(): boolean,
+  loadFont(fontId: number, bytes: Uint8Array): NativeHostFontInfo,
+  freeFont(fontId: number): boolean,
+  getMetrics(fontId: number, fontSize: number, dpiScale?: number, style?: number): NativeHostFontMetrics | null,
+  measureText(
+    fontId: number,
+    text: string,
+    fontSize: number,
+    dpiScale?: number,
+    style?: number,
+    wrapWidth?: number
+  ): NativeHostTextMeasure | null,
+  renderText(
+    fontId: number,
+    text: string,
+    fontSize: number,
+    dpiScale?: number,
+    style?: number,
+    align?: number,
+    wrapWidth?: number
+  ): NativeHostTextRaster
+}
+
 export interface NativeHostAudioBinding {
   isAvailable(): boolean,
   freeClip?(clipId: number): boolean,
@@ -474,6 +528,7 @@ export interface NativeHostGlobal {
   readonly http?: NativeHostHttpBinding,
   readonly gpu?: NativeHostGpuBinding,
   readonly image?: NativeHostImageBinding,
+  readonly font?: NativeHostFontBinding,
   readonly gltf?: NativeHostGltfBinding,
   readonly extractMeshes?: (count: number, casters: boolean, matrices: Float32Array, bounds: Float32Array, planes: Float32Array, visible: Uint8Array, rows: Uint32Array, cameraLayers: Uint32Array) => number,
   readonly audio?: NativeHostAudioBinding,

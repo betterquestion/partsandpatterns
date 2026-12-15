@@ -1,5 +1,44 @@
+import { defineAssetType } from "../assets/index.ts";
+import type { Handle } from "../ecs/index.ts";
 import type { Color } from "../math/index.ts";
 import type { TextureData } from "../render/index.ts";
+
+export interface FontData {
+  readonly bytes: Uint8Array,
+  readonly familyName?: string,
+  readonly styleName?: string
+}
+
+export const Font = defineAssetType<FontData>("Font");
+
+export type UiFontStyle = "normal" | "bold" | "italic" | "bold-italic";
+export type UiVerticalAlign = "top" | "center" | "bottom";
+
+export function fontStyleToFlags(style: UiFontStyle): number {
+  switch(style) {
+    case "bold": return 1;
+    case "italic": return 2;
+    case "bold-italic": return 3;
+    default: return 0;
+  }
+}
+
+export function textAlignToNative(align: "left" | "center" | "right"): number {
+  switch(align) {
+    case "center": return 1;
+    case "right": return 2;
+    default: return 0;
+  }
+}
+
+export type UiTextMeasurer = (
+  text: string,
+  fontSize: number,
+  wrap: boolean,
+  maxWidth: number | undefined,
+  fontHandle: Handle<FontData>,
+  fontStyle: UiFontStyle
+) => { width: number, height: number };
 
 // Compact 5x7 ASCII bitmap font (printable characters 32..126)
 // Each glyph is 7 rows of 5-bit masks (MSB = leftmost pixel).
@@ -358,7 +397,8 @@ export function emitUiTextQuadsRGBA(
   b: number,
   a: number,
   wrap = false,
-  clip?: UiClipRect
+  clip?: UiClipRect,
+  verticalAlign: UiVerticalAlign = "center"
 ): void {
   const len = text.length;
   if(len === 0) return;
@@ -371,7 +411,9 @@ export function emitUiTextQuadsRGBA(
   // Fast path for unwrapped single-line text (avoids split() allocation)
   const firstNl = text.indexOf("\n");
   if(!wrap && firstNl === -1) {
-    const startY = boxY + Math.max(0, (boxH - lineH) * 0.5);
+    let startY = boxY;
+    if(verticalAlign === "center") startY = boxY + Math.max(0, (boxH - lineH) * 0.5);
+    else if(verticalAlign === "bottom") startY = boxY + Math.max(0, boxH - lineH);
     const lineW = len * charW;
     let cursorX = boxX;
     if(align === "center") cursorX = boxX + (boxW - lineW) * 0.5;
@@ -397,7 +439,9 @@ export function emitUiTextQuadsRGBA(
 
   const lines = layoutUiTextLines(text, fontSize, wrap, wrap ? boxW : undefined);
   const totalH = lines.length * lineH;
-  const startY = boxY + Math.max(0, (boxH - totalH) * 0.5);
+  let startY = boxY;
+  if(verticalAlign === "center") startY = boxY + Math.max(0, (boxH - totalH) * 0.5);
+  else if(verticalAlign === "bottom") startY = boxY + Math.max(0, boxH - totalH);
 
   for(let li = 0; li < lines.length; li++) {
     const line = lines[li]!;
