@@ -1,6 +1,6 @@
 import { defineSystemSet, Feature, system, Update, type Game } from "../app/index.ts";
-import { mut, query, type Entity } from "../ecs/index.ts";
-import { Sprite } from "../render/index.ts";
+import { mut, optional, query, type Entity } from "../ecs/index.ts";
+import { Skin, Sprite } from "../render/index.ts";
 import { Time } from "../time/index.ts";
 import { Transform, TransformFeature } from "../transform/index.ts";
 import {
@@ -183,10 +183,14 @@ function createStepAnimations3DSystem() {
   return system(
     {
       time: Time,
-      players: query({ tf: mut(Transform), player: mut(AnimationPlayer3D) })
+      players: query({ tf: mut(Transform), player: mut(AnimationPlayer3D), skin: optional(mut(Skin)) })
     },
     ({ time, players }) => {
-      for(const [entity, { tf, player }] of players) {
+      for(const [entity, { tf, player, skin }] of players) {
+        if(skin) {
+          const matrices = player.skeleton && player.clip ? player.pose?.skinMatrices ?? null : null;
+          if(skin.matrices !== matrices) skin.matrices = matrices;
+        }
         const clip = player.clip;
         if(!clip) continue;
 
@@ -242,6 +246,7 @@ function createStepAnimations3DSystem() {
             player.pose = pose;
           }
           evaluateSkeletonPose(skeleton, clip, curTime, pose);
+          if(skin) skin.matrices = pose.skinMatrices;
         }
 
         // Apply non-skeletal channels targeting the entity's own Transform (targetJoint === -1)

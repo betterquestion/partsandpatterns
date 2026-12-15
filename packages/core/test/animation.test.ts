@@ -18,7 +18,7 @@ import {
 import { createGame, fiber, Fibers, FixedUpdate, Startup, system, Update } from "../src/app/index.ts";
 import { changed, Commands, mut, query, type Entity } from "../src/ecs/index.ts";
 import { Aabb3D, Color, Mat4, Quat, Vec3 } from "../src/math/index.ts";
-import { Sprite } from "../src/render/index.ts";
+import { Skin, Sprite } from "../src/render/index.ts";
 import { Time } from "../src/time/index.ts";
 import { Transform, TransformFeature, TransformStats } from "../src/transform/index.ts";
 
@@ -324,25 +324,31 @@ describe("partsandpatterns/animation", () => {
       .use(TransformFeature)
       .use(AnimationFeature)
       .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
-        entity = commands.spawn(AnimationPlayer3D({ clip, skeleton: oneJointSkeleton }));
+        entity = commands.spawn(Skin(), AnimationPlayer3D({ clip, skeleton: oneJointSkeleton }));
       }))
       .start();
 
     game.frame(0.016);
     const player = game.world.get(entity, AnimationPlayer3D)!;
     expect(player.pose!.worldJointMatrices.length).toBe(16);
+    expect(game.world.get(entity, Skin)!.matrices).toBe(player.pose!.skinMatrices);
 
     // Swap to 3-joint skeleton (larger)
     player.skeleton = unsortedSkeleton;
     game.frame(0.016);
     expect(player.pose!.worldJointMatrices.length).toBe(48);
+    expect(game.world.get(entity, Skin)!.matrices).toBe(player.pose!.skinMatrices);
     expect(new Mat4(player.pose!.worldJointMatrices.subarray(16, 32)).transformPoint([0, 0, 0]).equals([5, 0, 0], 1e-4)).toBe(true);
 
     // Swap back to 1-joint skeleton (smaller)
     player.skeleton = oneJointSkeleton;
     game.frame(0.016);
     expect(player.pose!.worldJointMatrices.length).toBe(16);
+    expect(game.world.get(entity, Skin)!.matrices).toBe(player.pose!.skinMatrices);
     expect(new Mat4(player.pose!.worldJointMatrices.subarray(0, 16)).transformPoint([0, 0, 0]).equals([7, 8, 9], 1e-4)).toBe(true);
+    player.skeleton = null;
+    game.frame(0.016);
+    expect(game.world.get(entity, Skin)!.matrices).toBeNull();
   });
 
   it("supports negative speed in SpriteAnimation and avoids unnecessary Sprite/Transform dirtying", () => {

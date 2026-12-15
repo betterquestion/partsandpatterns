@@ -65,6 +65,7 @@ typedef uint32_t SDL_GPUTextureUsageFlags;
 #define SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ (1u << 2)
 
 typedef uint32_t SDL_GPUBufferUsageFlags;
+#define SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ (1u << 4)
 #define SDL_GPU_BUFFERUSAGE_VERTEX (1u << 0)
 #define SDL_GPU_BUFFERUSAGE_INDEX (1u << 1)
 
@@ -151,6 +152,7 @@ typedef struct SDL_GPUShaderCreateInfo {
   SDL_GPUShaderFormat format;
   SDL_GPUShaderStage stage;
   uint32_t num_uniform_buffers;
+  uint32_t num_storage_buffers;
   uint32_t num_samplers;
 } SDL_GPUShaderCreateInfo;
 
@@ -331,6 +333,7 @@ void SDL_BindGPUGraphicsPipeline(SDL_GPURenderPass *render_pass, SDL_GPUGraphics
 void SDL_PushGPUVertexUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length);
 void SDL_PushGPUFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length);
 void SDL_BindGPUFragmentSamplers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUTextureSamplerBinding *bindings, uint32_t num_bindings);
+void SDL_BindGPUVertexStorageBuffers(SDL_GPURenderPass *, uint32_t, SDL_GPUBuffer *const *, uint32_t);
 void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings);
 void SDL_BindGPUIndexBuffer(SDL_GPURenderPass *render_pass, const SDL_GPUBufferBinding *binding, SDL_GPUIndexElementSize index_element_size);
 void SDL_DrawGPUIndexedPrimitives(SDL_GPURenderPass *render_pass, uint32_t num_indices, uint32_t num_instances, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance);

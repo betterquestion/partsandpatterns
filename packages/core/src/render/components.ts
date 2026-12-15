@@ -290,6 +290,11 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
   return components;
 }
 
+/** Attach to a mesh with four joint influences per vertex. AnimationFeature supplies the pose. */
+export const Skin = Component.Struct("Skin", {
+  matrices: managed<Float32Array | null>(() => null)
+});
+
 export const MeshMaterial = Component.Struct("MeshMaterial", {
   material: handle<StandardMaterialData>()
 });

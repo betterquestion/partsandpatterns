@@ -348,6 +348,10 @@ void SDL_BindGPUFragmentSamplers(SDL_GPURenderPass *render_pass, uint32_t first_
     assert(bindings[i].texture && bindings[i].sampler);
   }
 }
+void SDL_BindGPUVertexStorageBuffers(SDL_GPURenderPass *pass, uint32_t first, SDL_GPUBuffer *const *buffers, uint32_t count) {
+  assert(pass && !first && count == 2 && buffers[0] && buffers[1]);
+}
+
 void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings) {
   (void)first_slot;
   assert(render_pass != NULL && bindings != NULL && num_bindings > 0);
@@ -642,6 +646,34 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   float mat16[PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS] = {
     1, 1, 1, 1,  0, 0, 0, 0,  0.5f, 0, 0, 0,  0, 0, 1, 1
   };
+
+  float influences[24] = {0};
+  for (int i = 0; i < 3; i++) influences[i * 8 + 4] = 1;
+  influences[0] = 1;
+  assert(parts_and_patterns_gpu_upload_skinned(101, verts, 24, indices, 3, influences));
+  GpuMeshSlot *rig = find_mesh_slot(101, false);
+  SDL_GPUBuffer *old_skin = rig->skin;
+  assert(old_skin && rig->required_joints == 2);
+  g_mock.fail_create_buffer_at = 3;
+  assert(!parts_and_patterns_gpu_upload_skinned(101, verts, 24, indices, 3, influences));
+  reset_faults();
+  influences[4] = -1;
+  assert(!parts_and_patterns_gpu_upload_skinned(101, verts, 24, indices, 3, influences));
+  assert(rig->skin == old_skin);
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  float pose[32] = {0};
+  assert(!parts_and_patterns_gpu_draw_skinned(101, identity16, mat16, 16, 0, false, 0, pose, 16));
+  assert(!parts_and_patterns_gpu_draw_skinned(101, identity16, mat16, 16, 0, false, 0, pose, 31));
+  for (int i = 0; i < 100; i++) {
+    pose[28] = (float)i;
+    assert(parts_and_patterns_gpu_draw_skinned(101, identity16, mat16, 16, 0, false, 0, pose, 32));
+  }
+  assert(g_gpu.draws[99].joint_start == 198 && g_gpu.joint_data[32 + 28] == 1);
+  reset_frame_counters();
+  parts_and_patterns_gpu_end_frame();
+  assert(g_mock.draw_indexed_calls == 1 && g_mock.instances == 100 && !g_gpu.joint_bytes);
+  assert(parts_and_patterns_gpu_upload_mesh(101, verts, 24, indices, 3) && !rig->skin);
+  assert(parts_and_patterns_gpu_delete_mesh(101));
 
   // Vary tint and atlas coordinates, split on material changes and preserve order.
   assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));

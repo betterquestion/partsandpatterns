@@ -58,7 +58,17 @@ struct MaterialUniforms {
 @group(3) @binding(0) var<uniform> u_lights: LightUniforms;
 @group(3) @binding(1) var<uniform> u_material: MaterialUniforms;
 
+struct Influence {
+  joints: vec4<f32>,
+  weights: vec4<f32>,
+};
+
+@group(0) @binding(0) var<storage, read> palette: array<mat4x4<f32>>;
+@group(0) @binding(1) var<storage, read> influences: array<Influence>;
+
 struct VertexInput {
+  @builtin(vertex_index) vertex: u32,
+  @location(9) skin: vec4<f32>,
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
   @location(2) uv: vec2<f32>,
@@ -90,6 +100,20 @@ fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
+  var position = in.position;
+  var normal = in.normal;
+  if (in.skin.y > 0.0) {
+    let influence = influences[in.vertex];
+    var blend = mat4x4<f32>();
+    for (var i = 0u; i < 4u; i++) {
+      let weight = influence.weights[i];
+      if (weight > 0.0 && influence.joints[i] < in.skin.y) {
+        blend += palette[u32(in.skin.x) + u32(influence.joints[i])] * weight;
+      }
+    }
+    position = (blend * vec4<f32>(in.position, 1.0)).xyz;
+    normal = safe_normalize((blend * vec4<f32>(in.normal, 0.0)).xyz, in.normal);
+  }
   let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
   var out: VertexOutput;
   out.tint = in.tint;
@@ -100,7 +124,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_pos = out.clip_position.xyz;
     return out;
   }
-  let world = model * vec4<f32>(in.position, 1.0);
+  let world = model * vec4<f32>(position, 1.0);
   out.clip_position = u_frame.view_proj * world;
   out.world_pos = world.xyz;
   let c0 = model[0].xyz;
@@ -112,7 +136,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
   let det = dot(c0, cof0);
   let det_sign = select(1.0, -1.0, det < 0.0);
   let normal_mat = mat3x3<f32>(cof0, cof1, cof2);
-  let normal_world = (normal_mat * in.normal) * det_sign;
+  let normal_world = (normal_mat * normal) * det_sign;
   out.world_normal = safe_normalize(normal_world, vec3<f32>(0.0, 1.0, 0.0));
   out.uv = in.uv;
   return out;

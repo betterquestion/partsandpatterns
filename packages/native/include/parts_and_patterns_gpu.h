@@ -25,6 +25,9 @@ bool parts_and_patterns_gpu_is_available(void);
 
 bool parts_and_patterns_gpu_begin_uploads(void);
 bool parts_and_patterns_gpu_end_uploads(bool commit);
+bool parts_and_patterns_gpu_upload_skinned(uint32_t id, const float *v, size_t n, const uint32_t *indices, size_t count, const float *skin);
+bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length);
 bool parts_and_patterns_gpu_upload_mesh(
   uint32_t mesh_id,
   const float *vertices,

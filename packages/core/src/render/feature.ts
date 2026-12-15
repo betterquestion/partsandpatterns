@@ -1,3 +1,4 @@
+import { skinRadius } from "./skinning.ts";
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { MeshScratch } from "./culling.ts";
 import { AssetUploads } from "../assets/uploads.ts";
@@ -17,6 +18,7 @@ import {
   InheritedVisibility,
   Mesh3D,
   MeshMaterial,
+  Skin,
   PointLight,
   ReceiveShadows,
   RenderLayers,
@@ -315,6 +317,7 @@ export class RenderFeature extends Feature {
       worldPosition: Vec3,
       worldBoundsCenter: Vec3,
       cameraMask?: number,
+      skinMatrices?: Float32Array,
       worldBoundsRadius: number,
       layers: number,
       castShadows: boolean,
@@ -366,7 +369,7 @@ export class RenderFeature extends Feature {
           uiOverlaySource: UiOverlaySourceResource,
           cameras3d: query({ cam: Camera3D, gt: GlobalTransform }),
           cameras2d: query({ cam: Camera2D, gt: GlobalTransform }),
-          meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers) }),
+          meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers), skin: optional(Skin) }),
           spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility }),
           dirLights: query({ l: DirectionalLight, gt: GlobalTransform }),
           ptLights: query({ l: PointLight, gt: GlobalTransform }),
@@ -523,7 +526,8 @@ export class RenderFeature extends Feature {
               const layers = columns.layers?.mask as Uint32Array | undefined;
               const casts = game.world.has(entities[0] as Entity, CastShadows);
               const receives = game.world.has(entities[0] as Entity, ReceiveShadows);
-              scratch.gather(count, ids, layers, meshes);
+              const poses = columns.skin?.matrices as Array<Float32Array | null> | undefined;
+              scratch.gather(count, ids, layers, meshes, poses);
               const { rows, bounds, planes, cameraLayers } = scratch;
               const n = extract(count, casts, matrices, bounds, planes, columns.vis!.visible as Uint8Array, rows, cameraLayers);
               for(let i = 0; i < n; i++) {
@@ -533,6 +537,7 @@ export class RenderFeature extends Feature {
                 draw.meshHandle = ids[row] as Handle<MeshData>;
                 draw.materialHandle = materialIds[row]!;
                 draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
+                draw.skinMatrices = poses?.[row] ?? undefined;
                 draw.cameraMask = rows[i * 2 + 1]!;
                 for(let j = 0; j < 16; j++) draw.modelMatrix.data[j] = matrices[offset + j]!;
                 draw.worldPosition.set(matrices[offset + 12]!, matrices[offset + 13]!, matrices[offset + 14]!);
@@ -547,7 +552,7 @@ export class RenderFeature extends Feature {
           }
 
           const fallbackMeshes = extract ? [] : meshEntities;
-          for(const [entity, { m, mat, gt, vis }] of fallbackMeshes) {
+          for(const [entity, { m, mat, gt, vis, skin }] of fallbackMeshes) {
             if(!vis.visible) continue;
             const meshHandle = m.mesh;
             const meshData = meshes.get(meshHandle);
@@ -587,10 +592,12 @@ export class RenderFeature extends Feature {
             const sy2 = m4 * m4 + m5 * m5 + m6 * m6;
             const sz2 = m8 * m8 + m9 * m9 + m10 * m10;
             const maxScaleSq = sx2 > sy2 ? (sx2 > sz2 ? sx2 : sz2) : (sy2 > sz2 ? sy2 : sz2);
+            if(skin?.matrices) localRadius = skinRadius(skin.matrices, cx, cy, cz, localRadius);
             const worldRadius = localRadius * Math.sqrt(maxScaleSq);
 
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
             const draw = allocMeshDraw();
+            draw.skinMatrices = skin?.matrices ?? undefined;
             draw.cameraMask = undefined;
             draw.meshHandle = meshHandle;
             draw.materialHandle = mat.material;
