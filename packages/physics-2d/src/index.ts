@@ -1550,6 +1550,20 @@ export class Physics2DFeature extends Feature {
         const staticColor = Color.srgb(0.65, 0.72, 0.85);
         const jointColor = Color.srgb(1.0, 0.85, 0.2);
 
+        function drawCircleXY(cx: number, cy: number, radius: number, color: Color, segments = 20): void {
+          const r = Math.max(0.01, radius);
+          const step = (Math.PI * 2) / segments;
+          for(let k = 0; k < segments; k++) {
+            const a0 = k * step;
+            const a1 = (k + 1) * step;
+            gizmos.line(
+              { x: cx + Math.cos(a0) * r, y: cy + Math.sin(a0) * r, z: 0 },
+              { x: cx + Math.cos(a1) * r, y: cy + Math.sin(a1) * r, z: 0 },
+              color
+            );
+          }
+        }
+
         function drawShape2D(
           cx: number,
           cy: number,
@@ -1567,13 +1581,22 @@ export class Physics2DFeature extends Feature {
           const wx = cx + ox * cosA - oy * sinA;
           const wy = cy + ox * sinA + oy * cosA;
           if(kind === "circle") {
-            gizmos.circle({ x: wx, y: wy, z: 0 }, p0, color);
+            drawCircleXY(wx, wy, p0, color);
           } else if(kind === "capsule") {
             const r = Math.max(0.01, p0);
             const hh = Math.max(0.01, p1);
-            gizmos.circle({ x: wx - hh * sinA, y: wy + hh * cosA, z: 0 }, r, color, 16);
-            gizmos.circle({ x: wx + hh * sinA, y: wy - hh * cosA, z: 0 }, r, color, 16);
-            gizmos.rect({ x: wx, y: wy, z: 0 }, r * 2, hh * 2, color);
+            drawCircleXY(wx - hh * sinA, wy + hh * cosA, r, color, 16);
+            drawCircleXY(wx + hh * sinA, wy - hh * cosA, r, color, 16);
+            gizmos.line(
+              { x: wx - r * cosA - hh * sinA, y: wy - r * sinA + hh * cosA, z: 0 },
+              { x: wx - r * cosA + hh * sinA, y: wy - r * sinA - hh * cosA, z: 0 },
+              color
+            );
+            gizmos.line(
+              { x: wx + r * cosA - hh * sinA, y: wy + r * sinA + hh * cosA, z: 0 },
+              { x: wx + r * cosA + hh * sinA, y: wy + r * sinA - hh * cosA, z: 0 },
+              color
+            );
           } else if((kind === "polygon" || kind === "chain") && pts && pts.length >= 4) {
             const n = Math.floor(pts.length / 2);
             const segs = kind === "polygon" || loop ? n : n - 1;
