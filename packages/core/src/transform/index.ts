@@ -1,3 +1,5 @@
+import { getNativeHostGlobal } from "../platform/index.ts";
+import { TransformPlan } from "./bulk.ts";
 import { defineSystemSet, Feature, PostUpdate, system, type Game } from "../app/index.ts";
 import {
   changed,
@@ -242,6 +244,8 @@ export class TransformFeature extends Feature {
   build(game: Game): void {
     game.insertResource(TransformStats, { lastUpdatedCount: 0, totalUpdatedCount: 0 });
 
+    const plan = new TransformPlan(Transform.id, GlobalTransform.id, ChildOf);
+    let last: number | undefined;
     const dirtyHierarchy = new Set<Entity>();
     game.world.onRelationChange(ChildOf, source => {
       dirtyHierarchy.add(source);
@@ -256,6 +260,17 @@ export class TransformFeature extends Feature {
         stats: mut(TransformStats)
       },
       ({ dirty, stats }) => {
+        const native = getNativeHostGlobal()?.propagateTransforms;
+        if(dirtyHierarchy.size) plan.invalidate();
+        if(native && (!dirtyHierarchy.size || last === undefined)) {
+          const updated = plan.run(game.world, native, last);
+          last = game.world.changeTick;
+          dirtyHierarchy.clear();
+          stats.lastUpdatedCount = updated;
+          stats.totalUpdatedCount += updated;
+          return;
+        }
+        last = game.world.changeTick;
         scratchDirtySet.clear();
         for(const [entity] of dirty) {
           scratchDirtySet.add(entity);

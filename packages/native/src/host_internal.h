@@ -70,6 +70,7 @@ uint8_t *get_byte_buffer_view(
   size_t *out_len,
   bool *out_ok
 );
+void install_transform_bindings(JSContext *ctx, JSValue host_obj);
 void install_fs_bindings(JSContext *ctx, JSValue host_obj);
 void pump_fs_completions(JSContext *ctx);
 bool has_pending_fs_promises(void);

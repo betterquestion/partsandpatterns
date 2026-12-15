@@ -130,6 +130,7 @@ add_executable(partsandpatterns-host
   src/js_bindings_addons.c
   src/js_bindings_window.c
   src/js_host.c
+  src/js_bindings_transforms.c
   src/event_loop.c
 )
 
