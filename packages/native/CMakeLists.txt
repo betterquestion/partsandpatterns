@@ -123,6 +123,7 @@ add_executable(partsandpatterns-host
   src/js_bindings_fs.c
   src/js_bindings_http.c
   src/js_bindings_gpu.c
+  src/js_bindings_culling.c
   src/js_bindings_programs.c
   src/js_bindings_image.c
   src/js_bindings_gltf.c

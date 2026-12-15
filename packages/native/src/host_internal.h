@@ -78,6 +78,7 @@ void free_pending_fs_promises(JSContext *ctx);
 void install_http_bindings(JSContext *ctx, JSValue host_obj);
 void install_program_bindings(JSContext *ctx, JSValue gpu_obj);
 void install_gpu_bindings(JSContext *ctx, JSValue host_obj);
+void install_culling_bindings(JSContext *ctx, JSValue host_obj);
 void install_image_bindings(JSContext *ctx, JSValue host_obj);
 void install_gltf_bindings(JSContext *ctx, JSValue host_obj);
 void install_audio_bindings(JSContext *ctx, JSValue host_obj);
