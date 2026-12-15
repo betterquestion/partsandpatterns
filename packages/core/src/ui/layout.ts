@@ -1,4 +1,4 @@
-import type { ColumnStorage, Entity, World } from "../ecs/index.ts";
+import type { ColumnStorage, Entity, Handle, World } from "../ecs/index.ts";
 import { ChildOf } from "../transform/index.ts";
 
 type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
@@ -15,7 +15,9 @@ import {
   type UiPositionType,
   type UiVal
 } from "./components.ts";
-import { measureUiText } from "./font.ts";
+import { measureUiText, type FontData, type UiFontStyle, type UiTextMeasurer } from "./font.ts";
+
+let activeTextMeasurer: UiTextMeasurer | undefined;
 
 function resolveVal(val: UiVal, parentSize: number): number | null {
   if(val === "auto") return null;
@@ -87,7 +89,11 @@ function measureIntrinsic(
     if(text.length > 0) {
       const fontSize = (node.textCols.fontSize as Float32Array)[r]!;
       const wrap = (node.textCols.wrap as Uint8Array)[r]! !== 0;
-      const m = measureUiText(text, fontSize, wrap, childAvailW);
+      const fontHandle = (node.textCols.font as Float64Array)[r]! as Handle<FontData>;
+      const fontStyle = (node.textCols.fontStyle as UiFontStyle[])[r]!;
+      const m = activeTextMeasurer
+        ? activeTextMeasurer(text, fontSize, wrap, childAvailW, fontHandle, fontStyle)
+        : measureUiText(text, fontSize, wrap, childAvailW);
       if(m.width > contentW) contentW = m.width;
       if(m.height > contentH) contentH = m.height;
     }
@@ -457,6 +463,22 @@ function layoutNode(
  * deterministic back-to-front paint order.
  */
 export function computeUiTreeLayout(
+  world: World,
+  entities: readonly Entity[],
+  viewportWidth: number,
+  viewportHeight: number,
+  measureText?: UiTextMeasurer
+): Entity[] {
+  const prevMeasurer = activeTextMeasurer;
+  activeTextMeasurer = measureText;
+  try {
+    return computeUiTreeLayoutInner(world, entities, viewportWidth, viewportHeight);
+  } finally {
+    activeTextMeasurer = prevMeasurer;
+  }
+}
+
+function computeUiTreeLayoutInner(
   world: World,
   entities: readonly Entity[],
   viewportWidth: number,

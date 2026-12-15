@@ -1,7 +1,9 @@
 import { emit, Feature, PostUpdate, PreUpdate, system, type Game } from "../app/index.ts";
+import { AssetServer } from "../assets/index.ts";
+import { AssetUploads } from "../assets/uploads.ts";
 import { defineResource, mut, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { InputFeature, Keyboard, Mouse, MouseButton, ScanCode } from "../input/index.ts";
-import { PlatformResource } from "../platform/index.ts";
+import { getNativeHostGlobal, PlatformResource, type NativeHostFontBinding } from "../platform/index.ts";
 import {
   RenderBackendResource,
   RenderFeature,
@@ -31,10 +33,16 @@ import {
 import {
   BUILTIN_FONT_TEX_ID,
   emitUiTextQuadsRGBA,
+  Font,
+  fontStyleToFlags,
   getBuiltinFontAtlas,
   measureUiText,
   pushUiQuadRGBA,
-  type UiClipRect
+  textAlignToNative,
+  type FontData,
+  type UiClipRect,
+  type UiFontStyle,
+  type UiVerticalAlign
 } from "./font.ts";
 import { computeUiTreeLayout } from "./layout.ts";
 
@@ -66,10 +74,16 @@ export {
 } from "./components.ts";
 export {
   BUILTIN_FONT_TEX_ID,
+  Font,
+  fontStyleToFlags,
   getBuiltinFontAtlas,
   layoutUiTextLines,
   measureUiText,
-  type UiClipRect
+  textAlignToNative,
+  type FontData,
+  type UiClipRect,
+  type UiFontStyle,
+  type UiVerticalAlign
 } from "./font.ts";
 export { computeUiTreeLayout } from "./layout.ts";
 
@@ -87,6 +101,15 @@ export const UiFocusState = defineResource<UiFocusStateData>("UiFocusState", () 
   paintOrder: []
 }));
 export type UiFocusState = Readonly<UiFocusStateData>;
+
+export interface UiDefaultFontData {
+  font: Handle<FontData>
+}
+
+export const UiDefaultFont = defineResource<UiDefaultFontData>("UiDefaultFont", () => ({
+  font: 0 as Handle<FontData>
+}));
+export type UiDefaultFont = Readonly<UiDefaultFontData>;
 
 class UiBatchBuffer implements UiOverlaySource {
   private batches: UiQuadBatch[] = [];
@@ -146,9 +169,14 @@ interface CachedUiEntity {
   borderA: number,
   focused: boolean,
   text: string,
+  fontHandle: number,
+  resolvedFontId: number,
   fontSize: number,
+  fontStyle: UiFontStyle,
   textAlign: UiTextAlign,
+  verticalAlign: UiVerticalAlign,
   textWrap: boolean,
+  textTexId: number,
   textR: number,
   textG: number,
   textB: number,
@@ -158,6 +186,17 @@ interface CachedUiEntity {
   imgVerts: number[] | null,
   overlaySolidVerts: number[] | null,
   textVerts: number[] | null
+}
+
+const TEXT_TEX_ID_BASE = 0xe0000001;
+const MAX_CACHED_TEXT_TEXTURES = 192;
+
+interface CachedTextTexture {
+  readonly key: string,
+  readonly texId: number,
+  readonly logicalWidth: number,
+  readonly logicalHeight: number,
+  lastUsedFrame: number
 }
 
 interface LayoutSnap {
@@ -209,11 +248,77 @@ export class UiFeature extends Feature {
     if(!game.world.hasResource(UiFocusState)) {
       game.insertResource(UiFocusState);
     }
+    if(!game.world.hasResource(UiDefaultFont)) {
+      game.insertResource(UiDefaultFont);
+    }
+
+    const assets = game.world.getResource(AssetServer);
+    if(assets) {
+      assets.registerLoader(Font, async (path, fs) => ({
+        bytes: await fs.readAssetBytes(path)
+      }));
+    }
 
     const batchBuffer = new UiBatchBuffer();
     game.insertResource(UiOverlaySourceResource, batchBuffer);
 
     let uploadedBackend: RenderBackend | null = null;
+    const loadedFontIds = new Set<number>();
+    let fontGeneration = 0;
+
+    // GPU text-texture cache for SDL3_ttf rasterized text (LRU eviction + cleanup)
+    const textTexCache = new Map<string, CachedTextTexture>();
+    let nextTextTexId = TEXT_TEX_ID_BASE;
+    let frameCounter = 0;
+
+    function clearTextTexCache(backendToClean: RenderBackend | null): void {
+      if(backendToClean) {
+        for(const item of textTexCache.values()) {
+          backendToClean.deleteTexture?.(item.texId as Handle<TextureData>);
+        }
+      }
+      textTexCache.clear();
+    }
+
+    function evictFontTextTextures(fontId: number): void {
+      const prefix = `${fontId}|`;
+      for(const [k, item] of textTexCache) {
+        if(k.startsWith(prefix)) {
+          uploadedBackend?.deleteTexture?.(item.texId as Handle<TextureData>);
+          textTexCache.delete(k);
+        }
+      }
+    }
+
+    const fontStore = assets?.ensureStore(Font);
+    const fontUploads = fontStore
+      ? new AssetUploads<FontData, NativeHostFontBinding>(
+        fontStore,
+        (fontBinding, handle, data) => {
+          try {
+            fontBinding.loadFont(handle, data.bytes);
+            loadedFontIds.add(handle);
+            fontGeneration++;
+            return true;
+          } catch {
+            loadedFontIds.delete(handle);
+            return false;
+          }
+        },
+        (fontBinding, handle) => {
+          fontBinding.freeFont(handle);
+          loadedFontIds.delete(handle);
+          evictFontTextTextures(handle);
+          fontGeneration++;
+        }
+      )
+      : null;
+
+    game.onDestroy(() => {
+      clearTextTexCache(uploadedBackend);
+      fontUploads?.destroy();
+      loadedFontIds.clear();
+    });
 
     // Reusable hit-testing scratch structures (avoids per-frame allocations)
     const byEntity = new Map<Entity, LayoutSnap>();
@@ -231,6 +336,9 @@ export class UiFeature extends Feature {
     let cachedBatches: UiQuadBatch[] = [];
     let lastVw = -1;
     let lastVh = -1;
+    let lastDpiScale = -1;
+    let lastDefaultFont = 0;
+    let lastFontGen = -1;
 
     // 1. Interaction, hit-testing, and keyboard Tab/Enter focus navigation in PreUpdate
     game.addSystem(
@@ -450,9 +558,16 @@ export class UiFeature extends Feature {
           platform: PlatformResource,
           backend: RenderBackendResource,
           focusState: mut(UiFocusState),
+          defaultFontState: UiDefaultFont,
           nodes: query({ node: UiNode, layout: mut(ComputedLayout) })
         },
-        ({ platform, backend, focusState, nodes }) => {
+        ({ platform, backend, focusState, defaultFontState, nodes }) => {
+          frameCounter++;
+          const nativeFont = getNativeHostGlobal()?.font;
+          if(nativeFont && fontUploads && nativeFont.isAvailable()) {
+            fontUploads.sync(nativeFont);
+          }
+
           const entities: Entity[] = [];
           for(const [entity] of nodes) {
             entities.push(entity);
@@ -471,9 +586,38 @@ export class UiFeature extends Feature {
 
           const vw = Math.max(1, platform.windowing.width);
           const vh = Math.max(1, platform.windowing.height);
+          const dpiScale = platform.presentation.dpiScale > 0 ? platform.presentation.dpiScale : 1;
+          const defaultFontHandle = defaultFontState.font;
+
+          function resolveFontId(fontHandle: number): number {
+            if(!nativeFont) return 0;
+            const effective = fontHandle !== 0 ? fontHandle : defaultFontHandle;
+            return effective !== 0 && loadedFontIds.has(effective) ? effective : 0;
+          }
+
+          function measureText(
+            text: string,
+            fontSize: number,
+            wrap: boolean,
+            maxWidth: number | undefined,
+            fontHandle: Handle<FontData>,
+            fontStyle: UiFontStyle
+          ): { width: number, height: number } {
+            const fid = resolveFontId(fontHandle);
+            if(fid !== 0 && nativeFont) {
+              const wrapW = wrap && maxWidth !== undefined && Number.isFinite(maxWidth) ? Math.max(1, maxWidth) : 0;
+              const m = nativeFont.measureText(fid, text, fontSize, dpiScale, fontStyleToFlags(fontStyle), wrapW);
+              if(m) return { width: m.width, height: m.height };
+            }
+            return measureUiText(text, fontSize, wrap, maxWidth);
+          }
 
           // Determine if layout inputs changed since last frame
-          let layoutDirty = vw !== lastVw || vh !== lastVh || entities.length !== cachedEntities.length;
+          const envChanged =
+            dpiScale !== lastDpiScale ||
+            defaultFontHandle !== lastDefaultFont ||
+            fontGeneration !== lastFontGen;
+          let layoutDirty = vw !== lastVw || vh !== lastVh || envChanged || entities.length !== cachedEntities.length;
           if(!layoutDirty) {
             for(let i = 0; i < entities.length; i++) {
               if(entities[i] !== cachedEntities[i]) {
@@ -535,9 +679,14 @@ export class UiFeature extends Feature {
                 borderA: 0,
                 focused: false,
                 text: "",
+                fontHandle: 0,
+                resolvedFontId: 0,
                 fontSize: 0,
+                fontStyle: "normal",
                 textAlign: "left",
+                verticalAlign: "center",
                 textWrap: false,
+                textTexId: BUILTIN_FONT_TEX_ID,
                 textR: 0,
                 textG: 0,
                 textB: 0,
@@ -558,19 +707,33 @@ export class UiFeature extends Feature {
               }
             }
 
-            if(hasText && entry.textTick !== textTick) {
+            if(hasText && (entry.textTick !== textTick || envChanged)) {
               entry.textTick = textTick;
               const textCols = arch.columns.get(UiText.id)!;
               const txt = (textCols.text as string[])[row]!;
+              const fontHandle = (textCols.font as Float64Array)[row]!;
               const fontSize = (textCols.fontSize as Float32Array)[row]!;
+              const fontStyle = (textCols.fontStyle as UiFontStyle[])[row]!;
               const wrap = (textCols.wrap as Uint8Array)[row]! !== 0;
-              if(txt !== entry.text || fontSize !== entry.fontSize || wrap !== entry.textWrap || entry.measuredW < 0) {
+              const resolvedFontId = resolveFontId(fontHandle);
+              if(
+                txt !== entry.text ||
+                fontHandle !== entry.fontHandle ||
+                resolvedFontId !== entry.resolvedFontId ||
+                fontSize !== entry.fontSize ||
+                fontStyle !== entry.fontStyle ||
+                wrap !== entry.textWrap ||
+                envChanged ||
+                entry.measuredW < 0
+              ) {
                 if(wrap || entry.textWrap) {
                   entry.measuredW = -1;
                   entry.measuredH = -1;
                   layoutDirty = true;
                 } else {
-                  const m = txt.length > 0 ? measureUiText(txt, fontSize) : { width: 0, height: 0 };
+                  const m = txt.length > 0
+                    ? measureText(txt, fontSize, false, undefined, fontHandle as Handle<FontData>, fontStyle)
+                    : { width: 0, height: 0 };
                   if(m.width !== entry.measuredW || m.height !== entry.measuredH) {
                     entry.measuredW = m.width;
                     entry.measuredH = m.height;
@@ -589,16 +752,20 @@ export class UiFeature extends Feature {
                 if(!live.has(key)) entityCache.delete(key);
               }
             }
-            cachedPaintOrder = computeUiTreeLayout(game.world, entities, vw, vh);
+            cachedPaintOrder = computeUiTreeLayout(game.world, entities, vw, vh, measureText);
             cachedEntities = entities;
             lastVw = vw;
             lastVh = vh;
+            lastDpiScale = dpiScale;
+            lastDefaultFont = defaultFontHandle;
+            lastFontGen = fontGeneration;
           }
 
           focusState.paintOrder = cachedPaintOrder;
 
           const activeBackend = game.world.getResource(RenderBackendResource) ?? backend;
           if(uploadedBackend !== activeBackend) {
+            clearTextTexCache(uploadedBackend);
             activeBackend.uploadTexture(BUILTIN_FONT_TEX_ID as Handle<TextureData>, getBuiltinFontAtlas());
             uploadedBackend = activeBackend;
           }
@@ -761,16 +928,24 @@ export class UiFeature extends Feature {
             // Read UiText + UiNode padding / overflow
             const textCols = arch.columns.get(UiText.id);
             let txt = "";
+            let fontHandle = 0;
+            let resolvedFontId = 0;
             let fontSize = 0;
+            let fontStyle: UiFontStyle = "normal";
             let textAlign: UiTextAlign = "left";
+            let verticalAlign: UiVerticalAlign = "center";
             let textWrap = false;
             let selfClip = false;
             let textR = 0, textG = 0, textB = 0, textA = 0;
             let padL = 0, padT = 0, padR = 0, padB = 0;
             if(textCols) {
               txt = (textCols.text as string[])[row]!;
+              fontHandle = (textCols.font as Float64Array)[row]!;
+              resolvedFontId = resolveFontId(fontHandle);
               fontSize = (textCols.fontSize as Float32Array)[row]!;
+              fontStyle = (textCols.fontStyle as UiFontStyle[])[row]!;
               textAlign = (textCols.align as UiTextAlign[])[row]!;
+              verticalAlign = (textCols.verticalAlign as UiVerticalAlign[])[row]!;
               textWrap = (textCols.wrap as Uint8Array)[row]! !== 0;
               const cBuf = textCols.color as Float32Array;
               const off = row * 4;
@@ -788,15 +963,21 @@ export class UiFeature extends Feature {
                 selfClip = (nodeCols.overflow as UiOverflow[])[row]! === "clip";
               }
             }
-            const textChanged = layoutChanged ||
-              txt !== entry.text || fontSize !== entry.fontSize || textAlign !== entry.textAlign ||
+            const textChanged = layoutChanged || envChanged ||
+              txt !== entry.text || fontHandle !== entry.fontHandle || resolvedFontId !== entry.resolvedFontId ||
+              fontSize !== entry.fontSize || fontStyle !== entry.fontStyle ||
+              textAlign !== entry.textAlign || verticalAlign !== entry.verticalAlign ||
               textWrap !== entry.textWrap || selfClip !== entry.selfClip ||
               textR !== entry.textR || textG !== entry.textG || textB !== entry.textB || textA !== entry.textA ||
               padL !== entry.padL || padT !== entry.padT || padR !== entry.padR || padB !== entry.padB;
             if(textChanged) {
               entry.text = txt;
+              entry.fontHandle = fontHandle;
+              entry.resolvedFontId = resolvedFontId;
               entry.fontSize = fontSize;
+              entry.fontStyle = fontStyle;
               entry.textAlign = textAlign;
+              entry.verticalAlign = verticalAlign;
               entry.textWrap = textWrap;
               entry.selfClip = selfClip;
               entry.textR = textR;
@@ -810,25 +991,110 @@ export class UiFeature extends Feature {
               if(txt.length > 0 && textA > 0) {
                 const v: number[] = [];
                 const textClip = selfClip ? intersectUiClip(nodeClip, lx, ly, lw, lh) : nodeClip;
-                emitUiTextQuadsRGBA(
-                  v,
-                  txt,
-                  lx + padL,
-                  ly + padT,
-                  Math.max(0, lw - padL - padR),
-                  Math.max(0, lh - padT - padB),
-                  fontSize,
-                  textAlign,
-                  textR,
-                  textG,
-                  textB,
-                  textA,
-                  textWrap,
-                  textClip
-                );
+                const innerX = lx + padL;
+                const innerY = ly + padT;
+                const innerW = Math.max(0, lw - padL - padR);
+                const innerH = Math.max(0, lh - padT - padB);
+                if(resolvedFontId !== 0 && nativeFont) {
+                  const wrapW = textWrap ? Math.max(1, Math.floor(innerW)) : 0;
+                  const cacheKey = `${resolvedFontId}|${Math.round(fontSize * 10)}|${Math.round(dpiScale * 100)}|${fontStyle}|${textAlign}|${wrapW}|${txt}`;
+                  let cached = textTexCache.get(cacheKey);
+                  if(!cached) {
+                    const raster = nativeFont.renderText(
+                      resolvedFontId,
+                      txt,
+                      fontSize,
+                      dpiScale,
+                      fontStyleToFlags(fontStyle),
+                      textAlignToNative(textAlign),
+                      wrapW
+                    );
+                    if(raster.width > 0 && raster.height > 0 && raster.pixels.length > 0) {
+                      if(textTexCache.size >= MAX_CACHED_TEXT_TEXTURES) {
+                        let oldestKey: string | null = null;
+                        let oldestFrame = Infinity;
+                        for(const [k, item] of textTexCache) {
+                          if(item.lastUsedFrame < oldestFrame) {
+                            oldestFrame = item.lastUsedFrame;
+                            oldestKey = k;
+                          }
+                        }
+                        if(oldestKey !== null) {
+                          const evicted = textTexCache.get(oldestKey)!;
+                          activeBackend.deleteTexture?.(evicted.texId as Handle<TextureData>);
+                          textTexCache.delete(oldestKey);
+                        }
+                      }
+                      const texId = nextTextTexId++;
+                      if(nextTextTexId >= 0xeffffff0) nextTextTexId = TEXT_TEX_ID_BASE;
+                      activeBackend.uploadTexture(texId as Handle<TextureData>, {
+                        width: raster.width,
+                        height: raster.height,
+                        pixels: raster.pixels
+                      });
+                      cached = {
+                        key: cacheKey,
+                        texId,
+                        logicalWidth: raster.logicalWidth,
+                        logicalHeight: raster.logicalHeight,
+                        lastUsedFrame: frameCounter
+                      };
+                      textTexCache.set(cacheKey, cached);
+                    }
+                  } else {
+                    cached.lastUsedFrame = frameCounter;
+                  }
+                  if(cached) {
+                    let qx = innerX;
+                    if(textAlign === "center") qx = innerX + (innerW - cached.logicalWidth) * 0.5;
+                    else if(textAlign === "right") qx = innerX + (innerW - cached.logicalWidth);
+                    let qy = innerY;
+                    if(verticalAlign === "center") qy = innerY + Math.max(0, (innerH - cached.logicalHeight) * 0.5);
+                    else if(verticalAlign === "bottom") qy = innerY + Math.max(0, innerH - cached.logicalHeight);
+                    pushUiQuadRGBA(
+                      v,
+                      qx,
+                      qy,
+                      cached.logicalWidth,
+                      cached.logicalHeight,
+                      0,
+                      0,
+                      1,
+                      1,
+                      textR,
+                      textG,
+                      textB,
+                      textA,
+                      textClip
+                    );
+                    entry.textTexId = cached.texId;
+                  } else {
+                    entry.textTexId = BUILTIN_FONT_TEX_ID;
+                  }
+                } else {
+                  emitUiTextQuadsRGBA(
+                    v,
+                    txt,
+                    innerX,
+                    innerY,
+                    innerW,
+                    innerH,
+                    fontSize,
+                    textAlign,
+                    textR,
+                    textG,
+                    textB,
+                    textA,
+                    textWrap,
+                    textClip,
+                    verticalAlign
+                  );
+                  entry.textTexId = BUILTIN_FONT_TEX_ID;
+                }
                 entry.textVerts = v.length > 0 ? v : null;
               } else {
                 entry.textVerts = null;
+                entry.textTexId = BUILTIN_FONT_TEX_ID;
               }
               batchesDirty = true;
             }
@@ -886,7 +1152,7 @@ export class UiFeature extends Feature {
               appendVerts(0, entry.bgVerts);
               appendVerts(entry.imgTex, entry.imgVerts);
               appendVerts(0, entry.overlaySolidVerts);
-              appendVerts(BUILTIN_FONT_TEX_ID, entry.textVerts);
+              appendVerts(entry.textTexId, entry.textVerts);
             }
 
             flushBatch();

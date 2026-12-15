@@ -65,6 +65,7 @@ void install_host_bindings(JSContext *ctx) {
   install_gpu_bindings(ctx, host_obj);
   install_culling_bindings(ctx, host_obj);
   install_image_bindings(ctx, host_obj);
+  install_font_bindings(ctx, host_obj);
   install_gltf_bindings(ctx, host_obj);
   install_audio_bindings(ctx, host_obj);
   install_addons_bindings(ctx, host_obj);

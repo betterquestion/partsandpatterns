@@ -75,6 +75,7 @@ int run_script_mode(const char *code, size_t len, const char *filename) {
   free_pending_fs_promises(ctx);
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
+  parts_and_patterns_font_shutdown();
   worker_io_shutdown();
   return exit_code;
 }
@@ -237,6 +238,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
   }
   // Initialize SDL3 audio playback device (works under both real audio drivers and SDL_AUDIODRIVER=dummy)
   parts_and_patterns_audio_init();
+  parts_and_patterns_font_init();
 
   JSRuntime *rt = JS_NewRuntime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
@@ -244,6 +246,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
     if (ctx) JS_FreeContext(ctx);
     if (rt) JS_FreeRuntime(rt);
     close_all_gamepads();
+    parts_and_patterns_font_shutdown();
     parts_and_patterns_audio_shutdown();
     parts_and_patterns_gpu_shutdown();
     SDL_DestroyWindow(g_host.window);
@@ -359,6 +362,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
   JS_FreeRuntime(rt);
 
   close_all_gamepads();
+  parts_and_patterns_font_shutdown();
   parts_and_patterns_audio_shutdown();
   parts_and_patterns_gpu_shutdown();
   SDL_DestroyWindow(g_host.window);

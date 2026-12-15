@@ -1,5 +1,6 @@
 #include "sandbox_fs.h"
 #include "parts_and_patterns_audio.h"
+#include "parts_and_patterns_font.h"
 #include "parts_and_patterns_gltf.h"
 #include "parts_and_patterns_plugin_loader.h"
 #include "parts_and_patterns_worker_io.h"
@@ -73,6 +74,36 @@ static int test_audio(void) {
   return 0;
 }
 
+static int test_font(void) {
+  CHECK(parts_and_patterns_font_init());
+  CHECK(parts_and_patterns_font_is_available());
+  CHECK(parts_and_patterns_font_has_harfbuzz());
+
+  // Invalid inputs must fail cleanly without leaking.
+  PartsAndPatternsFontInfo info;
+  char err[256] = {0};
+  const uint8_t garbage[] = { 0x00, 0x01, 0x02, 0x03, 0x04 };
+  CHECK(!parts_and_patterns_font_load(0, garbage, sizeof(garbage), &info, err, sizeof(err)));
+  CHECK(!parts_and_patterns_font_load(1, garbage, sizeof(garbage), &info, err, sizeof(err)));
+  CHECK(err[0] != '\0');
+  CHECK(!parts_and_patterns_font_free(1));
+
+  PartsAndPatternsFontMetrics metrics;
+  CHECK(!parts_and_patterns_font_get_metrics(1, 16.0f, 1.0f, PP_FONT_STYLE_NORMAL, &metrics));
+
+  PartsAndPatternsTextMeasure measure;
+  CHECK(!parts_and_patterns_font_measure_text(1, "Hello", 16.0f, 1.0f, PP_FONT_STYLE_NORMAL, 0.0f, &measure));
+
+  // Empty string renders cleanly as empty raster even before font load.
+  PartsAndPatternsTextRaster raster;
+  CHECK(parts_and_patterns_font_render_text(1, "", 16.0f, 1.0f, PP_FONT_STYLE_NORMAL, PP_TEXT_ALIGN_LEFT, 0.0f, &raster, err, sizeof(err)));
+  CHECK(raster.width == 0 && raster.height == 0 && raster.pixels == NULL);
+  parts_and_patterns_text_raster_free(&raster);
+
+  parts_and_patterns_font_shutdown();
+  return 0;
+}
+
 static int test_plugins(void) {
   size_t written = 10;
   CHECK(!parts_and_patterns_plugins_load("./nonexistent-host-test-plugin"));
@@ -89,6 +120,7 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "worker")) return test_worker();
   if (!strcmp(argv[1], "gltf")) return test_gltf();
   if (!strcmp(argv[1], "audio")) return test_audio();
+  if (!strcmp(argv[1], "font")) return test_font();
   if (!strcmp(argv[1], "plugins")) return test_plugins();
   return 1;
 }

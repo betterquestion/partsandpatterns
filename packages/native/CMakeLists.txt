@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(parts_and_patterns_host VERSION 0.2.0 LANGUAGES C)
+project(parts_and_patterns_host VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -78,6 +78,63 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(SDL3_image)
 
+# --- SDL3_ttf (pinned release-3.2.2 with vendored FreeType 2.13.2 + HarfBuzz 8.5.0) ---
+set(SDLTTF_SHARED OFF CACHE BOOL "" FORCE)
+set(SDLTTF_STATIC ON CACHE BOOL "" FORCE)
+set(SDLTTF_SAMPLES OFF CACHE BOOL "" FORCE)
+set(SDLTTF_TESTS OFF CACHE BOOL "" FORCE)
+set(SDLTTF_INSTALL OFF CACHE BOOL "" FORCE)
+set(SDLTTF_VENDORED ON CACHE BOOL "" FORCE)
+set(SDLTTF_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(SDLTTF_PLUTOSVG OFF CACHE BOOL "" FORCE)
+
+set(PP_SDLTTF_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-src")
+set(PP_SDLTTF_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/_deps/SDL3_ttf-3.2.2.tar.gz")
+if(NOT EXISTS "${PP_SDLTTF_DIR}/CMakeLists.txt")
+  file(DOWNLOAD
+    "https://github.com/libsdl-org/SDL_ttf/releases/download/release-3.2.2/SDL3_ttf-3.2.2.tar.gz"
+    "${PP_SDLTTF_ARCHIVE}"
+    EXPECTED_HASH SHA256=63547d58d0185c833213885b635a2c0548201cc8f301e6587c0be1a67e1e045d
+    SHOW_PROGRESS
+  )
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-extract")
+  file(ARCHIVE_EXTRACT INPUT "${PP_SDLTTF_ARCHIVE}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-extract")
+  file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-extract/SDL3_ttf-3.2.2" "${PP_SDLTTF_DIR}")
+  file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-extract")
+endif()
+
+set(PP_FREETYPE_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/_deps/freetype-VER-2-13-2-SDL.tar.gz")
+if(NOT EXISTS "${PP_SDLTTF_DIR}/external/freetype/CMakeLists.txt")
+  file(DOWNLOAD
+    "https://github.com/libsdl-org/freetype/archive/9973564cfa63763a3e4ac67c09147899539b1e07.tar.gz"
+    "${PP_FREETYPE_ARCHIVE}"
+    EXPECTED_HASH SHA256=026a05a49d114a1235d2926f4c03a9330e4b1a6efe7c217ec9607904c32907d4
+    SHOW_PROGRESS
+  )
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/_deps/freetype-extract")
+  file(ARCHIVE_EXTRACT INPUT "${PP_FREETYPE_ARCHIVE}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/_deps/freetype-extract")
+  file(REMOVE_RECURSE "${PP_SDLTTF_DIR}/external/freetype")
+  file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/_deps/freetype-extract/freetype-9973564cfa63763a3e4ac67c09147899539b1e07" "${PP_SDLTTF_DIR}/external/freetype")
+  file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/_deps/freetype-extract")
+endif()
+
+set(PP_HARFBUZZ_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/_deps/harfbuzz-8.5.0-SDL.tar.gz")
+if(NOT EXISTS "${PP_SDLTTF_DIR}/external/harfbuzz/CMakeLists.txt")
+  file(DOWNLOAD
+    "https://github.com/libsdl-org/harfbuzz/archive/950d232cdcd29e2e83a2099307e5624a8f1aa937.tar.gz"
+    "${PP_HARFBUZZ_ARCHIVE}"
+    EXPECTED_HASH SHA256=5f0ede6dbc368f7f2490419b51d7953d341508e06687dff2dc16ed23a1cc6ff2
+    SHOW_PROGRESS
+  )
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/_deps/harfbuzz-extract")
+  file(ARCHIVE_EXTRACT INPUT "${PP_HARFBUZZ_ARCHIVE}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/_deps/harfbuzz-extract")
+  file(REMOVE_RECURSE "${PP_SDLTTF_DIR}/external/harfbuzz")
+  file(RENAME "${CMAKE_CURRENT_BINARY_DIR}/_deps/harfbuzz-extract/harfbuzz-950d232cdcd29e2e83a2099307e5624a8f1aa937" "${PP_SDLTTF_DIR}/external/harfbuzz")
+  file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/_deps/harfbuzz-extract")
+endif()
+
+add_subdirectory("${PP_SDLTTF_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_ttf-build" EXCLUDE_FROM_ALL)
+
 # --- cgltf (pinned v1.9, header-only glTF 2.0 / GLB parser) ---
 FetchContent_Declare(
   cgltf
@@ -126,6 +183,7 @@ add_executable(partsandpatterns-host
   src/js_bindings_culling.c
   src/js_bindings_programs.c
   src/js_bindings_image.c
+  src/js_bindings_font.c
   src/js_bindings_gltf.c
   src/js_bindings_audio.c
   src/js_bindings_addons.c
@@ -139,6 +197,7 @@ add_library(host-services STATIC
   src/sandbox_fs.c
   src/asset_packs.c
   src/audio_mixer.c
+  src/font_service.c
   src/gpu_renderer.c
   src/gpu_programs.c
   src/gpu_uploads.c
@@ -158,7 +217,7 @@ target_include_directories(host-services
 )
 
 find_package(ZLIB REQUIRED)
-target_link_libraries(host-services PRIVATE ZLIB::ZLIB)
+target_link_libraries(host-services PRIVATE ZLIB::ZLIB SDL3_ttf::SDL3_ttf-static)
 target_link_libraries(host-services PUBLIC SDL3::SDL3-static)
 
 if(CURL_FOUND)
@@ -180,7 +239,7 @@ enable_testing()
 add_executable(host-tests EXCLUDE_FROM_ALL test/host_services_test.c)
 target_include_directories(host-tests PRIVATE src)
 target_link_libraries(host-tests PRIVATE host-services)
-foreach(service IN ITEMS sandbox worker gltf audio plugins)
+foreach(service IN ITEMS sandbox worker gltf audio font plugins)
   add_test(NAME native-${service} COMMAND host-tests ${service})
 endforeach()
 set_tests_properties(native-audio PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")

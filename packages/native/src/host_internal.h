@@ -8,6 +8,7 @@
 #include "parts_and_patterns_host.h"
 #include "sandbox_fs.h"
 #include "parts_and_patterns_audio.h"
+#include "parts_and_patterns_font.h"
 #include "parts_and_patterns_gltf.h"
 #include "parts_and_patterns_gpu.h"
 #include "parts_and_patterns_plugin_loader.h"
@@ -80,6 +81,7 @@ void install_program_bindings(JSContext *ctx, JSValue gpu_obj);
 void install_gpu_bindings(JSContext *ctx, JSValue host_obj);
 void install_culling_bindings(JSContext *ctx, JSValue host_obj);
 void install_image_bindings(JSContext *ctx, JSValue host_obj);
+void install_font_bindings(JSContext *ctx, JSValue host_obj);
 void install_gltf_bindings(JSContext *ctx, JSValue host_obj);
 void install_audio_bindings(JSContext *ctx, JSValue host_obj);
 void install_addons_bindings(JSContext *ctx, JSValue host_obj);
