@@ -29,16 +29,18 @@ import {
   type BodyType3D,
   type Physics3DBackend,
   type RaycastHit3D,
+  type ShapeCastShape3D,
   type ShapeKind3D
 } from "./backend.ts";
 
-export type { BodyType3D, RaycastHit3D, ShapeKind3D };
+export type { BodyType3D, RaycastHit3D, ShapeCastShape3D, ShapeKind3D };
 
 export const RigidBody3D = Component.Struct(
   "RigidBody3D",
   {
     type: managed<BodyType3D>(() => "dynamic"),
     lockRotation: bool(false),
+    ccd: bool(false),
     linearDamping: f32(0),
     angularDamping: f32(0),
     gravityScale: f32(1)
@@ -90,7 +92,10 @@ export const Sensor3D = Component.Tag("Sensor3D");
 
 export interface CollisionEvent3D {
   readonly a: Entity,
-  readonly b: Entity
+  readonly b: Entity,
+  readonly point?: { readonly x: number, readonly y: number, readonly z: number },
+  readonly normal?: { readonly x: number, readonly y: number, readonly z: number },
+  readonly impulse?: number
 }
 
 export interface SensorEvent3D {
@@ -123,6 +128,7 @@ interface BodyRecord3D extends PhysicsBodyRecordBase {
   lastSyncedAvy: number,
   lastSyncedAvz: number,
   lockRotation: boolean,
+  ccd: boolean,
   linearDamping: number,
   angularDamping: number,
   gravityScale: number,
@@ -162,6 +168,15 @@ function quatChanged(
   return 1 - dot > 1e-6;
 }
 
+type PendingBodyAction3D =
+  | { readonly kind: "force", readonly entity: Entity, readonly fx: number, readonly fy: number, readonly fz: number }
+  | { readonly kind: "forceAtPoint", readonly entity: Entity, readonly fx: number, readonly fy: number, readonly fz: number, readonly px: number, readonly py: number, readonly pz: number }
+  | { readonly kind: "impulseAtPoint", readonly entity: Entity, readonly ix: number, readonly iy: number, readonly iz: number, readonly px: number, readonly py: number, readonly pz: number }
+  | { readonly kind: "torque", readonly entity: Entity, readonly tx: number, readonly ty: number, readonly tz: number }
+  | { readonly kind: "angularImpulse", readonly entity: Entity, readonly ix: number, readonly iy: number, readonly iz: number }
+  | { readonly kind: "awake", readonly entity: Entity, readonly awake: boolean }
+  | { readonly kind: "enabled", readonly entity: Entity, readonly enabled: boolean };
+
 export class PhysicsWorld3D {
   readonly backend: Physics3DBackend;
   readonly entityToBody = new Map<Entity, BodyRecord3D>();
@@ -174,6 +189,7 @@ export class PhysicsWorld3D {
   readonly impulseY: number[] = [];
   readonly impulseZ: number[] = [];
   impulseCount = 0;
+  readonly pendingActions: PendingBodyAction3D[] = [];
   readonly interpolate: boolean;
   readonly subSteps: number;
   private destroyed = false;
@@ -223,12 +239,99 @@ export class PhysicsWorld3D {
     return this.backend.overlapPoint(px, py, pz, maskBits, includeSensors);
   }
 
+  raycastAll(
+    origin: Vec3 | readonly [number, number, number],
+    direction: Vec3 | readonly [number, number, number],
+    maxDist: number,
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): RaycastHit3D[] {
+    this.flushPendingBatch();
+    const ox = Array.isArray(origin) ? origin[0]! : (origin as Vec3).x;
+    const oy = Array.isArray(origin) ? origin[1]! : (origin as Vec3).y;
+    const oz = Array.isArray(origin) ? origin[2]! : (origin as Vec3).z;
+    const dx = Array.isArray(direction) ? direction[0]! : (direction as Vec3).x;
+    const dy = Array.isArray(direction) ? direction[1]! : (direction as Vec3).y;
+    const dz = Array.isArray(direction) ? direction[2]! : (direction as Vec3).z;
+    return this.backend.raycastAll(ox, oy, oz, dx, dy, dz, maxDist, maskBits, includeSensors);
+  }
+
+  shapeCast(
+    shape: ShapeCastShape3D,
+    origin: Vec3 | readonly [number, number, number],
+    direction: Vec3 | readonly [number, number, number],
+    maxDist: number,
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): RaycastHit3D | null {
+    this.flushPendingBatch();
+    const ox = Array.isArray(origin) ? origin[0]! : (origin as Vec3).x;
+    const oy = Array.isArray(origin) ? origin[1]! : (origin as Vec3).y;
+    const oz = Array.isArray(origin) ? origin[2]! : (origin as Vec3).z;
+    const dx = Array.isArray(direction) ? direction[0]! : (direction as Vec3).x;
+    const dy = Array.isArray(direction) ? direction[1]! : (direction as Vec3).y;
+    const dz = Array.isArray(direction) ? direction[2]! : (direction as Vec3).z;
+    return this.backend.shapeCast(shape, ox, oy, oz, dx, dy, dz, maxDist, maskBits, includeSensors);
+  }
+
+  overlapAABB(
+    min: Vec3 | readonly [number, number, number],
+    max: Vec3 | readonly [number, number, number],
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): Entity[] {
+    this.flushPendingBatch();
+    const minX = Array.isArray(min) ? min[0]! : (min as Vec3).x;
+    const minY = Array.isArray(min) ? min[1]! : (min as Vec3).y;
+    const minZ = Array.isArray(min) ? min[2]! : (min as Vec3).z;
+    const maxX = Array.isArray(max) ? max[0]! : (max as Vec3).x;
+    const maxY = Array.isArray(max) ? max[1]! : (max as Vec3).y;
+    const maxZ = Array.isArray(max) ? max[2]! : (max as Vec3).z;
+    return this.backend.overlapAABB(minX, minY, minZ, maxX, maxY, maxZ, maskBits, includeSensors);
+  }
+
+  setGravity(gx: number, gy: number, gz: number): void {
+    this.backend.setGravity(gx, gy, gz);
+  }
+
+  applyForce(entity: Entity, fx: number, fy: number, fz: number): void {
+    this.pendingActions.push({ kind: "force", entity, fx, fy, fz });
+  }
+
+  applyForceAtPoint(entity: Entity, fx: number, fy: number, fz: number, px: number, py: number, pz: number): void {
+    this.pendingActions.push({ kind: "forceAtPoint", entity, fx, fy, fz, px, py, pz });
+  }
+
   applyImpulse(entity: Entity, ix: number, iy: number, iz: number): void {
     const idx = this.impulseCount++;
     this.impulseEntities[idx] = entity;
     this.impulseX[idx] = ix;
     this.impulseY[idx] = iy;
     this.impulseZ[idx] = iz;
+  }
+
+  applyImpulseAtPoint(entity: Entity, ix: number, iy: number, iz: number, px: number, py: number, pz: number): void {
+    this.pendingActions.push({ kind: "impulseAtPoint", entity, ix, iy, iz, px, py, pz });
+  }
+
+  applyTorque(entity: Entity, tx: number, ty: number, tz: number): void {
+    this.pendingActions.push({ kind: "torque", entity, tx, ty, tz });
+  }
+
+  applyAngularImpulse(entity: Entity, ix: number, iy: number, iz: number): void {
+    this.pendingActions.push({ kind: "angularImpulse", entity, ix, iy, iz });
+  }
+
+  wakeBody(entity: Entity): void {
+    this.pendingActions.push({ kind: "awake", entity, awake: true });
+  }
+
+  sleepBody(entity: Entity): void {
+    this.pendingActions.push({ kind: "awake", entity, awake: false });
+  }
+
+  setEnabled(entity: Entity, enabled: boolean): void {
+    this.pendingActions.push({ kind: "enabled", entity, enabled });
   }
 
   /** Move a body on the next physics step using its ECS rotation and velocities. */
@@ -262,6 +365,7 @@ export class PhysicsWorld3D {
     this.impulseX.length = 0;
     this.impulseY.length = 0;
     this.impulseZ.length = 0;
+    this.pendingActions.length = 0;
     this.clearPendingTeleports();
     this.teleportPool.length = 0;
     this.backend.destroy();
@@ -336,6 +440,7 @@ export class Physics3DFeature extends Feature {
       avy: 0,
       avz: 0,
       lockRotation: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -353,6 +458,7 @@ export class Physics3DFeature extends Feature {
     const scratchUpdateDesc = {
       type: "dynamic" as BodyType3D,
       lockRotation: false,
+      ccd: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -430,6 +536,7 @@ export class Physics3DFeature extends Feature {
           const rotBuf = tfCols.rotation as Float32Array;
           const rbTypes = rbCols.type as BodyType3D[];
           const rbLockRot = rbCols.lockRotation as Uint8Array;
+          const rbCcd = rbCols.ccd as Uint8Array;
           const rbLinDamp = rbCols.linearDamping as Float32Array;
           const rbAngDamp = rbCols.angularDamping as Float32Array;
           const rbGrav = rbCols.gravityScale as Float32Array;
@@ -454,6 +561,7 @@ export class Physics3DFeature extends Feature {
 
             const rbType = rbTypes[i]!;
             const lockRotation = rbLockRot[i] !== 0;
+            const ccd = rbCcd[i] !== 0;
             const linearDamping = rbLinDamp[i]!;
             const angularDamping = rbAngDamp[i]!;
             const gravityScale = rbGrav[i]!;
@@ -501,6 +609,7 @@ export class Physics3DFeature extends Feature {
               scratchCreateDesc.avy = avy;
               scratchCreateDesc.avz = avz;
               scratchCreateDesc.lockRotation = lockRotation;
+              scratchCreateDesc.ccd = ccd;
               scratchCreateDesc.linearDamping = linearDamping;
               scratchCreateDesc.angularDamping = angularDamping;
               scratchCreateDesc.gravityScale = gravityScale;
@@ -541,6 +650,7 @@ export class Physics3DFeature extends Feature {
                 lastSyncedAvy: avy,
                 lastSyncedAvz: avz,
                 lockRotation,
+                ccd,
                 linearDamping,
                 angularDamping,
                 gravityScale,
@@ -573,6 +683,7 @@ export class Physics3DFeature extends Feature {
                 shapeChanged ||
                 rbType !== rec.bodyType ||
                 lockRotation !== rec.lockRotation ||
+                ccd !== rec.ccd ||
                 Math.abs(linearDamping - rec.linearDamping) > 1e-5 ||
                 Math.abs(angularDamping - rec.angularDamping) > 1e-5 ||
                 Math.abs(gravityScale - rec.gravityScale) > 1e-5 ||
@@ -585,6 +696,7 @@ export class Physics3DFeature extends Feature {
               if(propsChanged) {
                 scratchUpdateDesc.type = rbType;
                 scratchUpdateDesc.lockRotation = lockRotation;
+                scratchUpdateDesc.ccd = ccd;
                 scratchUpdateDesc.linearDamping = linearDamping;
                 scratchUpdateDesc.angularDamping = angularDamping;
                 scratchUpdateDesc.gravityScale = gravityScale;
@@ -602,6 +714,7 @@ export class Physics3DFeature extends Feature {
                 physics.backend.queueUpdateBody(rec.handle, scratchUpdateDesc);
                 rec.bodyType = rbType;
                 rec.lockRotation = lockRotation;
+                rec.ccd = ccd;
                 rec.linearDamping = linearDamping;
                 rec.angularDamping = angularDamping;
                 rec.gravityScale = gravityScale;
@@ -737,6 +850,40 @@ export class Physics3DFeature extends Feature {
             }
           }
           physics.impulseCount = 0;
+        }
+
+        // Flush force/torque/wake/sleep/enable actions after body creates/state updates
+        if(physics.pendingActions.length > 0) {
+          physics.flushPendingBatch();
+          for(let i = 0; i < physics.pendingActions.length; i++) {
+            const act = physics.pendingActions[i]!;
+            const rec = physics.entityToBody.get(act.entity);
+            if(!rec || rec.handle === 0) continue;
+            switch(act.kind) {
+              case "force":
+                physics.backend.applyForce(rec.handle, act.fx, act.fy, act.fz);
+                break;
+              case "forceAtPoint":
+                physics.backend.applyForceAtPoint(rec.handle, act.fx, act.fy, act.fz, act.px, act.py, act.pz);
+                break;
+              case "impulseAtPoint":
+                physics.backend.applyImpulseAtPoint(rec.handle, act.ix, act.iy, act.iz, act.px, act.py, act.pz);
+                break;
+              case "torque":
+                physics.backend.applyTorque(rec.handle, act.tx, act.ty, act.tz);
+                break;
+              case "angularImpulse":
+                physics.backend.applyAngularImpulse(rec.handle, act.ix, act.iy, act.iz);
+                break;
+              case "awake":
+                physics.backend.setBodyAwake(rec.handle, act.awake);
+                break;
+              case "enabled":
+                physics.backend.setBodyEnabled(rec.handle, act.enabled);
+                break;
+            }
+          }
+          physics.pendingActions.length = 0;
         }
       }
     ).named("Physics3DFeature::syncToPhysics").inSet(Physics3DSet);

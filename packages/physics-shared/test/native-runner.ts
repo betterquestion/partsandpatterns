@@ -39,15 +39,13 @@ export async function runNativePhysicsScript<T>(
     }
     writeFileSync(entryTs, source, "utf8");
 
-    const built = await Bun.build({
-      entrypoints: [entryTs],
-      outdir: workDir,
-      naming: "bundle.js",
-      target: "browser",
-      format: "iife"
-    });
-    if(!built.success) {
-      throw new Error(`Bundle failed: ${built.logs.map(l => l.message).join("\n")}`);
+    const built = spawnSync(
+      process.execPath,
+      ["build", entryTs, "--outfile", bundleJs, "--target=browser", "--format=iife"],
+      { encoding: "utf8" }
+    );
+    if(built.status !== 0) {
+      throw new Error(`Bundle failed (${built.status}): ${built.stderr}\n${built.stdout}`);
     }
 
     const res = spawnSync(hostBin, ["--plugin", pluginPath, "--run", bundleJs], {

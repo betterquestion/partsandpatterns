@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGame, FixedUpdate, read, Startup, system, Update } from "partsandpatterns/app";
 import { changed, Commands, mut, query, type Entity } from "partsandpatterns/ecs";
-import { Quat, Vec3 } from "partsandpatterns/math";
+import { Quat, Vec2, Vec3 } from "partsandpatterns/math";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
 import { runNativePhysicsScript } from "../../physics-shared/test/native-runner.ts";
 import {
@@ -931,5 +931,362 @@ console.log(JSON.stringify({
     expect(result.atomicBatchFailurePreservedState).toBe(true);
     expect(result.capacityOverflowThrewAndRecycled).toBe(true);
     expect(result.worldsCreatedAndDestroyed).toBe(20);
+  });
+
+  it("supports forces, torques, point impulses, sleep/enable, gravity, CCD, contact details, and queries with native-vs-headless parity (#17)", async () => {
+    function runScenario(forceHeadless: boolean) {
+      const game = createGame()
+        .use(TransformFeature)
+        .use(new Physics2DFeature({ gravity: [0, 0], interpolate: false, forceHeadless }));
+
+      const contactEvents: Array<{
+        a: unknown,
+        b: unknown,
+        hasPoint: boolean,
+        normalLen: number,
+        impulse: number
+      }> = [];
+      game.addSystem(
+        Update,
+        system({ onStart: read(CollisionStarted2D) }, ({ onStart }) => {
+          for(const ev of onStart) {
+            contactEvents.push({
+              a: ev.a,
+              b: ev.b,
+              hasPoint: ev.point !== undefined && Number.isFinite(ev.point.x) && Number.isFinite(ev.point.y),
+              normalLen: ev.normal ? Math.hypot(ev.normal.x, ev.normal.y) : 0,
+              impulse: ev.impulse ?? 0
+            });
+          }
+        })
+      );
+      game.start();
+      const spatial = game.world.requireResource(SpatialQuery2D);
+
+      // 1. Force, torque, point-impulse, angular-impulse
+      const bForce = game.world.spawn(
+        Transform({ position: new Vec3(0, 0, 0) }),
+        RigidBody2D({ type: "dynamic" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+      );
+      const bTorque = game.world.spawn(
+        Transform({ position: new Vec3(0, 10, 0) }),
+        RigidBody2D({ type: "dynamic" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+      );
+      const bPtImp = game.world.spawn(
+        Transform({ position: new Vec3(0, 20, 0) }),
+        RigidBody2D({ type: "dynamic" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+      );
+      spatial.applyForce(bForce, 60, 0);
+      spatial.applyTorque(bTorque, 20);
+      spatial.applyImpulseAtPoint(bPtImp, 10, 0, 0, 20.4);
+      spatial.applyAngularImpulse(bTorque, 2);
+      game.frame(1 / 60);
+      game.frame(1 / 60);
+
+      const forceVx = game.world.get(bForce, LinearVelocity2D)!.value.x;
+      const torqueAvel = game.world.get(bTorque, AngularVelocity2D)!.value;
+      const ptImpVx = game.world.get(bPtImp, LinearVelocity2D)!.value.x;
+      const ptImpAvel = game.world.get(bPtImp, AngularVelocity2D)!.value;
+
+      // 2. Sleep / wake / setEnabled + setGravity
+      const bCtrl = game.world.spawn(
+        Transform({ position: new Vec3(20, 0, 0) }),
+        RigidBody2D({ type: "dynamic" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+      );
+      game.frame(1 / 60);
+      spatial.setEnabled(bCtrl, false);
+      spatial.setGravity(0, 15);
+      game.frame(1 / 60);
+      game.frame(1 / 60);
+      const disabledY = game.world.get(bCtrl, Transform)!.position.y;
+      const disabledOverlapCount = spatial.overlapAABB([19, -1], [21, 1]).length;
+      spatial.setEnabled(bCtrl, true);
+      spatial.sleepBody(bCtrl);
+      spatial.wakeBody(bCtrl);
+      game.frame(1 / 60);
+      game.frame(1 / 60);
+      const enabledY = game.world.get(bCtrl, Transform)!.position.y;
+
+      // 3. CCD bullet vs thin static wall
+      spatial.setGravity(0, 0);
+      game.world.spawn(
+        Transform({ position: new Vec3(50, 0, 0) }),
+        RigidBody2D({ type: "static" }),
+        Collider2D({ shape: "box", p0: 0.1, p1: 5 })
+      );
+      const bullet = game.world.spawn(
+        Transform({ position: new Vec3(45, 0, 0) }),
+        RigidBody2D({ type: "dynamic", ccd: true }),
+        Collider2D({ shape: "box", p0: 0.2, p1: 0.2, density: 1 }),
+        LinearVelocity2D({ value: new Vec2(300, 0) })
+      );
+      for(let i = 0; i < 6; i++) game.frame(1 / 60);
+      const bulletX = game.world.get(bullet, Transform)!.position.x;
+
+      // 4. Contact details (point, normal, impulse) on collision
+      const floor = game.world.spawn(
+        Transform({ position: new Vec3(-50, 0, 0) }),
+        RigidBody2D({ type: "static" }),
+        Collider2D({ shape: "box", p0: 5, p1: 0.5 })
+      );
+      const dropper = game.world.spawn(
+        Transform({ position: new Vec3(-50, 1.4, 0) }),
+        RigidBody2D({ type: "dynamic" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 }),
+        LinearVelocity2D({ value: new Vec2(0, -12) })
+      );
+      for(let i = 0; i < 10; i++) game.frame(1 / 60);
+      const dropContact = contactEvents.find(
+        c => (c.a === floor && c.b === dropper) || (c.a === dropper && c.b === floor)
+      );
+
+      // 5. Queries: raycastAll, shapeCast, overlapAABB
+      const q1 = game.world.spawn(
+        Transform({ position: new Vec3(100, 0, 0) }),
+        RigidBody2D({ type: "static" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+      );
+      const q2 = game.world.spawn(
+        Transform({ position: new Vec3(104, 0, 0) }),
+        RigidBody2D({ type: "static" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+      );
+      const qOffset = game.world.spawn(
+        Transform({ position: new Vec3(100, 1.2, 0) }),
+        RigidBody2D({ type: "static" }),
+        Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+      );
+      game.frame(1 / 60);
+      game.frame(1 / 60);
+      const allHits = spatial.raycastAll([96, 0], [1, 0], 15);
+      const castHit = spatial.shapeCast({ kind: "circle", radius: 0.6 }, [96, 0.8], [1, 0], 10);
+      const aabbHits = spatial.overlapAABB([99, -1], [105, 2]);
+
+      game.destroy();
+      return {
+        backend: spatial.backendName,
+        forceVx,
+        torqueAvel,
+        ptImpVx,
+        ptImpAvel,
+        disabledY,
+        disabledOverlapCount,
+        enabledY,
+        bulletX,
+        dropContact,
+        allHitEntities: allHits.map(h => h.entity),
+        allHitOrdered: allHits.length === 2 && allHits[0]!.fraction < allHits[1]!.fraction,
+        q1,
+        q2,
+        qOffset,
+        castHitEntity: castHit?.entity ?? null,
+        aabbCount: aabbHits.length
+      };
+    }
+
+    const headless = runScenario(true);
+    expect(headless.backend).toBe("headless");
+    expect(headless.forceVx).toBeGreaterThan(0.5);
+    expect(headless.torqueAvel).toBeGreaterThan(0.5);
+    expect(headless.ptImpVx).toBeGreaterThan(0.5);
+    expect(Math.abs(headless.ptImpAvel)).toBeGreaterThan(0.5);
+    expect(headless.disabledY).toBeCloseTo(0, 4);
+    expect(headless.disabledOverlapCount).toBe(0);
+    expect(headless.enabledY).toBeGreaterThan(0);
+    expect(headless.bulletX).toBeLessThan(50.2);
+    expect(headless.dropContact).toBeDefined();
+    expect(headless.dropContact!.hasPoint).toBe(true);
+    expect(headless.dropContact!.normalLen).toBeCloseTo(1, 2);
+    expect(headless.dropContact!.impulse).toBeGreaterThan(0);
+    expect(headless.allHitOrdered).toBe(true);
+    expect(headless.allHitEntities).toEqual([headless.q1, headless.q2]);
+    expect(headless.castHitEntity).toBe(headless.qOffset);
+    expect(headless.aabbCount).toBe(3);
+
+    // Native Box2D parity check
+    const native = await runNative2D<{
+      backend: string,
+      forceVx: number,
+      torqueAvel: number,
+      ptImpVx: number,
+      ptImpAvel: number,
+      disabledY: number,
+      disabledOverlapCount: number,
+      enabledY: number,
+      bulletX: number,
+      dropContact?: { hasPoint: boolean, normalLen: number, impulse: number },
+      allHitOrdered: boolean,
+      castHitOk: boolean,
+      aabbCount: number
+    }>(`
+import { createGame, read, system, Update } from "partsandpatterns/app";
+import { Vec2, Vec3 } from "partsandpatterns/math";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
+import {
+  AngularVelocity2D,
+  Collider2D,
+  CollisionStarted2D,
+  LinearVelocity2D,
+  Physics2DFeature,
+  RigidBody2D,
+  SpatialQuery2D
+} from "__PHYSICS2D_INDEX__";
+
+const game = createGame()
+  .use(TransformFeature)
+  .use(new Physics2DFeature({ gravity: [0, 0], interpolate: false }));
+
+const contactEvents = [];
+game.addSystem(
+  Update,
+  system({ onStart: read(CollisionStarted2D) }, ({ onStart }) => {
+    for(const ev of onStart) {
+      contactEvents.push({
+        a: ev.a,
+        b: ev.b,
+        hasPoint: ev.point !== undefined && Number.isFinite(ev.point.x) && Number.isFinite(ev.point.y),
+        normalLen: ev.normal ? Math.hypot(ev.normal.x, ev.normal.y) : 0,
+        impulse: ev.impulse ?? 0
+      });
+    }
+  })
+);
+game.start();
+const spatial = game.world.requireResource(SpatialQuery2D);
+
+const bForce = game.world.spawn(
+  Transform({ position: new Vec3(0, 0, 0) }),
+  RigidBody2D({ type: "dynamic" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+);
+const bTorque = game.world.spawn(
+  Transform({ position: new Vec3(0, 10, 0) }),
+  RigidBody2D({ type: "dynamic" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+);
+const bPtImp = game.world.spawn(
+  Transform({ position: new Vec3(0, 20, 0) }),
+  RigidBody2D({ type: "dynamic" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+);
+spatial.applyForce(bForce, 60, 0);
+spatial.applyTorque(bTorque, 20);
+spatial.applyImpulseAtPoint(bPtImp, 10, 0, 0, 20.4);
+spatial.applyAngularImpulse(bTorque, 2);
+game.frame(1 / 60);
+game.frame(1 / 60);
+const forceVx = game.world.get(bForce, LinearVelocity2D).value.x;
+const torqueAvel = game.world.get(bTorque, AngularVelocity2D).value;
+const ptImpVx = game.world.get(bPtImp, LinearVelocity2D).value.x;
+const ptImpAvel = game.world.get(bPtImp, AngularVelocity2D).value;
+
+const bCtrl = game.world.spawn(
+  Transform({ position: new Vec3(20, 0, 0) }),
+  RigidBody2D({ type: "dynamic" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 })
+);
+game.frame(1 / 60);
+spatial.setEnabled(bCtrl, false);
+spatial.setGravity(0, 15);
+game.frame(1 / 60);
+game.frame(1 / 60);
+const disabledY = game.world.get(bCtrl, Transform).position.y;
+const disabledOverlapCount = spatial.overlapAABB([19, -1], [21, 1]).length;
+spatial.setEnabled(bCtrl, true);
+spatial.sleepBody(bCtrl);
+spatial.wakeBody(bCtrl);
+game.frame(1 / 60);
+game.frame(1 / 60);
+const enabledY = game.world.get(bCtrl, Transform).position.y;
+
+spatial.setGravity(0, 0);
+game.world.spawn(
+  Transform({ position: new Vec3(50, 0, 0) }),
+  RigidBody2D({ type: "static" }),
+  Collider2D({ shape: "box", p0: 0.1, p1: 5 })
+);
+const bullet = game.world.spawn(
+  Transform({ position: new Vec3(45, 0, 0) }),
+  RigidBody2D({ type: "dynamic", ccd: true }),
+  Collider2D({ shape: "box", p0: 0.2, p1: 0.2, density: 1 }),
+  LinearVelocity2D({ value: new Vec2(300, 0) })
+);
+for(let i = 0; i < 6; i++) game.frame(1 / 60);
+const bulletX = game.world.get(bullet, Transform).position.x;
+
+const floor = game.world.spawn(
+  Transform({ position: new Vec3(-50, 0, 0) }),
+  RigidBody2D({ type: "static" }),
+  Collider2D({ shape: "box", p0: 5, p1: 0.5 })
+);
+const dropper = game.world.spawn(
+  Transform({ position: new Vec3(-50, 1.4, 0) }),
+  RigidBody2D({ type: "dynamic" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5, density: 1 }),
+  LinearVelocity2D({ value: new Vec2(0, -12) })
+);
+for(let i = 0; i < 10; i++) game.frame(1 / 60);
+const dropContact = contactEvents.find(
+  c => (c.a === floor && c.b === dropper) || (c.a === dropper && c.b === floor)
+);
+
+const q1 = game.world.spawn(
+  Transform({ position: new Vec3(100, 0, 0) }),
+  RigidBody2D({ type: "static" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+);
+const q2 = game.world.spawn(
+  Transform({ position: new Vec3(104, 0, 0) }),
+  RigidBody2D({ type: "static" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+);
+const qOffset = game.world.spawn(
+  Transform({ position: new Vec3(100, 1.2, 0) }),
+  RigidBody2D({ type: "static" }),
+  Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+);
+game.frame(1 / 60);
+game.frame(1 / 60);
+const allHits = spatial.raycastAll([96, 0], [1, 0], 15);
+const castHit = spatial.shapeCast({ kind: "circle", radius: 0.6 }, [96, 0.8], [1, 0], 10);
+const aabbHits = spatial.overlapAABB([99, -1], [105, 2]);
+game.destroy();
+
+console.log(JSON.stringify({
+  backend: spatial.backendName,
+  forceVx,
+  torqueAvel,
+  ptImpVx,
+  ptImpAvel,
+  disabledY,
+  disabledOverlapCount,
+  enabledY,
+  bulletX,
+  dropContact,
+  allHitOrdered: allHits.length === 2 && allHits[0].fraction < allHits[1].fraction && allHits[0].entity === q1 && allHits[1].entity === q2,
+  castHitOk: castHit !== null && castHit.entity === qOffset,
+  aabbCount: aabbHits.length
+}));
+`);
+    expect(native.backend).toBe("box2d");
+    expect(native.forceVx).toBeGreaterThan(0.5);
+    expect(native.torqueAvel).toBeGreaterThan(0.5);
+    expect(native.ptImpVx).toBeGreaterThan(0.5);
+    expect(Math.abs(native.ptImpAvel)).toBeGreaterThan(0.5);
+    expect(native.disabledY).toBeCloseTo(0, 4);
+    expect(native.disabledOverlapCount).toBe(0);
+    expect(native.enabledY).toBeGreaterThan(0);
+    expect(native.bulletX).toBeLessThan(50.2);
+    expect(native.dropContact).toBeDefined();
+    expect(native.dropContact!.hasPoint).toBe(true);
+    expect(native.dropContact!.normalLen).toBeCloseTo(1, 2);
+    expect(native.dropContact!.impulse).toBeGreaterThan(0);
+    expect(native.allHitOrdered).toBe(true);
+    expect(native.castHitOk).toBe(true);
+    expect(native.aabbCount).toBe(3);
   });
 });

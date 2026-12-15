@@ -125,7 +125,8 @@ static int exec_create_body(
   bdef.rotation = b2MakeRot(angle);
   bdef.linearVelocity = (b2Vec2){ vx, vy };
   bdef.angularVelocity = ang_vel;
-  bdef.fixedRotation = fixed_rot != 0u;
+  bdef.fixedRotation = (fixed_rot & 1u) != 0u;
+  bdef.isBullet = (fixed_rot & 2u) != 0u;
   bdef.linearDamping = lin_damp;
   bdef.angularDamping = ang_damp;
   bdef.gravityScale = grav_scale;
@@ -217,7 +218,8 @@ static int exec_update_body(Physics2DState *st, uint32_t world_idx, const uint8_
   b2BodyId bid = st->body_ids[slot_idx];
   meta->body_type = btype;
   b2Body_SetType(bid, btype == 0u ? b2_staticBody : (btype == 1u ? b2_kinematicBody : b2_dynamicBody));
-  b2Body_SetFixedRotation(bid, fixed_rot != 0u);
+  b2Body_SetFixedRotation(bid, (fixed_rot & 1u) != 0u);
+  b2Body_SetBullet(bid, (fixed_rot & 2u) != 0u);
   b2Body_SetLinearDamping(bid, lin_damp);
   b2Body_SetAngularDamping(bid, ang_damp);
   b2Body_SetGravityScale(bid, grav_scale);
@@ -419,7 +421,8 @@ static int exec_step_and_serialize(
   size_t required = header_bytes
     + created_bytes
     + (size_t)body_count * BODY2D_SYNC_RECORD_BYTES
-    + (size_t)(cb_count + total_ce_count + sb_count + total_se_count) * 16u;
+    + (size_t)cb_count * 36u
+    + (size_t)(total_ce_count + sb_count + total_se_count) * 16u;
 
   bool overflow = false;
   uint8_t *dst = physics_prepare_step_output(w, required, out_bytes, out_cap, &overflow);
@@ -471,7 +474,55 @@ static int exec_step_and_serialize(
     }
     physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
     physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
-    cursor += 16u;
+    b2Manifold m = ce.beginEvents[i].manifold;
+    float px = 0.0f, py = 0.0f;
+    float nx = m.normal.x, ny = m.normal.y;
+    float impulse = 0.0f;
+    if (m.pointCount > 0) {
+      for (int k = 0; k < m.pointCount; k++) {
+        px += m.points[k].point.x;
+        py += m.points[k].point.y;
+        if (m.points[k].normalImpulse > impulse) impulse = m.points[k].normalImpulse;
+      }
+      px /= (float)m.pointCount;
+      py /= (float)m.pointCount;
+    } else {
+      b2Vec2 pa = b2Body_GetPosition(b2Shape_GetBody(ce.beginEvents[i].shapeIdA));
+      b2Vec2 pb = b2Body_GetPosition(b2Shape_GetBody(ce.beginEvents[i].shapeIdB));
+      px = 0.5f * (pa.x + pb.x);
+      py = 0.5f * (pa.y + pb.y);
+    }
+    // Check solved post-step contact data on body A (and body B if A is static) for non-zero normalImpulse.
+    b2BodyId bodyA = b2Shape_GetBody(ce.beginEvents[i].shapeIdA);
+    b2BodyId bodyB = b2Shape_GetBody(ce.beginEvents[i].shapeIdB);
+    b2BodyId query_body = b2Body_GetType(bodyA) == b2_staticBody ? bodyB : bodyA;
+    b2ContactData cdata[16];
+    int ccount = b2Body_GetContactData(query_body, cdata, 16);
+    for (int ci = 0; ci < ccount; ci++) {
+      bool match_ab = (memcmp(&cdata[ci].shapeIdA, &ce.beginEvents[i].shapeIdA, sizeof(b2ShapeId)) == 0 &&
+                       memcmp(&cdata[ci].shapeIdB, &ce.beginEvents[i].shapeIdB, sizeof(b2ShapeId)) == 0);
+      bool match_ba = (memcmp(&cdata[ci].shapeIdA, &ce.beginEvents[i].shapeIdB, sizeof(b2ShapeId)) == 0 &&
+                       memcmp(&cdata[ci].shapeIdB, &ce.beginEvents[i].shapeIdA, sizeof(b2ShapeId)) == 0);
+      if (match_ab || match_ba) {
+        if (cdata[ci].manifold.pointCount > 0) {
+          float sum_imp = 0.0f;
+          for (int k = 0; k < cdata[ci].manifold.pointCount; k++) {
+            float pt_imp = cdata[ci].manifold.points[k].totalNormalImpulse > 0.0f
+              ? cdata[ci].manifold.points[k].totalNormalImpulse
+              : cdata[ci].manifold.points[k].normalImpulse;
+            sum_imp += pt_imp;
+          }
+          if (sum_imp > impulse) impulse = sum_imp;
+        }
+        break;
+      }
+    }
+    physics_wr_f32(dst + cursor + 16u, px);
+    physics_wr_f32(dst + cursor + 20u, py);
+    physics_wr_f32(dst + cursor + 24u, nx);
+    physics_wr_f32(dst + cursor + 28u, ny);
+    physics_wr_f32(dst + cursor + 32u, impulse);
+    cursor += 36u;
   }
 
   for (int i = 0; i < ce.endCount; i++) {
@@ -595,6 +646,72 @@ static bool overlap_point_cb(b2ShapeId shape_id, void *context) {
       if (off + 8u <= ctx->out_cap) {
         physics_wr_f64(ctx->out_bytes + off, (double)meta->entity_id);
       }
+    }
+  }
+  return true;
+}
+
+typedef struct RaycastHit2DRec {
+  double entity_id;
+  float px;
+  float py;
+  float nx;
+  float ny;
+  float fraction;
+} RaycastHit2DRec;
+
+typedef struct RaycastAll2DCtx {
+  bool include_sensors;
+  RaycastHit2DRec *hits;
+  uint32_t count;
+  uint32_t cap;
+} RaycastAll2DCtx;
+
+static float raycast_all_2d_cb(b2ShapeId shape_id, b2Vec2 point, b2Vec2 normal, float fraction, void *context) {
+  RaycastAll2DCtx *ctx = (RaycastAll2DCtx *)context;
+  if (!ctx->include_sensors && b2Shape_IsSensor(shape_id)) return -1.0f;
+  if (fraction == 0.0f && normal.x == 0.0f && normal.y == 0.0f) return -1.0f;
+  PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b2Body_GetUserData(b2Shape_GetBody(shape_id));
+  if (!meta || !meta->active) return 1.0f;
+  if (ctx->count == ctx->cap) {
+    uint32_t next_cap = ctx->cap == 0u ? 16u : ctx->cap * 2u;
+    RaycastHit2DRec *next = (RaycastHit2DRec *)realloc(ctx->hits, (size_t)next_cap * sizeof(RaycastHit2DRec));
+    if (!next) return 0.0f;
+    ctx->hits = next;
+    ctx->cap = next_cap;
+  }
+  RaycastHit2DRec *rec = &ctx->hits[ctx->count++];
+  rec->entity_id = (double)meta->entity_id;
+  rec->px = point.x;
+  rec->py = point.y;
+  rec->nx = normal.x;
+  rec->ny = normal.y;
+  rec->fraction = fraction;
+  return 1.0f;
+}
+
+static int cmp_raycast_hit_2d(const void *a, const void *b) {
+  float fa = ((const RaycastHit2DRec *)a)->fraction;
+  float fb = ((const RaycastHit2DRec *)b)->fraction;
+  return (fa > fb) - (fa < fb);
+}
+
+typedef struct OverlapAabb2DCtx {
+  bool include_sensors;
+  uint8_t *out_bytes;
+  size_t out_cap;
+  uint32_t count;
+} OverlapAabb2DCtx;
+
+static bool overlap_aabb_2d_cb(b2ShapeId shape_id, void *context) {
+  OverlapAabb2DCtx *ctx = (OverlapAabb2DCtx *)context;
+  if (!ctx->include_sensors && b2Shape_IsSensor(shape_id)) return true;
+  PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b2Body_GetUserData(b2Shape_GetBody(shape_id));
+  if (meta && meta->active) {
+    uint32_t idx = ctx->count++;
+    size_t off = 4u + (size_t)idx * 8u;
+    if (off + 8u <= ctx->out_cap) {
+      physics_wr_f64(ctx->out_bytes + off, (double)meta->entity_id);
     }
   }
   return true;
@@ -857,6 +974,234 @@ static int physics2d_invoke(
       }
       physics_wr_u32(out_bytes + 0u, ctx.count);
       *out_len = required;
+      return 0;
+    }
+
+    case OP_SET_GRAVITY: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b2Vec2 g = { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u) };
+      b2World_SetGravity(st->world_ids[world_idx], g);
+      return 0;
+    }
+
+    case OP_APPLY_FORCE: {
+      if (in_len < 16u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Body_ApplyForceToCenter(st->body_ids[slot_idx], (b2Vec2){ physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) }, true);
+      return 0;
+    }
+
+    case OP_APPLY_FORCE_AT_POINT: {
+      if (in_len < 24u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Vec2 f = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) };
+      b2Vec2 p = { physics_rd_f32(in_bytes + 16u), physics_rd_f32(in_bytes + 20u) };
+      b2Body_ApplyForce(st->body_ids[slot_idx], f, p, true);
+      return 0;
+    }
+
+    case OP_APPLY_IMPULSE_AT_POINT: {
+      if (in_len < 24u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Vec2 imp = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) };
+      b2Vec2 p = { physics_rd_f32(in_bytes + 16u), physics_rd_f32(in_bytes + 20u) };
+      b2Body_ApplyLinearImpulse(st->body_ids[slot_idx], imp, p, true);
+      return 0;
+    }
+
+    case OP_APPLY_TORQUE: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Body_ApplyTorque(st->body_ids[slot_idx], physics_rd_f32(in_bytes + 8u), true);
+      return 0;
+    }
+
+    case OP_APPLY_ANGULAR_IMPULSE: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Body_ApplyAngularImpulse(st->body_ids[slot_idx], physics_rd_f32(in_bytes + 8u), true);
+      return 0;
+    }
+
+    case OP_SET_BODY_AWAKE: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b2Body_SetAwake(st->body_ids[slot_idx], physics_rd_u32(in_bytes + 8u) != 0u);
+      return 0;
+    }
+
+    case OP_SET_BODY_ENABLED: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b2Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      if (physics_rd_u32(in_bytes + 8u) != 0u) b2Body_Enable(st->body_ids[slot_idx]);
+      else b2Body_Disable(st->body_ids[slot_idx]);
+      return 0;
+    }
+
+    case OP_RAYCAST_ALL: {
+      if (in_len < 28u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b2Vec2 origin = { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u) };
+      b2Vec2 translation = { physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 20u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 24u);
+      b2QueryFilter filter = b2DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      RaycastAll2DCtx ctx = { .include_sensors = include_sensors != 0u, .hits = NULL, .count = 0u, .cap = 0u };
+      b2World_CastRay(st->world_ids[world_idx], origin, translation, filter, raycast_all_2d_cb, &ctx);
+      if (ctx.count > 1u) {
+        qsort(ctx.hits, ctx.count, sizeof(RaycastHit2DRec), cmp_raycast_hit_2d);
+      }
+      size_t required = 4u + (size_t)ctx.count * 28u;
+      if (required > out_cap) {
+        free(ctx.hits);
+        physics_wr_u32(out_bytes + 0u, (uint32_t)required);
+        return ERR_BUFFER_TOO_SMALL;
+      }
+      physics_wr_u32(out_bytes + 0u, ctx.count);
+      size_t off = 4u;
+      for (uint32_t i = 0u; i < ctx.count; i++) {
+        physics_wr_f64(out_bytes + off + 0u, ctx.hits[i].entity_id);
+        physics_wr_f32(out_bytes + off + 8u, ctx.hits[i].px);
+        physics_wr_f32(out_bytes + off + 12u, ctx.hits[i].py);
+        physics_wr_f32(out_bytes + off + 16u, ctx.hits[i].nx);
+        physics_wr_f32(out_bytes + off + 20u, ctx.hits[i].ny);
+        physics_wr_f32(out_bytes + off + 24u, ctx.hits[i].fraction);
+        off += 28u;
+      }
+      free(ctx.hits);
+      *out_len = required;
+      return 0;
+    }
+
+    case OP_OVERLAP_AABB: {
+      if (in_len < 28u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b2AABB aabb = {
+        { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u) },
+        { physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) }
+      };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 20u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 24u);
+      b2QueryFilter filter = b2DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      OverlapAabb2DCtx ctx = { .include_sensors = include_sensors != 0u, .out_bytes = out_bytes, .out_cap = out_cap, .count = 0u };
+      b2World_OverlapAABB(st->world_ids[world_idx], aabb, filter, overlap_aabb_2d_cb, &ctx);
+      size_t required = 4u + (size_t)ctx.count * 8u;
+      if (required > out_cap) {
+        physics_wr_u32(out_bytes + 0u, (uint32_t)required);
+        return ERR_BUFFER_TOO_SMALL;
+      }
+      physics_wr_u32(out_bytes + 0u, ctx.count);
+      *out_len = required;
+      return 0;
+    }
+
+    case OP_SHAPE_CAST: {
+      if (in_len < 40u || out_cap < 32u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t shape_kind = physics_rd_u32(in_bytes + 4u); /* 0=box, 1=circle */
+      float p0 = physics_rd_f32(in_bytes + 8u);
+      float p1 = physics_rd_f32(in_bytes + 12u);
+      float ox = physics_rd_f32(in_bytes + 16u);
+      float oy = physics_rd_f32(in_bytes + 20u);
+      b2Vec2 translation = { physics_rd_f32(in_bytes + 24u), physics_rd_f32(in_bytes + 28u) };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 32u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 36u);
+      b2ShapeProxy proxy;
+      if (shape_kind == 1u) {
+        b2Vec2 pt = { ox, oy };
+        proxy = b2MakeProxy(&pt, 1, p0 > 0.001f ? p0 : 0.001f);
+      } else {
+        float hx = p0 > 0.001f ? p0 : 0.001f;
+        float hy = p1 > 0.001f ? p1 : 0.001f;
+        b2Vec2 pts[4] = {
+          { ox - hx, oy - hy },
+          { ox + hx, oy - hy },
+          { ox + hx, oy + hy },
+          { ox - hx, oy + hy }
+        };
+        proxy = b2MakeProxy(pts, 4, 0.0f);
+      }
+      b2QueryFilter filter = b2DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      RaycastClosestCtx ctx = {
+        .include_sensors = include_sensors != 0u,
+        .hit = false,
+        .shape_id = b2_nullShapeId,
+        .point = { 0.0f, 0.0f },
+        .normal = { 0.0f, 0.0f },
+        .fraction = 1.0f
+      };
+      b2World_CastShape(st->world_ids[world_idx], &proxy, translation, filter, raycast_closest_cb, &ctx);
+      if (!ctx.hit || !b2Shape_IsValid(ctx.shape_id)) {
+        physics_wr_u32(out_bytes + 0u, 0u);
+        *out_len = 4u;
+        return 0;
+      }
+      PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b2Body_GetUserData(b2Shape_GetBody(ctx.shape_id));
+      physics_wr_u32(out_bytes + 0u, 1u);
+      physics_wr_f64(out_bytes + 4u, (meta && meta->active) ? (double)meta->entity_id : 0.0);
+      physics_wr_f32(out_bytes + 12u, ctx.point.x);
+      physics_wr_f32(out_bytes + 16u, ctx.point.y);
+      physics_wr_f32(out_bytes + 20u, ctx.normal.x);
+      physics_wr_f32(out_bytes + 24u, ctx.normal.y);
+      physics_wr_f32(out_bytes + 28u, ctx.fraction);
+      *out_len = 32u;
       return 0;
     }
 
