@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createGame } from "../src/app/index.ts";
-import { AssetFeature, AssetServer } from "../src/assets/index.ts";
+import { AssetFeature, Assets, AssetServer } from "../src/assets/index.ts";
 import {
   AudioBackendResource,
   AudioBus,
@@ -13,6 +13,7 @@ import {
   createChordClip,
   createToneClip,
   HeadlessAudioBackend,
+  NativeAudioBackend,
   SpatialAudio
 } from "../src/audio/index.ts";
 import { AppLifecyclePhase, PlatformResource } from "../src/platform/index.ts";
@@ -117,9 +118,10 @@ describe("partsandpatterns/audio", () => {
     const clip = assets.add(AudioClip, createToneClip(523.25, 0.2));
 
     // Spawn listener at origin and spatial one-shot despawn emitter to the right
+    const SfxBus = new AudioBus("sfx");
     game.world.spawn(AudioListener(), Transform.fromXYZ(0, 0, 0));
     const emitter = game.world.spawn(
-      AudioPlayer({ clip, mode: "despawn", volume: 0.8, bus: AudioBus.Sfx }),
+      AudioPlayer({ clip, mode: "despawn", volume: 0.8, bus: SfxBus }),
       SpatialAudio({ minDistance: 1, maxDistance: 20, rolloff: 1 }),
       Transform.fromXYZ(4, 0, 0)
     );
@@ -135,7 +137,7 @@ describe("partsandpatterns/audio", () => {
     expect(voice!.volume).toBeLessThan(0.8);
 
     // Muting sfx bus drops effective volume to 0
-    buses.setMuted(AudioBus.Sfx, true);
+    buses.setMuted(SfxBus, true);
     game.frame(1 / 60);
     expect(backend.voices.get(voiceId)!.volume).toBe(0);
 
@@ -402,15 +404,16 @@ describe("partsandpatterns/audio", () => {
     expect(game.world.has(listener, Transform)).toBe(true);
 
     // Non-finite bus volumes must be ignored rather than propagating NaN
-    buses.setVolume(AudioBus.Sfx, 0.75);
-    buses.setVolume(AudioBus.Sfx, Number.NaN);
-    buses.setVolume(AudioBus.Sfx, Number.POSITIVE_INFINITY);
-    buses.setVolume(AudioBus.Sfx, Number.NEGATIVE_INFINITY);
-    expect(buses.getVolume(AudioBus.Sfx)).toBeCloseTo(0.75, 5);
-    expect(buses.effectiveVolume(AudioBus.Sfx)).toBeCloseTo(0.75, 5);
+    const SfxBus = new AudioBus("sfx");
+    buses.setVolume(SfxBus, 0.75);
+    buses.setVolume(SfxBus, Number.NaN);
+    buses.setVolume(SfxBus, Number.POSITIVE_INFINITY);
+    buses.setVolume(SfxBus, Number.NEGATIVE_INFINITY);
+    expect(buses.getVolume(SfxBus)).toBeCloseTo(0.75, 5);
+    expect(buses.effectiveVolume(SfxBus)).toBeCloseTo(0.75, 5);
 
     game.world.spawn(
-      AudioPlayer({ clip, mode: "loop", volume: 1.0, bus: AudioBus.Sfx }),
+      AudioPlayer({ clip, mode: "loop", volume: 1.0, bus: SfxBus }),
       SpatialAudio({ minDistance: 1, maxDistance: 20, rolloff: 1 }),
       Transform.fromXYZ(5, 0, 0)
     );
@@ -420,5 +423,128 @@ describe("partsandpatterns/audio", () => {
     expect(voice.pan).toBeCloseTo(1, 2);
     expect(Number.isFinite(voice.volume)).toBe(true);
     expect(voice.volume).toBeGreaterThan(0);
+  });
+
+  it("supports hierarchical user-defined buses, DSP effects, and live bus rerouting", () => {
+    const backend = new HeadlessAudioBackend();
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, backend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const buses = game.world.requireResource(AudioBuses);
+    const clip = assets.add(AudioClip, createToneClip(440, 0.5));
+
+    const SfxBus = new AudioBus("sfx");
+    const WeaponsBus = new AudioBus("weapons", SfxBus);
+    const UiBus = new AudioBus("ui");
+
+    buses.setVolume(AudioBus.Master, 0.8);
+    buses.setVolume(SfxBus, 0.5);
+    buses.setVolume(WeaponsBus, 0.5);
+    expect(buses.effectiveVolume(WeaponsBus)).toBeCloseTo(0.2, 5);
+    expect(buses.getParent(WeaponsBus)).toBe("sfx");
+    expect(buses.getParent(SfxBus)).toBe("master");
+    expect(buses.getParent(AudioBus.Master)).toBeNull();
+
+    // Prevent cycles when re-parenting
+    buses.setParent(SfxBus, WeaponsBus);
+    expect(buses.getParent(SfxBus)).toBe("master");
+
+    buses.setLowPass(SfxBus, { enabled: true, cutoffHz: 600, resonance: 1.2 });
+    buses.setReverb(WeaponsBus, { enabled: true, roomSize: 0.75, damping: 0.3, wet: 0.45 });
+
+    const player = game.world.spawn(AudioPlayer({ clip, mode: "loop", volume: 1.0, bus: WeaponsBus }));
+    game.frame(1 / 60);
+
+    const voice = [...backend.voices.values()][0]!;
+    expect(voice.busName).toBe("weapons");
+    expect(voice.volume).toBeCloseTo(0.2, 5);
+    expect(backend.buses.get("sfx")?.lowPass?.cutoffHz).toBe(600);
+    expect(backend.buses.get("weapons")?.reverb?.wet).toBeCloseTo(0.45, 5);
+
+    // Reroute player to UiBus live
+    game.world.get(player, AudioPlayer)!.bus = UiBus;
+    game.frame(1 / 60);
+    expect(voice.busName).toBe("ui");
+    expect(voice.volume).toBeCloseTo(0.8, 5);
+
+    // Clear DSP effects
+    buses.setLowPass(SfxBus, null);
+    buses.setReverb(WeaponsBus, null);
+    game.frame(1 / 60);
+    expect(backend.buses.get("sfx")?.lowPass).toBeNull();
+    expect(backend.buses.get("weapons")?.reverb).toBeNull();
+  });
+
+  it("loads #stream audio clips without decoding into JS RAM and routes native bus mixing", async () => {
+    const calls: string[] = [];
+    const mockNative = {
+      isAvailable: () => true,
+      uploadClip: () => true,
+      loadClipFile: (_id: number, relPath: string, stream?: boolean) => {
+        calls.push(`loadClipFile:${relPath}:${String(stream)}`);
+        return { sampleRate: 48000, channels: 2, duration: 120 };
+      },
+      decodeWav: () => {
+        throw new Error("should not decode streamed music into JS RAM");
+      },
+      configureBus: (name: string, parent: string | null, vol: number, muted: boolean) => {
+        calls.push(`bus:${name}:${parent ?? "null"}:${vol.toFixed(2)}:${muted}`);
+        return true;
+      },
+      setBusLowPass: (name: string, enabled: boolean, cutoff: number) => {
+        if(enabled) calls.push(`lp:${name}:${cutoff}`);
+        return true;
+      },
+      setBusReverb: (name: string, enabled: boolean, _room: number, _damp: number, wet: number) => {
+        if(enabled) calls.push(`rev:${name}:${wet.toFixed(2)}`);
+        return true;
+      },
+      play: (_vid: number, _cid: number, vol: number, _pitch: number, _pan: number, _loop: boolean, busName?: string) => {
+        calls.push(`play:${busName}:${vol.toFixed(2)}`);
+        return true;
+      },
+      updateVoice: () => {},
+      isPlaying: () => true,
+      stop: () => {},
+      setPaused: () => {}
+    };
+
+    const nativeBackend = new NativeAudioBackend(mockNative);
+    expect(nativeBackend.name).toBe("sdl-mixer");
+    expect(nativeBackend.nativeBusMixing).toBe(true);
+
+    const game = createGame()
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .insertResource(AudioBackendResource, nativeBackend)
+      .use(AudioFeature);
+
+    game.start();
+    const assets = game.world.requireResource(AssetServer);
+    const buses = game.world.requireResource(AudioBuses);
+    const MusicBus = new AudioBus("music");
+    buses.setVolume(MusicBus, 0.5);
+    buses.setLowPass(MusicBus, { enabled: true, cutoffHz: 900 });
+
+    const musicHandle = assets.load(AudioClip, "music/theme.ogg#stream");
+    await Promise.resolve();
+    game.frame(1 / 60);
+    const clipData = game.world.requireResource(Assets(AudioClip)).get(musicHandle)!;
+    expect(clipData.stream).toBe(true);
+    expect(clipData.samples.length).toBe(0);
+
+    game.world.spawn(AudioPlayer({ clip: musicHandle, mode: "loop", volume: 0.75, bus: MusicBus }));
+    game.frame(1 / 60);
+
+    expect(calls).toContain("loadClipFile:music/theme.ogg:true");
+    expect(calls).toContain("bus:music:master:0.50:false");
+    expect(calls).toContain("lp:music:900");
+    // Native bus mixing passes raw player volume (0.75), not pre-multiplied by bus gain (0.375)
+    expect(calls).toContain("play:music:0.75");
   });
 });

@@ -236,7 +236,7 @@ class MarbleArenaFeature extends Feature {
           RigidBody3D({ type: "static" }),
           Collider3D({ shape: "sphere", p0: 0.7 }),
           Sensor3D,
-          AudioPlayer({ clip: ambientChime, bus: AudioBus.Music, mode: "loop" }),
+          AudioPlayer({ clip: ambientChime, bus: new AudioBus("music"), mode: "loop" }),
           SpatialAudio({ minDistance: 2, maxDistance: 20 })
         );
 

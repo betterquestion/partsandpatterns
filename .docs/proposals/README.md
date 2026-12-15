@@ -11,7 +11,7 @@ API and type-safety improvements for `partsandpatterns`. All 8 proposals below h
 | [TypeScript-Enforced `mut(...)`](./typed-mut-enforcement.md) | Implemented | Enforce read-only access on non-`mut` resources and ECS component views via `defineResource<TWrite, TRead>` without breaking valid existing code. |
 | [Default Resource Initialization](./default-resource-init.md) | Implemented | Allow initializing resources from `defaultFactory` without `DemoState.defaultFactory!()`. |
 | [Direct Action Resources](./direct-action-resources.md) | Implemented | Allow `createActionResource(...)` results to be passed directly to `.use(...)` and `system(...)`. |
-| [`AudioBus` Class](./audio-bus-class.md) | Implemented | Replace raw `string` audio bus names with an `AudioBus` class and static built-ins. |
+| [`AudioBus` Class](./audio-bus-class.md) | Implemented | Replace raw `string` audio bus names with an `AudioBus` class rooted at `AudioBus.Master` for user-defined hierarchical buses. |
 
 ## Deferred / Explicitly Kept As-Is
 

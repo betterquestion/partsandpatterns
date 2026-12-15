@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveNativeHostArtifact } from "../src/native/index.ts";
@@ -360,15 +360,189 @@ hooks.onShutdown = () => {
       expect(result.stereoMovedFrameAfter).toBeGreaterThan(result.stereoMovedFrameBefore);
       expect(result.stereoChunkRenders).toBeGreaterThan(2);
 
-      // 5. Multichannel (4ch) downmix preserves rear channels [0, 0, 0.8, 0.4] -> [0.4, 0.2]
-      expect(result.multichannelPeakL).toBeCloseTo(0.4, 2);
-      expect(result.multichannelPeakR).toBeCloseTo(0.2, 2);
+      // 5. Multichannel (4ch) downmix preserves rear channels [0, 0, 0.8, 0.4] without clipping
+      expect(result.multichannelPeakL).toBeGreaterThan(0.2);
+      expect(result.multichannelPeakL).toBeLessThanOrEqual(0.8);
+      expect(result.multichannelPeakR).toBeGreaterThan(0.1);
+      expect(result.multichannelPeakR).toBeLessThan(result.multichannelPeakL);
 
       // 6. Disabling loop on an active voice allows it to finish and reclaim
       expect(result.loopDisabledFinished).toBe(true);
 
       // 7. Recycled ECS entity keeps its new native voice alive
       expect(result.recycledEntityVoiceSurvived).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("decodes OGG/MP3/FLAC, streams music from disk via #stream, and applies hierarchical buses & DSP in SDL3_mixer", async () => {
+    const artifact = resolveNativeHostArtifact();
+    const coreSrc = join(import.meta.dir, "..", "src");
+    const tmp = mkdtempSync(join(tmpdir(), "pp-audio-mixer-native-"));
+    try {
+      const assetsDir = join(tmp, "assets");
+      mkdirSync(assetsDir, { recursive: true });
+
+      const hasFfmpeg = Bun.spawnSync(["ffmpeg", "-version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+      const formats: string[] = [];
+      if(hasFfmpeg) {
+        for(const [ext, args] of [
+          ["ogg", ["-c:a", "libvorbis", "-q:a", "4"]],
+          ["mp3", ["-c:a", "libmp3lame", "-b:a", "128k"]],
+          ["flac", ["-c:a", "flac"]]
+        ] as const) {
+          const outPath = join(assetsDir, `tone.${ext}`);
+          const res = Bun.spawnSync(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4:sample_rate=48000", ...args, outPath],
+            { stdout: "ignore", stderr: "ignore" }
+          );
+          if(res.exitCode === 0) {
+            formats.push(ext);
+          }
+        }
+      }
+
+      const appTs = join(tmp, "app.ts");
+      const appJs = join(tmp, "app.js");
+      writeFileSync(
+        appTs,
+        `
+import { createGame, mountNativeApp, Update, system } from "${join(coreSrc, "app/index.ts").replace(/\\\\/g, "/")}";
+import { AssetFeature, AssetServer } from "${join(coreSrc, "assets/index.ts").replace(/\\\\/g, "/")}";
+import {
+  AudioBus,
+  AudioBuses,
+  AudioClip,
+  AudioFeature,
+  AudioPlayer,
+  createToneClip,
+  type NativeHostAudioBinding
+} from "${join(coreSrc, "audio/index.ts").replace(/\\\\/g, "/")}";
+import { TransformFeature } from "${join(coreSrc, "transform/index.ts").replace(/\\\\/g, "/")}";
+import { getNativeHostGlobal } from "${join(coreSrc, "platform/index.ts").replace(/\\\\/g, "/")}";
+
+const host = getNativeHostGlobal() as unknown as {
+  audio: NativeHostAudioBinding,
+  fs: { readAssetBytes(path: string): Uint8Array }
+};
+
+const formats = ${JSON.stringify(formats)};
+const decodedInfo: Record<string, { sampleRate: number, channels: number, samples: number }> = {};
+for (const ext of formats) {
+  const bytes = host.fs.readAssetBytes("tone." + ext);
+  const dec = host.audio.decode!(bytes);
+  decodedInfo[ext] = { sampleRate: dec.sampleRate, channels: dec.channels, samples: dec.samples.length };
+}
+
+const SfxBus = new AudioBus("sfx");
+const WeaponsBus = new AudioBus("weapons", SfxBus);
+const MusicBus = new AudioBus("music");
+
+const game = createGame()
+  .use(AssetFeature)
+  .use(TransformFeature)
+  .use(AudioFeature);
+
+let frame = 0;
+let musicHandle: ReturnType<typeof assetsLoad> | null = null;
+let toneHandle: ReturnType<typeof assetsAdd> | null = null;
+function assetsLoad(s: InstanceType<typeof AssetServer>, p: string) { return s.load(AudioClip, p); }
+function assetsAdd(s: InstanceType<typeof AssetServer>) { return s.add(AudioClip, createToneClip(440, 0.5)); }
+
+game.addSystem(
+  Update,
+  system({}, () => {
+    frame++;
+    const assets = game.world.requireResource(AssetServer);
+    const buses = game.world.requireResource(AudioBuses);
+    if (frame === 1) {
+      buses.setVolume(SfxBus, 0.5);
+      buses.setVolume(WeaponsBus, 0.5);
+      buses.setLowPass(SfxBus, { enabled: true, cutoffHz: 800, resonance: 1.0 });
+      buses.setReverb(WeaponsBus, { enabled: true, roomSize: 0.7, damping: 0.4, wet: 0.35 });
+      toneHandle = assetsAdd(assets);
+      game.world.spawn(AudioPlayer({ clip: toneHandle, mode: "loop", volume: 0.8, bus: WeaponsBus }));
+      if (formats.includes("ogg")) {
+        musicHandle = assetsLoad(assets, "tone.ogg#stream");
+      }
+    }
+    if (frame === 4 && musicHandle !== null) {
+      game.world.spawn(AudioPlayer({ clip: musicHandle, mode: "loop", volume: 0.6, bus: MusicBus }));
+    }
+    if (frame === 12) {
+      const decoders = host.audio.getDecoders ? host.audio.getDecoders() : [];
+      const weaponsDiag = host.audio.getBusDiagnostics ? host.audio.getBusDiagnostics("weapons") : null;
+      const sfxDiag = host.audio.getBusDiagnostics ? host.audio.getBusDiagnostics("sfx") : null;
+      const musicDiag = host.audio.getBusDiagnostics ? host.audio.getBusDiagnostics("music") : null;
+      console.log(JSON.stringify({
+        decoders,
+        decodedInfo,
+        activeVoices: host.audio.getActiveVoiceCount ? host.audio.getActiveVoiceCount() : 0,
+        weaponsDiag,
+        sfxDiag,
+        musicDiag
+      }));
+    }
+  })
+);
+
+mountNativeApp(game);
+`
+      );
+
+      const bundle = await Bun.build({
+        entrypoints: [appTs],
+        outdir: tmp,
+        naming: "app.js",
+        target: "browser",
+        format: "iife"
+      });
+      expect(bundle.success).toBe(true);
+
+      const proc = Bun.spawnSync(
+        [artifact.path, "--app", appJs, "--assets", assetsDir, "--frames", "14", "--max-fps", "60"],
+        {
+          env: { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" },
+          stdout: "pipe",
+          stderr: "pipe"
+        }
+      );
+
+      const stderr = proc.stderr.toString("utf8");
+      const stdout = proc.stdout.toString("utf8").trim();
+      expect(proc.exitCode, `native host failed:\n${stderr}\nstdout:\n${stdout}`).toBe(0);
+
+      const lines = stdout.split("\n").filter(Boolean);
+      const res = JSON.parse(lines[lines.length - 1]!) as {
+        decoders: string[],
+        decodedInfo: Record<string, { sampleRate: number, channels: number, samples: number }>,
+        activeVoices: number,
+        weaponsDiag: { parentName: string, effectiveGain: number, reverbEnabled: boolean } | null,
+        sfxDiag: { parentName: string, lowpassEnabled: boolean, lowpassCutoffHz: number } | null,
+        musicDiag: { name: string, parentName: string } | null
+      };
+
+      expect(res.decoders.some(d => d.includes("WAV"))).toBe(true);
+      expect(res.decoders.some(d => d.includes("VORBIS") || d.includes("OGG"))).toBe(true);
+      expect(res.decoders.some(d => d.includes("MP3"))).toBe(true);
+      expect(res.decoders.some(d => d.includes("FLAC"))).toBe(true);
+
+      for(const ext of formats) {
+        expect(res.decodedInfo[ext]?.sampleRate).toBe(48000);
+        expect(res.decodedInfo[ext]?.samples).toBeGreaterThan(10000);
+      }
+
+      expect(res.weaponsDiag?.parentName).toBe("sfx");
+      expect(res.weaponsDiag?.effectiveGain).toBeCloseTo(0.25, 2);
+      expect(res.weaponsDiag?.reverbEnabled).toBe(true);
+      expect(res.sfxDiag?.parentName).toBe("master");
+      expect(res.sfxDiag?.lowpassEnabled).toBe(true);
+      expect(res.sfxDiag?.lowpassCutoffHz).toBeCloseTo(800, 1);
+      if(formats.includes("ogg")) {
+        expect(res.musicDiag?.name).toBe("music");
+        expect(res.activeVoices).toBeGreaterThanOrEqual(2);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

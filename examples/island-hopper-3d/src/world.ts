@@ -2,6 +2,7 @@ import { Ease, tween } from "partsandpatterns/animation";
 import { fiber, Fibers, read, system } from "partsandpatterns/app";
 import * as Schedule from "partsandpatterns/app/schedule";
 import { AudioBus, AudioPlayer } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import { Commands, mut, query, type Entity } from "partsandpatterns/ecs";
 import { Keyboard, ScanCode } from "partsandpatterns/input";
 import { Quat } from "partsandpatterns/math";
@@ -83,13 +84,13 @@ export const updateCollectiblesAndWorld = system(
       if(coinSet.has(ev.sensor) && !state.collectedCoins.has(ev.sensor)) {
         state.collectedCoins.add(ev.sensor);
         if(state.sfxCoin !== null) {
-          commands.spawn(AudioPlayer({ clip: state.sfxCoin, bus: AudioBus.Sfx, mode: "despawn", volume: 0.85 }));
+          commands.spawn(AudioPlayer({ clip: state.sfxCoin, bus: SfxBus, mode: "despawn", volume: 0.85 }));
         }
         fibers.spawn(popCoinFiber, { entity: ev.sensor, schedule: Schedule.Update });
       } else if(ev.sensor === flag && !state.won) {
         state.won = true;
         if(state.sfxWin !== null) {
-          commands.spawn(AudioPlayer({ clip: state.sfxWin, bus: AudioBus.Sfx, mode: "despawn", volume: 0.9 }));
+          commands.spawn(AudioPlayer({ clip: state.sfxWin, bus: SfxBus, mode: "despawn", volume: 0.9 }));
         }
       }
     }

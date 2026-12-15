@@ -1,5 +1,6 @@
 import type { AssetServer } from "partsandpatterns/assets";
 import { AudioBus, AudioPlayer, SpatialAudio, type AudioClipData } from "partsandpatterns/audio";
+const SfxBus = new AudioBus("sfx");
 import type { Commands, Handle } from "partsandpatterns/ecs";
 import { Quat } from "partsandpatterns/math";
 import {
@@ -138,13 +139,13 @@ export function spawnTruck(
       ChildOf(root),
       PlayerEngineAudio,
       Transform.fromXYZ(0, 0.5, 0),
-      AudioPlayer({ clip: engineClip, bus: AudioBus.Sfx, mode: "loop", volume: 0.22, pitch: 0.85 })
+      AudioPlayer({ clip: engineClip, bus: SfxBus, mode: "loop", volume: 0.22, pitch: 0.85 })
     );
   } else {
     commands.spawn(
       ChildOf(root),
       Transform.fromXYZ(0, 0.5, 0),
-      AudioPlayer({ clip: engineClip, bus: AudioBus.Sfx, mode: "loop", volume: 0.26, pitch: 0.95 + racerId * 0.08 }),
+      AudioPlayer({ clip: engineClip, bus: SfxBus, mode: "loop", volume: 0.26, pitch: 0.95 + racerId * 0.08 }),
       SpatialAudio({ minDistance: 3, maxDistance: 28, rolloff: 1.2 })
     );
   }

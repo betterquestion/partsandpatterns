@@ -13,34 +13,35 @@ A typo like `buses.setMuted("maste", true)` or `bus: "msuic"` compiles without e
 
 ## Proposed Design
 
-Introduce a lightweight `AudioBus` value class with static built-in buses and a public constructor for custom buses:
+Introduce a lightweight `AudioBus` value class with `AudioBus.Master` as the single built-in root bus and a public constructor for arbitrary user-defined buses (with an optional parent bus for hierarchical submix routing, defaulting to `AudioBus.Master`):
 
 ```ts
 export class AudioBus {
   static readonly Master = new AudioBus("master");
-  static readonly Sfx = new AudioBus("sfx");
-  static readonly Music = new AudioBus("music");
-  static readonly Ui = new AudioBus("ui");
 
-  constructor(readonly name: string) {}
+  constructor(
+    readonly name: string,
+    readonly parent: AudioBus | null = AudioBus.Master
+  ) {}
 }
 ```
 
 ### Example Usage
 
 ```ts
-// Built-in buses (autocomplete + typo-proof):
-AudioPlayer({ clip: chimeClip, mode: "despawn", volume: 0.9, bus: AudioBus.Ui });
-buses.setMuted(AudioBus.Master, !buses.isMuted(AudioBus.Master));
+// Define your game's buses (one line each, typo-proof via shared constants):
+export const SfxBus = new AudioBus("sfx");
+export const WeaponsBus = new AudioBus("weapons", SfxBus);
+export const MusicBus = new AudioBus("music");
+export const UiBus = new AudioBus("ui");
 
-// Custom user buses:
-export const VoiceBus = new AudioBus("voice");
-AudioPlayer({ clip: dialogueClip, bus: VoiceBus });
-buses.setVolume(VoiceBus, 0.8);
+AudioPlayer({ clip: chimeClip, mode: "despawn", volume: 0.9, bus: UiBus });
+buses.setMuted(AudioBus.Master, !buses.isMuted(AudioBus.Master));
+buses.setVolume(SfxBus, 0.8);
 ```
 
 ## Key Properties
 
 - Everything lives on one symbol (`AudioBus` is both the runtime value and the TypeScript type).
-- Built-in buses are discoverable via `AudioBus.*`.
-- Custom buses remain completely open and extensible with zero boilerplate.
+- Only `AudioBus.Master` is built-in; games define their own bus hierarchy arbitrarily in one line per bus.
+- Parent routing (`new AudioBus("weapons", SfxBus)`) forms a submix tree under `AudioBus.Master`.

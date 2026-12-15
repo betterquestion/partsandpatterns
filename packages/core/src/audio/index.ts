@@ -27,7 +27,10 @@ export interface AudioClipData {
   readonly sampleRate: number,
   readonly channels: number,
   readonly samples: Float32Array,
-  readonly duration: number
+  readonly duration: number,
+  readonly stream?: boolean,
+  readonly sourcePath?: string,
+  readonly encodedBytes?: Uint8Array
 }
 
 export const AudioClip = defineAssetType<AudioClipData>("AudioClip");
@@ -119,12 +122,17 @@ export function createChordClip(freqsHz: readonly number[], durationSec: number,
 // ---------------------------------------------------------------------------
 
 export class AudioBus {
-  static readonly Master = new AudioBus("master");
-  static readonly Sfx = new AudioBus("sfx");
-  static readonly Music = new AudioBus("music");
-  static readonly Ui = new AudioBus("ui");
+  static readonly Master = new AudioBus("master", null);
 
-  constructor(readonly name: string) {}
+  readonly parent: AudioBus | null;
+
+  constructor(readonly name: string, parent: AudioBus | null = AudioBus.Master) {
+    if(name === "master") {
+      this.parent = null;
+    } else {
+      this.parent = parent ?? AudioBus.Master;
+    }
+  }
 }
 
 export type AudioPlaybackMode = "once" | "loop" | "despawn";
@@ -134,7 +142,7 @@ export const AudioPlayer = Component.Struct("AudioPlayer", {
   mode: managed<AudioPlaybackMode>(() => "once"),
   volume: f32(1.0),
   pitch: f32(1.0),
-  bus: managed<AudioBus>(() => AudioBus.Sfx),
+  bus: managed<AudioBus>(() => AudioBus.Master),
   playing: bool(true),
   paused: bool(false)
 });
@@ -159,60 +167,199 @@ export const AudioListener = Component.Tag("AudioListener", {
 // Mixer Buses Resource
 // ---------------------------------------------------------------------------
 
+export interface AudioLowPassEffect {
+  readonly enabled: boolean,
+  readonly cutoffHz: number,
+  readonly resonance?: number
+}
+
+export interface AudioReverbEffect {
+  readonly enabled: boolean,
+  readonly roomSize?: number,
+  readonly damping?: number,
+  readonly wet?: number
+}
+
 export interface AudioBusState {
   volume: number,
-  muted: boolean
+  muted: boolean,
+  parent: string | null,
+  lowPass: AudioLowPassEffect | null,
+  reverb: AudioReverbEffect | null
 }
 
 export class AudioBusesState {
   private readonly buses = new Map<string, AudioBusState>([
-    [AudioBus.Master.name, { volume: 1.0, muted: false }],
-    [AudioBus.Sfx.name, { volume: 1.0, muted: false }],
-    [AudioBus.Music.name, { volume: 0.8, muted: false }],
-    [AudioBus.Ui.name, { volume: 1.0, muted: false }]
+    [
+      AudioBus.Master.name,
+      { volume: 1.0, muted: false, parent: null, lowPass: null, reverb: null }
+    ]
   ]);
+  private _version = 1;
 
-  private ensure(name: string): AudioBusState {
+  get version(): number {
+    return this._version;
+  }
+
+  private ensureName(name: string, parentName: string | null = AudioBus.Master.name): AudioBusState {
     let bus = this.buses.get(name);
     if(!bus) {
-      bus = { volume: 1.0, muted: false };
+      const normalizedParent = name === AudioBus.Master.name ? null : (parentName ?? AudioBus.Master.name);
+      bus = {
+        volume: 1.0,
+        muted: false,
+        parent: normalizedParent,
+        lowPass: null,
+        reverb: null
+      };
       this.buses.set(name, bus);
+      this._version++;
     }
     return bus;
   }
 
+  private registerBus(bus: AudioBus, visited = new Set<string>()): AudioBusState {
+    if(visited.has(bus.name)) {
+      return this.ensureName(bus.name, AudioBus.Master.name);
+    }
+    visited.add(bus.name);
+    let parentName: string | null = null;
+    if(bus.name !== AudioBus.Master.name) {
+      const parentBus = bus.parent ?? AudioBus.Master;
+      if(parentBus.name !== bus.name) {
+        this.registerBus(parentBus, visited);
+        parentName = parentBus.name;
+      } else {
+        parentName = AudioBus.Master.name;
+      }
+    }
+    return this.ensureName(bus.name, parentName);
+  }
+
+  private hasAncestor(startName: string, candidateAncestor: string): boolean {
+    let cur: string | null = startName;
+    const seen = new Set<string>();
+    while(cur !== null && !seen.has(cur)) {
+      if(cur === candidateAncestor) return true;
+      seen.add(cur);
+      cur = this.buses.get(cur)?.parent ?? null;
+    }
+    return false;
+  }
+
+  setParent(bus: AudioBus, parent: AudioBus | null): void {
+    if(bus.name === AudioBus.Master.name) return;
+    const state = this.registerBus(bus);
+    const nextParent = parent ?? AudioBus.Master;
+    if(nextParent.name === bus.name) return;
+    this.registerBus(nextParent);
+    if(this.hasAncestor(nextParent.name, bus.name)) return;
+    if(state.parent !== nextParent.name) {
+      state.parent = nextParent.name;
+      this._version++;
+    }
+  }
+
+  getParent(bus: AudioBus): string | null {
+    return this.registerBus(bus).parent;
+  }
+
   setVolume(bus: AudioBus, volume: number): void {
     if(!Number.isFinite(volume)) return;
-    this.ensure(bus.name).volume = Math.max(0, volume);
+    const clamped = Math.max(0, volume);
+    const state = this.registerBus(bus);
+    if(state.volume !== clamped) {
+      state.volume = clamped;
+      this._version++;
+    }
   }
 
   getVolume(bus: AudioBus): number {
-    return this.ensure(bus.name).volume;
+    return this.registerBus(bus).volume;
   }
 
   setMuted(bus: AudioBus, muted: boolean): void {
-    this.ensure(bus.name).muted = muted;
+    const state = this.registerBus(bus);
+    if(state.muted !== muted) {
+      state.muted = muted;
+      this._version++;
+    }
   }
 
   isMuted(bus: AudioBus): boolean {
-    return this.ensure(bus.name).muted;
+    return this.registerBus(bus).muted;
+  }
+
+  setLowPass(bus: AudioBus, effect: AudioLowPassEffect | null): void {
+    const state = this.registerBus(bus);
+    if(!effect || !effect.enabled) {
+      state.lowPass = null;
+    } else {
+      const cutoffHz = Number.isFinite(effect.cutoffHz) ? Math.max(20, Math.min(20000, effect.cutoffHz)) : 20000;
+      const resonance = effect.resonance !== undefined && Number.isFinite(effect.resonance)
+        ? Math.max(0.1, Math.min(12, effect.resonance))
+        : 0.70710678;
+      state.lowPass = { enabled: true, cutoffHz, resonance };
+    }
+    this._version++;
+  }
+
+  getLowPass(bus: AudioBus): AudioLowPassEffect | null {
+    return this.registerBus(bus).lowPass;
+  }
+
+  setReverb(bus: AudioBus, effect: AudioReverbEffect | null): void {
+    const state = this.registerBus(bus);
+    if(!effect || !effect.enabled) {
+      state.reverb = null;
+    } else {
+      const roomSize = effect.roomSize !== undefined && Number.isFinite(effect.roomSize)
+        ? Math.max(0, Math.min(1, effect.roomSize))
+        : 0.5;
+      const damping = effect.damping !== undefined && Number.isFinite(effect.damping)
+        ? Math.max(0, Math.min(1, effect.damping))
+        : 0.5;
+      const wet = effect.wet !== undefined && Number.isFinite(effect.wet)
+        ? Math.max(0, Math.min(1, effect.wet))
+        : 0.3;
+      state.reverb = { enabled: true, roomSize, damping, wet };
+    }
+    this._version++;
+  }
+
+  getReverb(bus: AudioBus): AudioReverbEffect | null {
+    return this.registerBus(bus).reverb;
   }
 
   effectiveVolume(bus: AudioBus): number {
-    const master = this.ensure(AudioBus.Master.name);
-    if(master.muted || master.volume <= 0) return 0;
-    if(bus.name === AudioBus.Master.name) return master.volume;
-    const b = this.ensure(bus.name);
-    if(b.muted || b.volume <= 0) return 0;
-    return master.volume * b.volume;
+    this.registerBus(bus);
+    let gain = 1.0;
+    let cur: string | null = bus.name;
+    const seen = new Set<string>();
+    while(cur !== null && !seen.has(cur)) {
+      seen.add(cur);
+      const state = this.buses.get(cur);
+      if(!state) break;
+      if(state.muted || state.volume <= 0) return 0;
+      gain *= state.volume;
+      cur = state.parent;
+    }
+    return gain;
   }
 
   busNames(): string[] {
     return [...this.buses.keys()];
   }
+
+  entries(): ReadonlyArray<readonly [string, Readonly<AudioBusState>]> {
+    return [...this.buses.entries()];
+  }
 }
 
-export type ReadonlyAudioBusesState = ExclusiveReadonly<AudioBusesState, "setVolume" | "setMuted">;
+export type ReadonlyAudioBusesState = ExclusiveReadonly<
+  AudioBusesState,
+  "setParent" | "setVolume" | "setMuted" | "setLowPass" | "setReverb"
+>;
 
 export const AudioBuses = defineResource<AudioBusesState, ReadonlyAudioBusesState>(
   "AudioBuses",
@@ -278,10 +425,23 @@ export function computeSpatialMix(
 
 export interface AudioBackend {
   readonly name: string,
+  readonly nativeBusMixing?: boolean,
   uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): boolean | void,
   deleteClip?(handle: Handle<AudioClipData>): boolean | void,
-  playVoice(voiceId: number, clipHandle: Handle<AudioClipData>, volume: number, pitch: number, pan: number, loop: boolean): boolean,
+  configureBus?(name: string, parentName: string | null, volume: number, muted: boolean): void,
+  setBusLowPass?(name: string, enabled: boolean, cutoffHz: number, resonance: number): void,
+  setBusReverb?(name: string, enabled: boolean, roomSize: number, damping: number, wet: number): void,
+  playVoice(
+    voiceId: number,
+    clipHandle: Handle<AudioClipData>,
+    volume: number,
+    pitch: number,
+    pan: number,
+    loop: boolean,
+    busName?: string
+  ): boolean,
   updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
+  setVoiceBus?(voiceId: number, busName: string): void,
   pauseVoice(voiceId: number): void,
   resumeVoice(voiceId: number): boolean | void,
   isVoicePlaying(voiceId: number): boolean,
@@ -289,9 +449,19 @@ export interface AudioBackend {
   setPaused(paused: boolean): void
 }
 
+export interface HeadlessBusRecord {
+  name: string,
+  parentName: string | null,
+  volume: number,
+  muted: boolean,
+  lowPass: AudioLowPassEffect | null,
+  reverb: AudioReverbEffect | null
+}
+
 export interface HeadlessVoiceRecord {
   voiceId: number,
   clipHandle: Handle<AudioClipData>,
+  busName: string,
   volume: number,
   pitch: number,
   pan: number,
@@ -303,8 +473,10 @@ export interface HeadlessVoiceRecord {
 /** Deterministic in-memory audio backend for headless unit testing. */
 export class HeadlessAudioBackend implements AudioBackend {
   readonly name = "headless";
+  readonly nativeBusMixing = false;
   readonly uploadedClips = new Map<number, AudioClipData>();
   readonly voices = new Map<number, HeadlessVoiceRecord>();
+  readonly buses = new Map<string, HeadlessBusRecord>();
   paused = false;
 
   uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData): void {
@@ -318,16 +490,54 @@ export class HeadlessAudioBackend implements AudioBackend {
     return this.uploadedClips.delete(handle);
   }
 
+  configureBus(name: string, parentName: string | null, volume: number, muted: boolean): void {
+    const existing = this.buses.get(name);
+    if(existing) {
+      existing.parentName = parentName;
+      existing.volume = volume;
+      existing.muted = muted;
+    } else {
+      this.buses.set(name, { name, parentName, volume, muted, lowPass: null, reverb: null });
+    }
+  }
+
+  setBusLowPass(name: string, enabled: boolean, cutoffHz: number, resonance: number): void {
+    const existing = this.buses.get(name) ?? {
+      name,
+      parentName: name === "master" ? null : "master",
+      volume: 1.0,
+      muted: false,
+      lowPass: null,
+      reverb: null
+    };
+    existing.lowPass = enabled ? { enabled: true, cutoffHz, resonance } : null;
+    this.buses.set(name, existing);
+  }
+
+  setBusReverb(name: string, enabled: boolean, roomSize: number, damping: number, wet: number): void {
+    const existing = this.buses.get(name) ?? {
+      name,
+      parentName: name === "master" ? null : "master",
+      volume: 1.0,
+      muted: false,
+      lowPass: null,
+      reverb: null
+    };
+    existing.reverb = enabled ? { enabled: true, roomSize, damping, wet } : null;
+    this.buses.set(name, existing);
+  }
+
   playVoice(
     voiceId: number,
     clipHandle: Handle<AudioClipData>,
     volume: number,
     pitch: number,
     pan: number,
-    loop: boolean
+    loop: boolean,
+    busName = AudioBus.Master.name
   ): boolean {
     if(!this.uploadedClips.has(clipHandle)) return false;
-    this.voices.set(voiceId, { voiceId, clipHandle, volume, pitch, pan, loop, playing: true, paused: false });
+    this.voices.set(voiceId, { voiceId, clipHandle, busName, volume, pitch, pan, loop, playing: true, paused: false });
     return true;
   }
 
@@ -340,6 +550,12 @@ export class HeadlessAudioBackend implements AudioBackend {
     if(loop !== undefined) {
       v.loop = loop;
     }
+  }
+
+  setVoiceBus(voiceId: number, busName: string): void {
+    const v = this.voices.get(voiceId);
+    if(!v) return;
+    v.busName = busName;
   }
 
   pauseVoice(voiceId: number): void {
@@ -393,22 +609,65 @@ export interface NativeHostAudioVoiceDiagnostics {
   readonly lastPeakL: number,
   readonly lastPeakR: number,
   readonly lastRmsL: number,
+  readonly lastRmsR: number,
+  readonly busName?: string
+}
+
+export interface NativeHostAudioBusDiagnostics {
+  readonly name: string,
+  readonly parentName: string,
+  readonly volume: number,
+  readonly effectiveGain: number,
+  readonly muted: boolean,
+  readonly lowpassEnabled: boolean,
+  readonly lowpassCutoffHz: number,
+  readonly lowpassResonance: number,
+  readonly reverbEnabled: boolean,
+  readonly reverbRoomSize: number,
+  readonly reverbDamping: number,
+  readonly reverbWet: number,
+  readonly lastPeakL: number,
+  readonly lastPeakR: number,
+  readonly lastRmsL: number,
   readonly lastRmsR: number
+}
+
+export interface NativeHostAudioClipMeta {
+  readonly sampleRate: number,
+  readonly channels: number,
+  readonly duration: number
 }
 
 export interface NativeHostAudioBinding {
   isAvailable(): boolean,
+  getDecoders?(): string[],
   freeClip?(clipId: number): boolean,
   uploadClip(clipId: number, samples: Float32Array, sampleRate: number, channels: number): boolean,
+  loadClipFile?(clipId: number, relativePath: string, stream?: boolean): NativeHostAudioClipMeta | null,
+  loadClipBytes?(clipId: number, bytes: Uint8Array, stream?: boolean): NativeHostAudioClipMeta | null,
+  decode?(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
   decodeWav(bytes: Uint8Array): { sampleRate: number, channels: number, samples: Float32Array },
-  play(voiceId: number, clipId: number, volume: number, pitch: number, pan: number, loop: boolean): boolean,
+  configureBus?(name: string, parentName: string | null, volume: number, muted: boolean): boolean,
+  setBusLowPass?(name: string, enabled: boolean, cutoffHz: number, resonance: number): boolean,
+  setBusReverb?(name: string, enabled: boolean, roomSize: number, damping: number, wet: number): boolean,
+  play(
+    voiceId: number,
+    clipId: number,
+    volume: number,
+    pitch: number,
+    pan: number,
+    loop: boolean,
+    busName?: string
+  ): boolean,
   updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void,
+  setVoiceBus?(voiceId: number, busName: string): boolean,
   pauseVoice?(voiceId: number): void,
   resumeVoice?(voiceId: number): boolean,
   isPlaying(voiceId: number): boolean,
   stop(voiceId: number): void,
   setPaused(paused: boolean): void,
   getVoiceDiagnostics?(voiceId: number): NativeHostAudioVoiceDiagnostics | null,
+  getBusDiagnostics?(name: string): NativeHostAudioBusDiagnostics | null,
   getActiveVoiceCount?(): number
 }
 
@@ -418,7 +677,8 @@ function getNativeAudioBinding(): NativeHostAudioBinding | undefined {
 }
 
 export class NativeAudioBackend implements AudioBackend {
-  readonly name = "sdl-audio";
+  readonly name = "sdl-mixer";
+  readonly nativeBusMixing: boolean;
   private readonly audio: NativeHostAudioBinding;
 
   deleteClip(handle: Handle<AudioClipData>) {
@@ -427,10 +687,29 @@ export class NativeAudioBackend implements AudioBackend {
 
   constructor(audio: NativeHostAudioBinding) {
     this.audio = audio;
+    this.nativeBusMixing = typeof audio.configureBus === "function";
   }
 
   uploadClip(handle: Handle<AudioClipData>, clip: AudioClipData) {
+    if(clip.stream && clip.sourcePath && this.audio.loadClipFile) {
+      return this.audio.loadClipFile(handle, clip.sourcePath, true) !== null;
+    }
+    if(clip.encodedBytes && this.audio.loadClipBytes) {
+      return this.audio.loadClipBytes(handle, clip.encodedBytes, Boolean(clip.stream)) !== null;
+    }
     return this.audio.uploadClip(handle, clip.samples, clip.sampleRate, clip.channels);
+  }
+
+  configureBus(name: string, parentName: string | null, volume: number, muted: boolean): void {
+    this.audio.configureBus?.(name, parentName, volume, muted);
+  }
+
+  setBusLowPass(name: string, enabled: boolean, cutoffHz: number, resonance: number): void {
+    this.audio.setBusLowPass?.(name, enabled, cutoffHz, resonance);
+  }
+
+  setBusReverb(name: string, enabled: boolean, roomSize: number, damping: number, wet: number): void {
+    this.audio.setBusReverb?.(name, enabled, roomSize, damping, wet);
   }
 
   playVoice(
@@ -439,13 +718,18 @@ export class NativeAudioBackend implements AudioBackend {
     volume: number,
     pitch: number,
     pan: number,
-    loop: boolean
+    loop: boolean,
+    busName = AudioBus.Master.name
   ): boolean {
-    return this.audio.play(voiceId, clipHandle, volume, pitch, pan, loop);
+    return this.audio.play(voiceId, clipHandle, volume, pitch, pan, loop, busName);
   }
 
   updateVoice(voiceId: number, volume: number, pitch: number, pan: number, loop?: boolean): void {
     this.audio.updateVoice(voiceId, volume, pitch, pan, loop);
+  }
+
+  setVoiceBus(voiceId: number, busName: string): void {
+    this.audio.setVoiceBus?.(voiceId, busName);
   }
 
   pauseVoice(voiceId: number): void {
@@ -486,6 +770,7 @@ export const AudioBackendResource = defineResource<AudioBackend, AudioBackend>("
 interface ActiveVoiceEntry {
   voiceId: number,
   clipHandle: Handle<AudioClipData>,
+  busName: string,
   paused: boolean,
   loop: boolean
 }
@@ -497,13 +782,23 @@ export class AudioFeature extends Feature {
     const clipStore = assets.ensureStore(AudioClip);
 
     assets.registerLoader(AudioClip, async (path, fs) => {
-      const { filePath } = parseAssetPath(path);
+      const { filePath, subAsset } = parseAssetPath(path);
+      if(subAsset === "stream") {
+        return {
+          sampleRate: 48000,
+          channels: 2,
+          samples: new Float32Array(0),
+          duration: 0,
+          stream: true,
+          sourcePath: filePath
+        };
+      }
       const bytes = await fs.readAssetBytes(filePath);
       const native = getNativeAudioBinding();
       if(!native) {
-        throw new Error(`WAV decoding for "${path}" requires the native SDL3 audio host`);
+        throw new Error(`Audio decoding for "${path}" requires the native SDL3_mixer audio host`);
       }
-      const decoded = native.decodeWav(bytes);
+      const decoded = native.decode ? native.decode(bytes) : native.decodeWav(bytes);
       const frames = decoded.channels > 0 ? decoded.samples.length / decoded.channels : 0;
       return {
         sampleRate: decoded.sampleRate,
@@ -525,6 +820,7 @@ export class AudioFeature extends Feature {
     let nextVoiceId = 1;
     let lastAppPaused = false;
     let lastBackend: AudioBackend | undefined;
+    let lastBusesVersion = -1;
 
     function allocateVoiceId(): number {
       let id = nextVoiceId;
@@ -577,23 +873,54 @@ export class AudioFeature extends Feature {
           // 1. Auto-pause/resume audio on Application backgrounding/suspension
           const phase = platform.application.phase;
           const appPaused = phase === AppLifecyclePhase.Backgrounding || phase === AppLifecyclePhase.Suspended;
-          if(backend !== lastBackend || appPaused !== lastAppPaused) {
+          const backendChanged = backend !== lastBackend;
+          if(backendChanged || appPaused !== lastAppPaused) {
             lastBackend = backend;
             backend.setPaused(appPaused);
             lastAppPaused = appPaused;
           }
 
-          // 2. Upload dirty audio clips to backend
+          // 2. Sync hierarchical submix buses and DSP effects to backend
+          function syncBuses(): void {
+            if(!backendChanged && buses.version === lastBusesVersion) return;
+            lastBusesVersion = buses.version;
+            if(!backend.configureBus) return;
+            for(const [name, state] of buses.entries()) {
+              backend.configureBus(name, state.parent, state.volume, state.muted);
+              if(backend.setBusLowPass) {
+                if(state.lowPass?.enabled) {
+                  backend.setBusLowPass(name, true, state.lowPass.cutoffHz, state.lowPass.resonance ?? 0.70710678);
+                } else {
+                  backend.setBusLowPass(name, false, 20000, 0.70710678);
+                }
+              }
+              if(backend.setBusReverb) {
+                if(state.reverb?.enabled) {
+                  backend.setBusReverb(
+                    name,
+                    true,
+                    state.reverb.roomSize ?? 0.5,
+                    state.reverb.damping ?? 0.5,
+                    state.reverb.wet ?? 0.3
+                  );
+                } else {
+                  backend.setBusReverb(name, false, 0.5, 0.5, 0);
+                }
+              }
+            }
+          }
+
+          // 3. Upload dirty audio clips to backend
           uploads.sync(backend);
 
-          // 3. Locate primary AudioListener world matrix (if any)
+          // 4. Locate primary AudioListener world matrix (if any)
           let listenerMat: Float32Array | null = null;
           for(const [, { gt }] of listeners) {
             listenerMat = gt.matrix.data;
             break;
           }
 
-          // 4. Sync active AudioPlayer entities
+          // 5. Sync active AudioPlayer entities
           const seen = new Set<Entity>();
           for(const [entity, { p, spatial, gt }] of players) {
             seen.add(entity);
@@ -615,6 +942,7 @@ export class AudioFeature extends Feature {
             }
 
             const busGain = buses.effectiveVolume(p.bus);
+            syncBuses();
             let attenuation = 1.0;
             let pan = 0.0;
             if(spatial && gt && listenerMat) {
@@ -632,10 +960,11 @@ export class AudioFeature extends Feature {
               pan = mix.pan;
             }
 
-            const rawVolume = p.volume * busGain * attenuation;
+            const rawVolume = backend.nativeBusMixing ? (p.volume * attenuation) : (p.volume * busGain * attenuation);
             const finalVolume = Number.isFinite(rawVolume) ? Math.max(0, rawVolume) : 0;
             const pitch = Number.isFinite(p.pitch) ? p.pitch : 1.0;
             const loop = p.mode === "loop";
+            const busName = p.bus.name;
 
             if(p.paused) {
               if(entry) {
@@ -645,6 +974,10 @@ export class AudioFeature extends Feature {
                   if(!entry.paused) {
                     backend.pauseVoice(entry.voiceId);
                     entry.paused = true;
+                  }
+                  if(entry.busName !== busName) {
+                    backend.setVoiceBus?.(entry.voiceId, busName);
+                    entry.busName = busName;
                   }
                   backend.updateVoice(entry.voiceId, finalVolume, pitch, pan, loop);
                   entry.loop = loop;
@@ -658,10 +991,10 @@ export class AudioFeature extends Feature {
                 stopEntry(backend, entity, entry);
               }
               const voiceId = allocateVoiceId();
-              const ok = backend.playVoice(voiceId, p.clip, finalVolume, pitch, pan, loop);
+              const ok = backend.playVoice(voiceId, p.clip, finalVolume, pitch, pan, loop, busName);
               if(ok) {
                 activeVoiceIds.add(voiceId);
-                activeVoices.set(entity, { voiceId, clipHandle: p.clip, paused: false, loop });
+                activeVoices.set(entity, { voiceId, clipHandle: p.clip, busName, paused: false, loop });
               }
             } else {
               if(entry.paused) {
@@ -677,13 +1010,18 @@ export class AudioFeature extends Feature {
                   commands.despawn(entity);
                 }
               } else {
+                if(entry.busName !== busName) {
+                  backend.setVoiceBus?.(entry.voiceId, busName);
+                  entry.busName = busName;
+                }
                 backend.updateVoice(entry.voiceId, finalVolume, pitch, pan, loop);
                 entry.loop = loop;
               }
             }
           }
+          syncBuses();
 
-          // 5. Stop voices for despawned entities
+          // 6. Stop voices for despawned entities
           for(const [entity, entry] of activeVoices) {
             if(!seen.has(entity)) {
               stopEntry(backend, entity, entry);

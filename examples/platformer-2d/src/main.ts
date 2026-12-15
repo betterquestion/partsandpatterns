@@ -250,7 +250,7 @@ class LevelFeature extends Feature {
             if(grounded) {
               physics.applyImpulse(entity, 0, 12.5);
               if(sfx.jump !== null) {
-                commands.spawn(AudioPlayer({ clip: sfx.jump, bus: AudioBus.Sfx, mode: "despawn" }));
+                commands.spawn(AudioPlayer({ clip: sfx.jump, bus: new AudioBus("sfx"), mode: "despawn" }));
               }
             }
           }
@@ -278,7 +278,7 @@ class LevelFeature extends Feature {
             commands.remove(ev.sensor, Coin);
             commands.remove(ev.sensor, Sensor2D);
             if(sfx.coin !== null) {
-              commands.spawn(AudioPlayer({ clip: sfx.coin, bus: AudioBus.Sfx, mode: "despawn" }));
+              commands.spawn(AudioPlayer({ clip: sfx.coin, bus: new AudioBus("sfx"), mode: "despawn" }));
             }
             fibers.spawn(popCollectFiber, { entity: ev.sensor, schedule: Schedule.Update });
             if(score.coins >= score.totalCoins) {
