@@ -638,7 +638,7 @@ function computeUiTreeLayoutInner(
 
   function sortSiblings(list: TreeNode[]): void {
     if(list.length > 1) {
-      list.sort((a, b) => (a.zIndex !== b.zIndex ? a.zIndex - b.zIndex : a.order - b.order));
+      list.sort((a, b) => (a.zIndex !== b.zIndex ? a.zIndex - b.zIndex : a.entity - b.entity));
     }
     for(let i = 0; i < list.length; i++) {
       sortSiblings(list[i]!.children);
