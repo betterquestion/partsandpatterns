@@ -1,7 +1,31 @@
 import type { Entity } from "partsandpatterns/ecs";
 import type { NativeHostAddonsBinding } from "partsandpatterns/platform";
+import {
+  BATCH_CMD_APPLY_IMPULSE,
+  BATCH_CMD_APPLY_IMPULSE_CREATED,
+  BATCH_CMD_CREATE_BODY,
+  BATCH_CMD_DESTROY_BODY,
+  BATCH_CMD_SET_BODY_STATE,
+  BATCH_CMD_UPDATE_BODY,
+  encodeBodyType,
+  EntityPairPool,
+  HeadlessHandleAllocator,
+  HeadlessPairTracker,
+  OP_APPLY_IMPULSE,
+  OP_CREATE_BODY,
+  OP_CREATE_WORLD,
+  OP_DESTROY_BODY,
+  OP_RAYCAST,
+  OP_SET_BODY_STATE,
+  OP_UPDATE_BODY,
+  PhysicsNativeChannel,
+  SyncedBodyPool,
+  type PhysicsBodyType,
+  type PhysicsEntityPair,
+  type PhysicsStepResult
+} from "../../physics-shared/src/protocol.ts";
 
-export type BodyType3D = "static" | "kinematic" | "dynamic";
+export type BodyType3D = PhysicsBodyType;
 export type ShapeKind3D = "box" | "sphere" | "capsule";
 
 export interface BodyCreateDesc3D {
@@ -72,18 +96,25 @@ export interface SyncedBody3D {
   readonly avz: number
 }
 
-export interface EntityPair3D {
-  readonly a: Entity,
-  readonly b: Entity
+interface MutableSyncedBody3D {
+  handle: number,
+  px: number,
+  py: number,
+  pz: number,
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  avx: number,
+  avy: number,
+  avz: number
 }
 
-export interface StepResult3D {
-  readonly bodies: readonly SyncedBody3D[],
-  readonly contactBegins: readonly EntityPair3D[],
-  readonly contactEnds: readonly EntityPair3D[],
-  readonly sensorBegins: readonly EntityPair3D[],
-  readonly sensorEnds: readonly EntityPair3D[]
-}
+export type EntityPair3D = PhysicsEntityPair;
+export type StepResult3D = PhysicsStepResult<SyncedBody3D>;
 
 export interface RaycastHit3D {
   readonly entity: Entity,
@@ -118,6 +149,29 @@ export interface Physics3DBackend {
     avz: number
   ): void,
   applyImpulse(handle: number, ix: number, iy: number, iz: number): void,
+  queueCreateBody(desc: BodyCreateDesc3D): number,
+  queueUpdateBody(handle: number, desc: BodyUpdateDesc3D): void,
+  queueDestroyBody(handle: number): void,
+  queueSetBodyState(
+    handle: number,
+    px: number,
+    py: number,
+    pz: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    avx: number,
+    avy: number,
+    avz: number
+  ): void,
+  queueApplyImpulse(handle: number, ix: number, iy: number, iz: number): void,
+  queueApplyImpulseCreated(createIndex: number, ix: number, iy: number, iz: number): void,
+  hasQueuedBatch(): boolean,
+  flushBatch(): readonly number[],
   stepAndSync(dt: number, subSteps: number): StepResult3D,
   raycast(
     ox: number,
@@ -134,28 +188,92 @@ export interface Physics3DBackend {
   destroy(): void
 }
 
-const OP_CREATE_WORLD = 1;
-const OP_DESTROY_WORLD = 2;
-const OP_CREATE_BODY = 3;
-const OP_DESTROY_BODY = 4;
-const OP_SET_BODY_STATE = 5;
-const OP_APPLY_IMPULSE = 6;
-const OP_STEP_AND_SYNC = 7;
-const OP_RAYCAST = 8;
-const OP_OVERLAP_POINT = 9;
-const OP_UPDATE_BODY = 10;
-const OP_READ_PENDING_STEP = 11;
+function encodeShapeKind3D(kind: ShapeKind3D): number {
+  return kind === "sphere" ? 1 : kind === "capsule" ? 2 : 0;
+}
 
-const ERR_BUFFER_TOO_SMALL = -5;
+function writeCreatePayload3D(v: DataView, base: number, desc: BodyCreateDesc3D): void {
+  v.setFloat64(base + 0, desc.entity as unknown as number, true);
+  v.setUint32(base + 8, encodeBodyType(desc.type), true);
+  v.setFloat32(base + 12, desc.px, true);
+  v.setFloat32(base + 16, desc.py, true);
+  v.setFloat32(base + 20, desc.pz, true);
+  v.setFloat32(base + 24, desc.qx, true);
+  v.setFloat32(base + 28, desc.qy, true);
+  v.setFloat32(base + 32, desc.qz, true);
+  v.setFloat32(base + 36, desc.qw, true);
+  v.setFloat32(base + 40, desc.vx, true);
+  v.setFloat32(base + 44, desc.vy, true);
+  v.setFloat32(base + 48, desc.vz, true);
+  v.setFloat32(base + 52, desc.avx, true);
+  v.setFloat32(base + 56, desc.avy, true);
+  v.setFloat32(base + 60, desc.avz, true);
+  v.setUint32(base + 64, desc.lockRotation ? 1 : 0, true);
+  v.setFloat32(base + 68, desc.linearDamping, true);
+  v.setFloat32(base + 72, desc.angularDamping, true);
+  v.setFloat32(base + 76, desc.gravityScale, true);
+  v.setUint32(base + 80, encodeShapeKind3D(desc.shapeKind), true);
+  v.setFloat32(base + 84, desc.p0, true);
+  v.setFloat32(base + 88, desc.p1, true);
+  v.setFloat32(base + 92, desc.p2, true);
+  v.setFloat32(base + 96, desc.friction, true);
+  v.setFloat32(base + 100, desc.restitution, true);
+  v.setFloat32(base + 104, desc.density, true);
+  v.setUint32(base + 108, desc.isSensor ? 1 : 0, true);
+  v.setUint32(base + 112, desc.categoryBits >>> 0, true);
+  v.setUint32(base + 116, desc.maskBits >>> 0, true);
+}
+
+function writeUpdatePayload3D(v: DataView, base: number, handle: number, desc: BodyUpdateDesc3D): void {
+  v.setUint32(base + 0, handle, true);
+  v.setUint32(base + 4, encodeBodyType(desc.type), true);
+  v.setUint32(base + 8, desc.lockRotation ? 1 : 0, true);
+  v.setFloat32(base + 12, desc.linearDamping, true);
+  v.setFloat32(base + 16, desc.angularDamping, true);
+  v.setFloat32(base + 20, desc.gravityScale, true);
+  v.setUint32(base + 24, encodeShapeKind3D(desc.shapeKind), true);
+  v.setFloat32(base + 28, desc.p0, true);
+  v.setFloat32(base + 32, desc.p1, true);
+  v.setFloat32(base + 36, desc.p2, true);
+  v.setFloat32(base + 40, desc.friction, true);
+  v.setFloat32(base + 44, desc.restitution, true);
+  v.setFloat32(base + 48, desc.density, true);
+  v.setUint32(base + 52, desc.isSensor ? 1 : 0, true);
+  v.setUint32(base + 56, desc.categoryBits >>> 0, true);
+  v.setUint32(base + 60, desc.maskBits >>> 0, true);
+  v.setUint32(base + 64, desc.recreateShape ? 1 : 0, true);
+}
+
+function createSyncedBody3D(): MutableSyncedBody3D {
+  return {
+    handle: 0,
+    px: 0,
+    py: 0,
+    pz: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    avx: 0,
+    avy: 0,
+    avz: 0
+  };
+}
 
 export class NativeBox3DBackend implements Physics3DBackend {
   readonly kind = "box3d" as const;
-  private readonly addons: NativeHostAddonsBinding;
+  private readonly channel: PhysicsNativeChannel;
   private readonly worldId: number;
-  private readonly cmdBuf = new ArrayBuffer(160);
-  private readonly cmdView = new DataView(this.cmdBuf);
-  private outBuf: ArrayBuffer;
-  private outView: DataView;
+  private readonly createdHandles: number[] = [];
+  private readonly bodyPool = new SyncedBodyPool<MutableSyncedBody3D>(createSyncedBody3D);
+  private readonly contactBegins = new EntityPairPool();
+  private readonly contactEnds = new EntityPairPool();
+  private readonly sensorBegins = new EntityPairPool();
+  private readonly sensorEnds = new EntityPairPool();
+  private readonly stepResult: StepResult3D;
   private destroyed = false;
 
   constructor(
@@ -165,98 +283,48 @@ export class NativeBox3DBackend implements Physics3DBackend {
     gz: number,
     initialOutBufBytes = 512 * 1024
   ) {
-    this.addons = addons;
-    const cap = Math.max(64, initialOutBufBytes);
-    this.outBuf = new ArrayBuffer(cap);
-    this.outView = new DataView(this.outBuf);
-    this.cmdView.setFloat32(0, gx, true);
-    this.cmdView.setFloat32(4, gy, true);
-    this.cmdView.setFloat32(8, gz, true);
-    const n = this.addons.invoke("physics3d", OP_CREATE_WORLD, new Uint8Array(this.cmdBuf, 0, 12), this.outBuf);
+    this.channel = new PhysicsNativeChannel("physics3d", "Box3D", addons, initialOutBufBytes);
+    this.stepResult = {
+      createdHandles: this.createdHandles,
+      bodies: this.bodyPool.items,
+      contactBegins: this.contactBegins.items,
+      contactEnds: this.contactEnds.items,
+      sensorBegins: this.sensorBegins.items,
+      sensorEnds: this.sensorEnds.items
+    };
+    this.channel.cmdView.setFloat32(0, gx, true);
+    this.channel.cmdView.setFloat32(4, gy, true);
+    this.channel.cmdView.setFloat32(8, gz, true);
+    const n = addons.invoke("physics3d", OP_CREATE_WORLD, this.channel.cmdU8_12, this.channel.outBuf);
     if(n < 4) {
       throw new Error(`Box3D OP_CREATE_WORLD failed (code ${n})`);
     }
-    this.worldId = this.outView.getUint32(0, true);
-  }
-
-  private growOutBuf(requiredBytes: number): void {
-    const nextCap = Math.max(requiredBytes, this.outBuf.byteLength * 2);
-    this.outBuf = new ArrayBuffer(nextCap);
-    this.outView = new DataView(this.outBuf);
-  }
-
-  private assertOk(opName: string, rc: number): void {
-    if(rc < 0) {
-      throw new Error(`Box3D ${opName} failed (code ${rc})`);
-    }
+    this.worldId = this.channel.outView.getUint32(0, true);
   }
 
   createBody(desc: BodyCreateDesc3D): number {
-    const v = this.cmdView;
+    const v = this.channel.cmdView;
     v.setUint32(0, this.worldId, true);
-    v.setFloat64(4, desc.entity as unknown as number, true);
-    v.setUint32(12, desc.type === "static" ? 0 : desc.type === "kinematic" ? 1 : 2, true);
-    v.setFloat32(16, desc.px, true);
-    v.setFloat32(20, desc.py, true);
-    v.setFloat32(24, desc.pz, true);
-    v.setFloat32(28, desc.qx, true);
-    v.setFloat32(32, desc.qy, true);
-    v.setFloat32(36, desc.qz, true);
-    v.setFloat32(40, desc.qw, true);
-    v.setFloat32(44, desc.vx, true);
-    v.setFloat32(48, desc.vy, true);
-    v.setFloat32(52, desc.vz, true);
-    v.setFloat32(56, desc.avx, true);
-    v.setFloat32(60, desc.avy, true);
-    v.setFloat32(64, desc.avz, true);
-    v.setUint32(68, desc.lockRotation ? 1 : 0, true);
-    v.setFloat32(72, desc.linearDamping, true);
-    v.setFloat32(76, desc.angularDamping, true);
-    v.setFloat32(80, desc.gravityScale, true);
-    v.setUint32(84, desc.shapeKind === "sphere" ? 1 : desc.shapeKind === "capsule" ? 2 : 0, true);
-    v.setFloat32(88, desc.p0, true);
-    v.setFloat32(92, desc.p1, true);
-    v.setFloat32(96, desc.p2, true);
-    v.setFloat32(100, desc.friction, true);
-    v.setFloat32(104, desc.restitution, true);
-    v.setFloat32(108, desc.density, true);
-    v.setUint32(112, desc.isSensor ? 1 : 0, true);
-    v.setUint32(116, desc.categoryBits >>> 0, true);
-    v.setUint32(120, desc.maskBits >>> 0, true);
-    const n = this.addons.invoke("physics3d", OP_CREATE_BODY, new Uint8Array(this.cmdBuf, 0, 124), this.outBuf);
+    writeCreatePayload3D(v, 4, desc);
+    const n = this.channel.addons.invoke("physics3d", OP_CREATE_BODY, this.channel.cmdU8_124, this.channel.outBuf);
     if(n < 4) {
       throw new Error(`Box3D OP_CREATE_BODY failed (code ${n})`);
     }
-    return this.outView.getUint32(0, true);
+    return this.channel.outView.getUint32(0, true);
   }
 
   updateBody(handle: number, desc: BodyUpdateDesc3D): void {
-    const v = this.cmdView;
-    v.setUint32(0, handle, true);
-    v.setUint32(4, desc.type === "static" ? 0 : desc.type === "kinematic" ? 1 : 2, true);
-    v.setUint32(8, desc.lockRotation ? 1 : 0, true);
-    v.setFloat32(12, desc.linearDamping, true);
-    v.setFloat32(16, desc.angularDamping, true);
-    v.setFloat32(20, desc.gravityScale, true);
-    v.setUint32(24, desc.shapeKind === "sphere" ? 1 : desc.shapeKind === "capsule" ? 2 : 0, true);
-    v.setFloat32(28, desc.p0, true);
-    v.setFloat32(32, desc.p1, true);
-    v.setFloat32(36, desc.p2, true);
-    v.setFloat32(40, desc.friction, true);
-    v.setFloat32(44, desc.restitution, true);
-    v.setFloat32(48, desc.density, true);
-    v.setUint32(52, desc.isSensor ? 1 : 0, true);
-    v.setUint32(56, desc.categoryBits >>> 0, true);
-    v.setUint32(60, desc.maskBits >>> 0, true);
-    v.setUint32(64, desc.recreateShape ? 1 : 0, true);
-    const rc = this.addons.invoke("physics3d", OP_UPDATE_BODY, new Uint8Array(this.cmdBuf, 0, 68), null);
-    this.assertOk("OP_UPDATE_BODY", rc);
+    this.channel.cmdView.setUint32(0, this.worldId, true);
+    writeUpdatePayload3D(this.channel.cmdView, 4, handle, desc);
+    const rc = this.channel.addons.invoke("physics3d", OP_UPDATE_BODY, this.channel.cmdU8_72, null);
+    this.channel.assertOk("OP_UPDATE_BODY", rc);
   }
 
   destroyBody(handle: number): void {
-    this.cmdView.setUint32(0, handle, true);
-    const rc = this.addons.invoke("physics3d", OP_DESTROY_BODY, new Uint8Array(this.cmdBuf, 0, 4), null);
-    this.assertOk("OP_DESTROY_BODY", rc);
+    this.channel.cmdView.setUint32(0, this.worldId, true);
+    this.channel.cmdView.setUint32(4, handle, true);
+    const rc = this.channel.addons.invoke("physics3d", OP_DESTROY_BODY, this.channel.cmdU8_8, null);
+    this.channel.assertOk("OP_DESTROY_BODY", rc);
   }
 
   setBodyState(
@@ -275,96 +343,165 @@ export class NativeBox3DBackend implements Physics3DBackend {
     avy: number,
     avz: number
   ): void {
-    const v = this.cmdView;
-    v.setUint32(0, handle, true);
-    v.setFloat32(4, px, true);
-    v.setFloat32(8, py, true);
-    v.setFloat32(12, pz, true);
-    v.setFloat32(16, qx, true);
-    v.setFloat32(20, qy, true);
-    v.setFloat32(24, qz, true);
-    v.setFloat32(28, qw, true);
-    v.setFloat32(32, vx, true);
-    v.setFloat32(36, vy, true);
-    v.setFloat32(40, vz, true);
-    v.setFloat32(44, avx, true);
-    v.setFloat32(48, avy, true);
-    v.setFloat32(52, avz, true);
-    const rc = this.addons.invoke("physics3d", OP_SET_BODY_STATE, new Uint8Array(this.cmdBuf, 0, 56), null);
-    this.assertOk("OP_SET_BODY_STATE", rc);
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle, true);
+    v.setFloat32(8, px, true);
+    v.setFloat32(12, py, true);
+    v.setFloat32(16, pz, true);
+    v.setFloat32(20, qx, true);
+    v.setFloat32(24, qy, true);
+    v.setFloat32(28, qz, true);
+    v.setFloat32(32, qw, true);
+    v.setFloat32(36, vx, true);
+    v.setFloat32(40, vy, true);
+    v.setFloat32(44, vz, true);
+    v.setFloat32(48, avx, true);
+    v.setFloat32(52, avy, true);
+    v.setFloat32(56, avz, true);
+    const rc = this.channel.addons.invoke("physics3d", OP_SET_BODY_STATE, this.channel.cmdU8_60, null);
+    this.channel.assertOk("OP_SET_BODY_STATE", rc);
   }
 
   applyImpulse(handle: number, ix: number, iy: number, iz: number): void {
-    const v = this.cmdView;
-    v.setUint32(0, handle, true);
-    v.setFloat32(4, ix, true);
-    v.setFloat32(8, iy, true);
-    v.setFloat32(12, iz, true);
-    const rc = this.addons.invoke("physics3d", OP_APPLY_IMPULSE, new Uint8Array(this.cmdBuf, 0, 16), null);
-    this.assertOk("OP_APPLY_IMPULSE", rc);
+    const v = this.channel.cmdView;
+    v.setUint32(0, this.worldId, true);
+    v.setUint32(4, handle, true);
+    v.setFloat32(8, ix, true);
+    v.setFloat32(12, iy, true);
+    v.setFloat32(16, iz, true);
+    const rc = this.channel.addons.invoke("physics3d", OP_APPLY_IMPULSE, this.channel.cmdU8_20, null);
+    this.channel.assertOk("OP_APPLY_IMPULSE", rc);
+  }
+
+  queueCreateBody(desc: BodyCreateDesc3D): number {
+    const createIndex = this.channel.batchCreateCount++;
+    const off = this.channel.ensureBatchSpace(124);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_CREATE_BODY, true);
+    writeCreatePayload3D(v, off + 4, desc);
+    return createIndex;
+  }
+
+  queueUpdateBody(handle: number, desc: BodyUpdateDesc3D): void {
+    const off = this.channel.ensureBatchSpace(72);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_UPDATE_BODY, true);
+    writeUpdatePayload3D(v, off + 4, handle, desc);
+  }
+
+  queueDestroyBody(handle: number): void {
+    const off = this.channel.ensureBatchSpace(8);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_DESTROY_BODY, true);
+    v.setUint32(off + 4, handle, true);
+  }
+
+  queueSetBodyState(
+    handle: number,
+    px: number,
+    py: number,
+    pz: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    avx: number,
+    avy: number,
+    avz: number
+  ): void {
+    const off = this.channel.ensureBatchSpace(60);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_SET_BODY_STATE, true);
+    v.setUint32(off + 4, handle, true);
+    v.setFloat32(off + 8, px, true);
+    v.setFloat32(off + 12, py, true);
+    v.setFloat32(off + 16, pz, true);
+    v.setFloat32(off + 20, qx, true);
+    v.setFloat32(off + 24, qy, true);
+    v.setFloat32(off + 28, qz, true);
+    v.setFloat32(off + 32, qw, true);
+    v.setFloat32(off + 36, vx, true);
+    v.setFloat32(off + 40, vy, true);
+    v.setFloat32(off + 44, vz, true);
+    v.setFloat32(off + 48, avx, true);
+    v.setFloat32(off + 52, avy, true);
+    v.setFloat32(off + 56, avz, true);
+  }
+
+  queueApplyImpulse(handle: number, ix: number, iy: number, iz: number): void {
+    const off = this.channel.ensureBatchSpace(20);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_APPLY_IMPULSE, true);
+    v.setUint32(off + 4, handle, true);
+    v.setFloat32(off + 8, ix, true);
+    v.setFloat32(off + 12, iy, true);
+    v.setFloat32(off + 16, iz, true);
+  }
+
+  queueApplyImpulseCreated(createIndex: number, ix: number, iy: number, iz: number): void {
+    const off = this.channel.ensureBatchSpace(20);
+    const v = this.channel.batchView;
+    v.setUint32(off, BATCH_CMD_APPLY_IMPULSE_CREATED, true);
+    v.setUint32(off + 4, createIndex, true);
+    v.setFloat32(off + 8, ix, true);
+    v.setFloat32(off + 12, iy, true);
+    v.setFloat32(off + 16, iz, true);
+  }
+
+  hasQueuedBatch(): boolean {
+    return this.channel.batchCmdCount > 0;
+  }
+
+  flushBatch(): readonly number[] {
+    return this.channel.flushCommands(this.worldId, this.createdHandles);
   }
 
   stepAndSync(dt: number, subSteps: number): StepResult3D {
-    const v = this.cmdView;
-    v.setUint32(0, this.worldId, true);
-    v.setFloat32(4, dt, true);
-    v.setUint32(8, subSteps, true);
-    let n = this.addons.invoke("physics3d", OP_STEP_AND_SYNC, new Uint8Array(this.cmdBuf, 0, 12), this.outBuf);
-    if(n === ERR_BUFFER_TOO_SMALL) {
-      const required = this.outView.getUint32(0, true);
-      this.growOutBuf(required);
-      v.setUint32(0, this.worldId, true);
-      n = this.addons.invoke("physics3d", OP_READ_PENDING_STEP, new Uint8Array(this.cmdBuf, 0, 4), this.outBuf);
-    }
-    if(n < 20) {
-      throw new Error(`Box3D OP_STEP_AND_SYNC failed (code ${n})`);
-    }
-    const o = this.outView;
-    const bodyCount = o.getUint32(0, true);
-    const cbCount = o.getUint32(4, true);
-    const ceCount = o.getUint32(8, true);
-    const sbCount = o.getUint32(12, true);
-    const seCount = o.getUint32(16, true);
+    this.channel.invokeBatchStep(this.worldId, dt, subSteps);
+    const o = this.channel.outView;
+    const createdCount = o.getUint32(0, true);
+    const bodyCount = o.getUint32(4, true);
+    const cbCount = o.getUint32(8, true);
+    const ceCount = o.getUint32(12, true);
+    const sbCount = o.getUint32(16, true);
+    const seCount = o.getUint32(20, true);
 
-    let cursor = 20;
-    const bodies: SyncedBody3D[] = [];
+    let cursor = 24;
+    this.createdHandles.length = 0;
+    for(let i = 0; i < createdCount; i++) {
+      this.createdHandles.push(o.getUint32(cursor, true));
+      cursor += 4;
+    }
+
+    this.bodyPool.reset();
     for(let i = 0; i < bodyCount; i++) {
-      bodies.push({
-        handle: o.getUint32(cursor, true),
-        px: o.getFloat32(cursor + 4, true),
-        py: o.getFloat32(cursor + 8, true),
-        pz: o.getFloat32(cursor + 12, true),
-        qx: o.getFloat32(cursor + 16, true),
-        qy: o.getFloat32(cursor + 20, true),
-        qz: o.getFloat32(cursor + 24, true),
-        qw: o.getFloat32(cursor + 28, true),
-        vx: o.getFloat32(cursor + 32, true),
-        vy: o.getFloat32(cursor + 36, true),
-        vz: o.getFloat32(cursor + 40, true),
-        avx: o.getFloat32(cursor + 44, true),
-        avy: o.getFloat32(cursor + 48, true),
-        avz: o.getFloat32(cursor + 52, true)
-      });
+      const slot = this.bodyPool.acquire();
+      slot.handle = o.getUint32(cursor, true);
+      slot.px = o.getFloat32(cursor + 4, true);
+      slot.py = o.getFloat32(cursor + 8, true);
+      slot.pz = o.getFloat32(cursor + 12, true);
+      slot.qx = o.getFloat32(cursor + 16, true);
+      slot.qy = o.getFloat32(cursor + 20, true);
+      slot.qz = o.getFloat32(cursor + 24, true);
+      slot.qw = o.getFloat32(cursor + 28, true);
+      slot.vx = o.getFloat32(cursor + 32, true);
+      slot.vy = o.getFloat32(cursor + 36, true);
+      slot.vz = o.getFloat32(cursor + 40, true);
+      slot.avx = o.getFloat32(cursor + 44, true);
+      slot.avy = o.getFloat32(cursor + 48, true);
+      slot.avz = o.getFloat32(cursor + 52, true);
       cursor += 56;
     }
 
-    function readPairs(count: number): EntityPair3D[] {
-      const list: EntityPair3D[] = [];
-      for(let i = 0; i < count; i++) {
-        list.push({
-          a: o.getFloat64(cursor, true) as unknown as Entity,
-          b: o.getFloat64(cursor + 8, true) as unknown as Entity
-        });
-        cursor += 16;
-      }
-      return list;
-    }
-
-    const contactBegins = readPairs(cbCount);
-    const contactEnds = readPairs(ceCount);
-    const sensorBegins = readPairs(sbCount);
-    const sensorEnds = readPairs(seCount);
-    return { bodies, contactBegins, contactEnds, sensorBegins, sensorEnds };
+    cursor = this.channel.readPairs(cursor, cbCount, this.contactBegins);
+    cursor = this.channel.readPairs(cursor, ceCount, this.contactEnds);
+    cursor = this.channel.readPairs(cursor, sbCount, this.sensorBegins);
+    this.channel.readPairs(cursor, seCount, this.sensorEnds);
+    return this.stepResult;
   }
 
   raycast(
@@ -383,7 +520,7 @@ export class NativeBox3DBackend implements Physics3DBackend {
     const ndx = dx / len;
     const ndy = dy / len;
     const ndz = dz / len;
-    const v = this.cmdView;
+    const v = this.channel.cmdView;
     v.setUint32(0, this.worldId, true);
     v.setFloat32(4, ox, true);
     v.setFloat32(8, oy, true);
@@ -393,56 +530,43 @@ export class NativeBox3DBackend implements Physics3DBackend {
     v.setFloat32(24, ndz * maxDist, true);
     v.setUint32(28, maskBits >>> 0, true);
     v.setUint32(32, includeSensors ? 1 : 0, true);
-    const n = this.addons.invoke("physics3d", OP_RAYCAST, new Uint8Array(this.cmdBuf, 0, 36), this.outBuf);
-    this.assertOk("OP_RAYCAST", n);
-    if(n < 4 || this.outView.getUint32(0, true) === 0) return null;
+    const n = this.channel.addons.invoke("physics3d", OP_RAYCAST, this.channel.cmdU8_36, this.channel.outBuf);
+    this.channel.assertOk("OP_RAYCAST", n);
+    if(n < 4 || this.channel.outView.getUint32(0, true) === 0) return null;
+    const o = this.channel.outView;
     return {
-      entity: this.outView.getFloat64(4, true) as unknown as Entity,
-      x: this.outView.getFloat32(12, true),
-      y: this.outView.getFloat32(16, true),
-      z: this.outView.getFloat32(20, true),
-      nx: this.outView.getFloat32(24, true),
-      ny: this.outView.getFloat32(28, true),
-      nz: this.outView.getFloat32(32, true),
-      fraction: this.outView.getFloat32(36, true)
+      entity: o.getFloat64(4, true) as unknown as Entity,
+      x: o.getFloat32(12, true),
+      y: o.getFloat32(16, true),
+      z: o.getFloat32(20, true),
+      nx: o.getFloat32(24, true),
+      ny: o.getFloat32(28, true),
+      nz: o.getFloat32(32, true),
+      fraction: o.getFloat32(36, true)
     };
   }
 
   overlapPoint(px: number, py: number, pz: number, maskBits: number, includeSensors = false): Entity[] {
-    const v = this.cmdView;
+    const v = this.channel.cmdView;
     v.setUint32(0, this.worldId, true);
     v.setFloat32(4, px, true);
     v.setFloat32(8, py, true);
     v.setFloat32(12, pz, true);
     v.setUint32(16, maskBits >>> 0, true);
     v.setUint32(20, includeSensors ? 1 : 0, true);
-    let n = this.addons.invoke("physics3d", OP_OVERLAP_POINT, new Uint8Array(this.cmdBuf, 0, 24), this.outBuf);
-    if(n === ERR_BUFFER_TOO_SMALL) {
-      const required = this.outView.getUint32(0, true);
-      this.growOutBuf(required);
-      n = this.addons.invoke("physics3d", OP_OVERLAP_POINT, new Uint8Array(this.cmdBuf, 0, 24), this.outBuf);
-    }
-    this.assertOk("OP_OVERLAP_POINT", n);
-    if(n < 4) return [];
-    const count = this.outView.getUint32(0, true);
-    const hits: Entity[] = [];
-    for(let i = 0; i < count; i++) {
-      hits.push(this.outView.getFloat64(4 + i * 8, true) as unknown as Entity);
-    }
-    return hits;
+    return this.channel.readOverlapEntities(this.worldId, this.channel.cmdU8_24);
   }
 
   destroy(): void {
     if(this.destroyed) return;
     this.destroyed = true;
-    this.cmdView.setUint32(0, this.worldId, true);
-    const rc = this.addons.invoke("physics3d", OP_DESTROY_WORLD, new Uint8Array(this.cmdBuf, 0, 4), null);
-    this.assertOk("OP_DESTROY_WORLD", rc);
+    this.channel.destroyWorld(this.worldId);
   }
 }
 
 interface HeadlessBody3D {
   handle: number,
+  listIndex: number,
   entity: Entity,
   type: BodyType3D,
   px: number,
@@ -470,20 +594,61 @@ interface HeadlessBody3D {
   invMass: number,
   isSensor: boolean,
   categoryBits: number,
-  maskBits: number
+  maskBits: number,
+  dirty: boolean
 }
 
-function normalizeQuat3D(qx: number, qy: number, qz: number, qw: number): { qx: number, qy: number, qz: number, qw: number } {
+type HeadlessBatchOp3D =
+  | { readonly kind: "create", readonly desc: BodyCreateDesc3D }
+  | { readonly kind: "destroy", readonly handle: number }
+  | { readonly kind: "update", readonly handle: number, readonly desc: BodyUpdateDesc3D }
+  | {
+    readonly kind: "setState",
+    readonly handle: number,
+    readonly px: number,
+    readonly py: number,
+    readonly pz: number,
+    readonly qx: number,
+    readonly qy: number,
+    readonly qz: number,
+    readonly qw: number,
+    readonly vx: number,
+    readonly vy: number,
+    readonly vz: number,
+    readonly avx: number,
+    readonly avy: number,
+    readonly avz: number
+  }
+  | { readonly kind: "impulse", readonly handle: number, readonly ix: number, readonly iy: number, readonly iz: number }
+  | { readonly kind: "impulseCreated", readonly createIndex: number, readonly ix: number, readonly iy: number, readonly iz: number };
+
+const scratchNormQuat = { qx: 0, qy: 0, qz: 0, qw: 1 };
+const scratchRotVec = { x: 0, y: 0, z: 0 };
+
+function normalizeQuat3DInto(qx: number, qy: number, qz: number, qw: number): void {
   if(!Number.isFinite(qx) || !Number.isFinite(qy) || !Number.isFinite(qz) || !Number.isFinite(qw)) {
-    return { qx: 0, qy: 0, qz: 0, qw: 1 };
+    scratchNormQuat.qx = 0;
+    scratchNormQuat.qy = 0;
+    scratchNormQuat.qz = 0;
+    scratchNormQuat.qw = 1;
+    return;
   }
   const len = Math.hypot(qx, qy, qz, qw);
-  if(len < 1e-8) return { qx: 0, qy: 0, qz: 0, qw: 1 };
+  if(len < 1e-8) {
+    scratchNormQuat.qx = 0;
+    scratchNormQuat.qy = 0;
+    scratchNormQuat.qz = 0;
+    scratchNormQuat.qw = 1;
+    return;
+  }
   const inv = 1 / len;
-  return { qx: qx * inv, qy: qy * inv, qz: qz * inv, qw: qw * inv };
+  scratchNormQuat.qx = qx * inv;
+  scratchNormQuat.qy = qy * inv;
+  scratchNormQuat.qz = qz * inv;
+  scratchNormQuat.qw = qw * inv;
 }
 
-function rotateVecByQuat(
+function rotateVecByQuatInto(
   vx: number,
   vy: number,
   vz: number,
@@ -491,15 +656,13 @@ function rotateVecByQuat(
   qy: number,
   qz: number,
   qw: number
-): [number, number, number] {
+): void {
   const tx = 2 * (qy * vz - qz * vy);
   const ty = 2 * (qz * vx - qx * vz);
   const tz = 2 * (qx * vy - qy * vx);
-  return [
-    vx + qw * tx + (qy * tz - qz * ty),
-    vy + qw * ty + (qz * tx - qx * tz),
-    vz + qw * tz + (qx * ty - qy * tx)
-  ];
+  scratchRotVec.x = vx + qw * tx + (qy * tz - qz * ty);
+  scratchRotVec.y = vy + qw * ty + (qz * tx - qx * tz);
+  scratchRotVec.z = vz + qw * tz + (qx * ty - qy * tx);
 }
 
 function computeExtents3D(shapeKind: ShapeKind3D, p0: number, p1: number, p2: number): { hx: number, hy: number, hz: number } {
@@ -520,44 +683,64 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
   private readonly gy: number;
   private readonly gz: number;
   private readonly bodies = new Map<number, HeadlessBody3D>();
-  private nextHandle = 1;
-  private prevContacts = new Map<string, EntityPair3D>();
-  private prevSensors = new Map<string, EntityPair3D>();
+  private readonly bodyList: HeadlessBody3D[] = [];
+  private readonly handleAlloc = new HeadlessHandleAllocator();
+  private readonly pairTracker = new HeadlessPairTracker();
+  private readonly batchQueue: HeadlessBatchOp3D[] = [];
+  private batchCreateCount = 0;
+  private readonly createdHandles: number[] = [];
+  private readonly bodyPool = new SyncedBodyPool<MutableSyncedBody3D>(createSyncedBody3D);
+  private readonly contactBegins = new EntityPairPool();
+  private readonly contactEnds = new EntityPairPool();
+  private readonly sensorBegins = new EntityPairPool();
+  private readonly sensorEnds = new EntityPairPool();
+  private readonly stepResult: StepResult3D;
+  private readonly prevPx: number[] = [];
+  private readonly prevPy: number[] = [];
+  private readonly prevPz: number[] = [];
+  private readonly prevQx: number[] = [];
+  private readonly prevQy: number[] = [];
+  private readonly prevQz: number[] = [];
+  private readonly prevQw: number[] = [];
+  private readonly prevVx: number[] = [];
+  private readonly prevVy: number[] = [];
+  private readonly prevVz: number[] = [];
+  private readonly prevAvx: number[] = [];
+  private readonly prevAvy: number[] = [];
+  private readonly prevAvz: number[] = [];
 
   constructor(gx: number, gy: number, gz: number) {
     this.gx = gx;
     this.gy = gy;
     this.gz = gz;
-  }
-
-  private allocateHandle(): number {
-    let handle = this.nextHandle;
-    do {
-      handle = (handle + 1) >>> 0;
-      if(handle === 0) handle = 1;
-    } while(this.bodies.has(handle));
-    const result = this.nextHandle === 0 ? 1 : this.nextHandle;
-    this.nextHandle = handle;
-    return result;
+    this.stepResult = {
+      createdHandles: this.createdHandles,
+      bodies: this.bodyPool.items,
+      contactBegins: this.contactBegins.items,
+      contactEnds: this.contactEnds.items,
+      sensorBegins: this.sensorBegins.items,
+      sensorEnds: this.sensorEnds.items
+    };
   }
 
   createBody(desc: BodyCreateDesc3D): number {
-    const handle = this.allocateHandle();
+    const handle = this.handleAlloc.alloc();
     const { hx, hy, hz } = computeExtents3D(desc.shapeKind, desc.p0, desc.p1, desc.p2);
     const vol = 8 * hx * hy * hz;
     const mass = desc.type === "dynamic" ? Math.max(0.01, vol * Math.max(0.01, desc.density)) : 0;
-    const q = normalizeQuat3D(desc.qx, desc.qy, desc.qz, desc.qw);
-    this.bodies.set(handle, {
+    normalizeQuat3DInto(desc.qx, desc.qy, desc.qz, desc.qw);
+    const body: HeadlessBody3D = {
       handle,
+      listIndex: this.bodyList.length,
       entity: desc.entity,
       type: desc.type,
       px: desc.px,
       py: desc.py,
       pz: desc.pz,
-      qx: q.qx,
-      qy: q.qy,
-      qz: q.qz,
-      qw: q.qw,
+      qx: scratchNormQuat.qx,
+      qy: scratchNormQuat.qy,
+      qz: scratchNormQuat.qz,
+      qw: scratchNormQuat.qw,
       vx: desc.vx,
       vy: desc.vy,
       vz: desc.vz,
@@ -576,8 +759,11 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
       invMass: mass > 0 ? 1 / mass : 0,
       isSensor: desc.isSensor,
       categoryBits: desc.categoryBits >>> 0,
-      maskBits: desc.maskBits >>> 0
-    });
+      maskBits: desc.maskBits >>> 0,
+      dirty: desc.type !== "static"
+    };
+    this.bodies.set(handle, body);
+    this.bodyList.push(body);
     return handle;
   }
 
@@ -601,10 +787,19 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     b.isSensor = desc.isSensor;
     b.categoryBits = desc.categoryBits >>> 0;
     b.maskBits = desc.maskBits >>> 0;
+    if(desc.type !== "static") b.dirty = true;
   }
 
   destroyBody(handle: number): void {
+    const b = this.bodies.get(handle);
+    if(!b) return;
     this.bodies.delete(handle);
+    const last = this.bodyList.pop()!;
+    if(last !== b) {
+      last.listIndex = b.listIndex;
+      this.bodyList[b.listIndex] = last;
+    }
+    this.handleAlloc.free(handle);
   }
 
   setBodyState(
@@ -625,20 +820,21 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
   ): void {
     const b = this.bodies.get(handle);
     if(!b) return;
-    const q = normalizeQuat3D(qx, qy, qz, qw);
+    normalizeQuat3DInto(qx, qy, qz, qw);
     b.px = px;
     b.py = py;
     b.pz = pz;
-    b.qx = q.qx;
-    b.qy = q.qy;
-    b.qz = q.qz;
-    b.qw = q.qw;
+    b.qx = scratchNormQuat.qx;
+    b.qy = scratchNormQuat.qy;
+    b.qz = scratchNormQuat.qz;
+    b.qw = scratchNormQuat.qw;
     b.vx = vx;
     b.vy = vy;
     b.vz = vz;
     b.avx = avx;
     b.avy = avy;
     b.avz = avz;
+    if(b.type !== "static") b.dirty = true;
   }
 
   applyImpulse(handle: number, ix: number, iy: number, iz: number): void {
@@ -647,17 +843,150 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     b.vx += ix * b.invMass;
     b.vy += iy * b.invMass;
     b.vz += iz * b.invMass;
+    b.dirty = true;
+  }
+
+  queueCreateBody(desc: BodyCreateDesc3D): number {
+    const idx = this.batchCreateCount++;
+    this.batchQueue.push({ kind: "create", desc: { ...desc } });
+    return idx;
+  }
+
+  queueUpdateBody(handle: number, desc: BodyUpdateDesc3D): void {
+    this.batchQueue.push({ kind: "update", handle, desc: { ...desc } });
+  }
+
+  queueDestroyBody(handle: number): void {
+    this.batchQueue.push({ kind: "destroy", handle });
+  }
+
+  queueSetBodyState(
+    handle: number,
+    px: number,
+    py: number,
+    pz: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    avx: number,
+    avy: number,
+    avz: number
+  ): void {
+    this.batchQueue.push({
+      kind: "setState",
+      handle,
+      px,
+      py,
+      pz,
+      qx,
+      qy,
+      qz,
+      qw,
+      vx,
+      vy,
+      vz,
+      avx,
+      avy,
+      avz
+    });
+  }
+
+  queueApplyImpulse(handle: number, ix: number, iy: number, iz: number): void {
+    this.batchQueue.push({ kind: "impulse", handle, ix, iy, iz });
+  }
+
+  queueApplyImpulseCreated(createIndex: number, ix: number, iy: number, iz: number): void {
+    this.batchQueue.push({ kind: "impulseCreated", createIndex, ix, iy, iz });
+  }
+
+  hasQueuedBatch(): boolean {
+    return this.batchQueue.length > 0;
+  }
+
+  flushBatch(): readonly number[] {
+    this.createdHandles.length = 0;
+    if(this.batchQueue.length === 0) return this.createdHandles;
+    try {
+      for(let i = 0; i < this.batchQueue.length; i++) {
+        const op = this.batchQueue[i]!;
+        switch(op.kind) {
+          case "create":
+            this.createdHandles.push(this.createBody(op.desc));
+            break;
+          case "destroy":
+            this.destroyBody(op.handle);
+            break;
+          case "update":
+            this.updateBody(op.handle, op.desc);
+            break;
+          case "setState":
+            this.setBodyState(
+              op.handle,
+              op.px,
+              op.py,
+              op.pz,
+              op.qx,
+              op.qy,
+              op.qz,
+              op.qw,
+              op.vx,
+              op.vy,
+              op.vz,
+              op.avx,
+              op.avy,
+              op.avz
+            );
+            break;
+          case "impulse":
+            this.applyImpulse(op.handle, op.ix, op.iy, op.iz);
+            break;
+          case "impulseCreated": {
+            const h = this.createdHandles[op.createIndex];
+            if(h !== undefined) this.applyImpulse(h, op.ix, op.iy, op.iz);
+            break;
+          }
+        }
+      }
+      return this.createdHandles;
+    } finally {
+      this.batchQueue.length = 0;
+      this.batchCreateCount = 0;
+    }
   }
 
   stepAndSync(dt: number, subSteps: number): StepResult3D {
-    const list = [...this.bodies.values()];
+    this.flushBatch();
+
+    const list = this.bodyList;
+    const n = list.length;
+    for(let i = 0; i < n; i++) {
+      const b = list[i]!;
+      this.prevPx[i] = b.px;
+      this.prevPy[i] = b.py;
+      this.prevPz[i] = b.pz;
+      this.prevQx[i] = b.qx;
+      this.prevQy[i] = b.qy;
+      this.prevQz[i] = b.qz;
+      this.prevQw[i] = b.qw;
+      this.prevVx[i] = b.vx;
+      this.prevVy[i] = b.vy;
+      this.prevVz[i] = b.vz;
+      this.prevAvx[i] = b.avx;
+      this.prevAvy[i] = b.avy;
+      this.prevAvz[i] = b.avz;
+    }
+
     const steps = Math.max(1, subSteps);
     const stepDt = dt / steps;
-    const currContacts = new Map<string, EntityPair3D>();
-    const currSensors = new Map<string, EntityPair3D>();
+    this.pairTracker.beginStep();
 
     for(let s = 0; s < steps; s++) {
-      for(const b of list) {
+      for(let i = 0; i < n; i++) {
+        const b = list[i]!;
         if(b.type === "dynamic") {
           b.vx += this.gx * b.gravityScale * stepDt;
           b.vy += this.gy * b.gravityScale * stepDt;
@@ -679,11 +1008,11 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
             const dqy = (b.avy * b.qw + b.avz * b.qx - b.avx * b.qz) * halfDt;
             const dqz = (b.avz * b.qw + b.avx * b.qy - b.avy * b.qx) * halfDt;
             const dqw = (-b.avx * b.qx - b.avy * b.qy - b.avz * b.qz) * halfDt;
-            const q = normalizeQuat3D(b.qx + dqx, b.qy + dqy, b.qz + dqz, b.qw + dqw);
-            b.qx = q.qx;
-            b.qy = q.qy;
-            b.qz = q.qz;
-            b.qw = q.qw;
+            normalizeQuat3DInto(b.qx + dqx, b.qy + dqy, b.qz + dqz, b.qw + dqw);
+            b.qx = scratchNormQuat.qx;
+            b.qy = scratchNormQuat.qy;
+            b.qz = scratchNormQuat.qz;
+            b.qw = scratchNormQuat.qw;
           }
         } else if(b.type === "kinematic") {
           b.px += b.vx * stepDt;
@@ -694,17 +1023,17 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
           const dqy = (b.avy * b.qw + b.avz * b.qx - b.avx * b.qz) * halfDt;
           const dqz = (b.avz * b.qw + b.avx * b.qy - b.avy * b.qx) * halfDt;
           const dqw = (-b.avx * b.qx - b.avy * b.qy - b.avz * b.qz) * halfDt;
-          const q = normalizeQuat3D(b.qx + dqx, b.qy + dqy, b.qz + dqz, b.qw + dqw);
-          b.qx = q.qx;
-          b.qy = q.qy;
-          b.qz = q.qz;
-          b.qw = q.qw;
+          normalizeQuat3DInto(b.qx + dqx, b.qy + dqy, b.qz + dqz, b.qw + dqw);
+          b.qx = scratchNormQuat.qx;
+          b.qy = scratchNormQuat.qy;
+          b.qz = scratchNormQuat.qz;
+          b.qw = scratchNormQuat.qw;
         }
       }
 
-      for(let i = 0; i < list.length; i++) {
+      for(let i = 0; i < n; i++) {
         const a = list[i]!;
-        for(let j = i + 1; j < list.length; j++) {
+        for(let j = i + 1; j < n; j++) {
           const b = list[j]!;
           if(a.isSensor && b.isSensor) continue;
           if(a.invMass === 0 && b.invMass === 0 && !a.isSensor && !b.isSensor) continue;
@@ -721,13 +1050,11 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
           if(a.isSensor || b.isSensor) {
             const sensor = a.isSensor ? a : b;
             const visitor = a.isSensor ? b : a;
-            const key = `${sensor.handle}:${visitor.handle}`;
-            currSensors.set(key, { a: sensor.entity, b: visitor.entity });
+            this.pairTracker.recordSensor(sensor.handle, visitor.handle, sensor.entity, visitor.entity);
             continue;
           }
 
-          const key = a.handle < b.handle ? `${a.handle}:${b.handle}` : `${b.handle}:${a.handle}`;
-          currContacts.set(key, { a: a.entity, b: b.entity });
+          this.pairTracker.recordContact(a.handle, b.handle, a.entity, b.entity);
 
           const totalInvMass = a.invMass + b.invMass;
           if(totalInvMass <= 0) continue;
@@ -793,45 +1120,50 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
       }
     }
 
-    const contactBegins: EntityPair3D[] = [];
-    const contactEnds: EntityPair3D[] = [];
-    const sensorBegins: EntityPair3D[] = [];
-    const sensorEnds: EntityPair3D[] = [];
+    this.pairTracker.finishStep(this.contactBegins, this.contactEnds, this.sensorBegins, this.sensorEnds);
 
-    for(const [key, pair] of currContacts) {
-      if(!this.prevContacts.has(key)) contactBegins.push(pair);
-    }
-    for(const [key, pair] of this.prevContacts) {
-      if(!currContacts.has(key)) contactEnds.push(pair);
-    }
-    for(const [key, pair] of currSensors) {
-      if(!this.prevSensors.has(key)) sensorBegins.push(pair);
-    }
-    for(const [key, pair] of this.prevSensors) {
-      if(!currSensors.has(key)) sensorEnds.push(pair);
+    this.bodyPool.reset();
+    for(let i = 0; i < n; i++) {
+      const b = list[i]!;
+      if(b.type === "static") {
+        b.dirty = false;
+        continue;
+      }
+      const moved =
+        b.dirty ||
+        Math.abs(b.px - this.prevPx[i]!) > 1e-6 ||
+        Math.abs(b.py - this.prevPy[i]!) > 1e-6 ||
+        Math.abs(b.pz - this.prevPz[i]!) > 1e-6 ||
+        Math.abs(b.qx - this.prevQx[i]!) > 1e-6 ||
+        Math.abs(b.qy - this.prevQy[i]!) > 1e-6 ||
+        Math.abs(b.qz - this.prevQz[i]!) > 1e-6 ||
+        Math.abs(b.qw - this.prevQw[i]!) > 1e-6 ||
+        Math.abs(b.vx - this.prevVx[i]!) > 1e-6 ||
+        Math.abs(b.vy - this.prevVy[i]!) > 1e-6 ||
+        Math.abs(b.vz - this.prevVz[i]!) > 1e-6 ||
+        Math.abs(b.avx - this.prevAvx[i]!) > 1e-6 ||
+        Math.abs(b.avy - this.prevAvy[i]!) > 1e-6 ||
+        Math.abs(b.avz - this.prevAvz[i]!) > 1e-6;
+      b.dirty = false;
+      if(!moved) continue;
+      const slot = this.bodyPool.acquire();
+      slot.handle = b.handle;
+      slot.px = b.px;
+      slot.py = b.py;
+      slot.pz = b.pz;
+      slot.qx = b.qx;
+      slot.qy = b.qy;
+      slot.qz = b.qz;
+      slot.qw = b.qw;
+      slot.vx = b.vx;
+      slot.vy = b.vy;
+      slot.vz = b.vz;
+      slot.avx = b.avx;
+      slot.avy = b.avy;
+      slot.avz = b.avz;
     }
 
-    this.prevContacts = currContacts;
-    this.prevSensors = currSensors;
-
-    const bodies: SyncedBody3D[] = list.map(b => ({
-      handle: b.handle,
-      px: b.px,
-      py: b.py,
-      pz: b.pz,
-      qx: b.qx,
-      qy: b.qy,
-      qz: b.qz,
-      qw: b.qw,
-      vx: b.vx,
-      vy: b.vy,
-      vz: b.vz,
-      avx: b.avx,
-      avy: b.avy,
-      avz: b.avz
-    }));
-
-    return { bodies, contactBegins, contactEnds, sensorBegins, sensorEnds };
+    return this.stepResult;
   }
 
   raycast(
@@ -853,32 +1185,33 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
     let bestT = maxDist;
     let bestHit: RaycastHit3D | null = null;
 
-    for(const b of this.bodies.values()) {
+    for(let i = 0; i < this.bodyList.length; i++) {
+      const b = this.bodyList[i]!;
       if(!includeSensors && b.isSensor) continue;
       if((b.categoryBits & maskBits) === 0) continue;
 
-      const [lox, loy, loz] = rotateVecByQuat(ox - b.px, oy - b.py, oz - b.pz, -b.qx, -b.qy, -b.qz, b.qw);
-      const [ldx, ldy, ldz] = rotateVecByQuat(ndx, ndy, ndz, -b.qx, -b.qy, -b.qz, b.qw);
+      rotateVecByQuatInto(ox - b.px, oy - b.py, oz - b.pz, -b.qx, -b.qy, -b.qz, b.qw);
+      const lox = scratchRotVec.x;
+      const loy = scratchRotVec.y;
+      const loz = scratchRotVec.z;
 
-      const minX = -b.hx;
-      const maxX = b.hx;
-      const minY = -b.hy;
-      const maxY = b.hy;
-      const minZ = -b.hz;
-      const maxZ = b.hz;
+      rotateVecByQuatInto(ndx, ndy, ndz, -b.qx, -b.qy, -b.qz, b.qw);
+      const ldx = scratchRotVec.x;
+      const ldy = scratchRotVec.y;
+      const ldz = scratchRotVec.z;
 
-      const tx1 = ldx !== 0 ? (minX - lox) / ldx : (lox >= minX && lox <= maxX ? -Infinity : Infinity);
-      const tx2 = ldx !== 0 ? (maxX - lox) / ldx : (lox >= minX && lox <= maxX ? Infinity : -Infinity);
+      const tx1 = ldx !== 0 ? (-b.hx - lox) / ldx : (lox >= -b.hx && lox <= b.hx ? -Infinity : Infinity);
+      const tx2 = ldx !== 0 ? (b.hx - lox) / ldx : (lox >= -b.hx && lox <= b.hx ? Infinity : -Infinity);
       const tminX = Math.min(tx1, tx2);
       const tmaxX = Math.max(tx1, tx2);
 
-      const ty1 = ldy !== 0 ? (minY - loy) / ldy : (loy >= minY && loy <= maxY ? -Infinity : Infinity);
-      const ty2 = ldy !== 0 ? (maxY - loy) / ldy : (loy >= minY && loy <= maxY ? Infinity : -Infinity);
+      const ty1 = ldy !== 0 ? (-b.hy - loy) / ldy : (loy >= -b.hy && loy <= b.hy ? -Infinity : Infinity);
+      const ty2 = ldy !== 0 ? (b.hy - loy) / ldy : (loy >= -b.hy && loy <= b.hy ? Infinity : -Infinity);
       const tminY = Math.min(ty1, ty2);
       const tmaxY = Math.max(ty1, ty2);
 
-      const tz1 = ldz !== 0 ? (minZ - loz) / ldz : (loz >= minZ && loz <= maxZ ? -Infinity : Infinity);
-      const tz2 = ldz !== 0 ? (maxZ - loz) / ldz : (loz >= minZ && loz <= maxZ ? Infinity : -Infinity);
+      const tz1 = ldz !== 0 ? (-b.hz - loz) / ldz : (loz >= -b.hz && loz <= b.hz ? -Infinity : Infinity);
+      const tz2 = ldz !== 0 ? (b.hz - loz) / ldz : (loz >= -b.hz && loz <= b.hz ? Infinity : -Infinity);
       const tminZ = Math.min(tz1, tz2);
       const tmaxZ = Math.max(tz1, tz2);
 
@@ -892,15 +1225,15 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
         if(tminX >= tminY && tminX >= tminZ) lnx = ldx > 0 ? -1 : 1;
         else if(tminY >= tminZ) lny = ldy > 0 ? -1 : 1;
         else lnz = ldz > 0 ? -1 : 1;
-        const [wnx, wny, wnz] = rotateVecByQuat(lnx, lny, lnz, b.qx, b.qy, b.qz, b.qw);
+        rotateVecByQuatInto(lnx, lny, lnz, b.qx, b.qy, b.qz, b.qw);
         bestHit = {
           entity: b.entity,
           x: ox + ndx * tEnter,
           y: oy + ndy * tEnter,
           z: oz + ndz * tEnter,
-          nx: wnx,
-          ny: wny,
-          nz: wnz,
+          nx: scratchRotVec.x,
+          ny: scratchRotVec.y,
+          nz: scratchRotVec.z,
           fraction: maxDist > 0 ? tEnter / maxDist : 0
         };
       }
@@ -910,11 +1243,16 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
 
   overlapPoint(px: number, py: number, pz: number, maskBits: number, includeSensors = false): Entity[] {
     const hits: Entity[] = [];
-    for(const b of this.bodies.values()) {
+    for(let i = 0; i < this.bodyList.length; i++) {
+      const b = this.bodyList[i]!;
       if(!includeSensors && b.isSensor) continue;
       if((b.categoryBits & maskBits) === 0) continue;
-      const [lx, ly, lz] = rotateVecByQuat(px - b.px, py - b.py, pz - b.pz, -b.qx, -b.qy, -b.qz, b.qw);
-      if(Math.abs(lx) <= b.hx && Math.abs(ly) <= b.hy && Math.abs(lz) <= b.hz) {
+      rotateVecByQuatInto(px - b.px, py - b.py, pz - b.pz, -b.qx, -b.qy, -b.qz, b.qw);
+      if(
+        Math.abs(scratchRotVec.x) <= b.hx &&
+        Math.abs(scratchRotVec.y) <= b.hy &&
+        Math.abs(scratchRotVec.z) <= b.hz
+      ) {
         hits.push(b.entity);
       }
     }
@@ -923,7 +1261,11 @@ export class HeadlessPhysics3DBackend implements Physics3DBackend {
 
   destroy(): void {
     this.bodies.clear();
-    this.prevContacts.clear();
-    this.prevSensors.clear();
+    this.bodyList.length = 0;
+    this.handleAlloc.clear();
+    this.pairTracker.clear();
+    this.batchQueue.length = 0;
+    this.batchCreateCount = 0;
+    this.createdHandles.length = 0;
   }
 }

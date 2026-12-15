@@ -128,3 +128,11 @@ my-game/
 - **`partsandpatterns init <name>`** — Scaffolds a minimal project with `partsandpatterns.config.ts`, `src/main.ts`, and `assets/`.
 - **`partsandpatterns dev`** — Launches the native host against `src/main.ts`, watches `src/` and `assets/`, compiles `.wgsl` shaders on the fly, and pushes live asset/system hot-reloads to the running host.
 - **`partsandpatterns build`** — Exports a playable directory for the installed native host platform. See [Exporting a game](../README.md#exporting-a-game).
+
+### Physics synchronization
+
+Rebuild both plugins with `bun run build:physics` when updating the physics packages. The binary protocol is internal. Direct body commands carry the world handle followed by the body handle. The normal fixed step submits one command batch containing removals, creations, property changes and impulses. A query that needs pending changes can flush them earlier. If the result is too large, the caller reads the retained result into a larger buffer without advancing simulation again.
+
+Body handles use a 12-bit slot index and a 20-bit generation. Slots retire at generation exhaustion. Each plugin shares its 4,096 body slots across worlds. A step returns creation handles, motion records from the physics engine and contact and sensor transitions. The ECS still checks component edits each step. Static and sleeping bodies no longer require repeated transform writebacks. Backend step results use reusable arrays, so copy records before retaining them across steps.
+
+Run `BUILD_TYPE=Release bun run build`, then `bun scripts/bench-physics.ts`. The benchmark runs the native QuickJS host in both dimensions with a settled scene of 1,211 bodies and a scene with per-step creates, destroys and impulses. Each measurement covers 120 fixed steps after warmup. The timings include ECS and transform work. The transport counts include the input payload length and returned bytes, excluding unused buffer capacity.
