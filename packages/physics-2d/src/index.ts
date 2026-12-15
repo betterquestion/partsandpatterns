@@ -29,16 +29,18 @@ import {
   type BodyType2D,
   type Physics2DBackend,
   type RaycastHit2D,
+  type ShapeCastShape2D,
   type ShapeKind2D
 } from "./backend.ts";
 
-export type { BodyType2D, RaycastHit2D, ShapeKind2D };
+export type { BodyType2D, RaycastHit2D, ShapeCastShape2D, ShapeKind2D };
 
 export const RigidBody2D = Component.Struct(
   "RigidBody2D",
   {
     type: managed<BodyType2D>(() => "dynamic"),
     fixedRotation: bool(false),
+    isBullet: bool(false),
     linearDamping: f32(0),
     angularDamping: f32(0),
     gravityScale: f32(1)
@@ -88,7 +90,10 @@ export const Sensor2D = Component.Tag("Sensor2D");
 
 export interface CollisionEvent2D {
   readonly a: Entity,
-  readonly b: Entity
+  readonly b: Entity,
+  readonly point?: { readonly x: number, readonly y: number },
+  readonly normal?: { readonly x: number, readonly y: number },
+  readonly impulse?: number
 }
 
 export interface SensorEvent2D {
@@ -117,6 +122,7 @@ interface BodyRecord2D extends PhysicsBodyRecordBase {
   lastSyncedVy: number,
   lastSyncedAvel: number,
   fixedRotation: boolean,
+  isBullet: boolean,
   linearDamping: number,
   angularDamping: number,
   gravityScale: number,
@@ -138,6 +144,15 @@ interface PendingTeleport2D {
   angle: number
 }
 
+type PendingBodyAction2D =
+  | { readonly kind: "force", readonly entity: Entity, readonly fx: number, readonly fy: number }
+  | { readonly kind: "forceAtPoint", readonly entity: Entity, readonly fx: number, readonly fy: number, readonly px: number, readonly py: number }
+  | { readonly kind: "impulseAtPoint", readonly entity: Entity, readonly ix: number, readonly iy: number, readonly px: number, readonly py: number }
+  | { readonly kind: "torque", readonly entity: Entity, readonly torque: number }
+  | { readonly kind: "angularImpulse", readonly entity: Entity, readonly impulse: number }
+  | { readonly kind: "awake", readonly entity: Entity, readonly awake: boolean }
+  | { readonly kind: "enabled", readonly entity: Entity, readonly enabled: boolean };
+
 export class PhysicsWorld2D {
   readonly backend: Physics2DBackend;
   readonly entityToBody = new Map<Entity, BodyRecord2D>();
@@ -149,6 +164,7 @@ export class PhysicsWorld2D {
   readonly impulseX: number[] = [];
   readonly impulseY: number[] = [];
   impulseCount = 0;
+  readonly pendingActions: PendingBodyAction2D[] = [];
   readonly interpolate: boolean;
   readonly subSteps: number;
   private destroyed = false;
@@ -195,11 +211,92 @@ export class PhysicsWorld2D {
     return this.backend.overlapPoint(px, py, maskBits, includeSensors);
   }
 
+  raycastAll(
+    origin: Vec2 | readonly [number, number],
+    direction: Vec2 | readonly [number, number],
+    maxDist: number,
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): RaycastHit2D[] {
+    this.flushPendingBatch();
+    const ox = Array.isArray(origin) ? origin[0]! : (origin as Vec2).x;
+    const oy = Array.isArray(origin) ? origin[1]! : (origin as Vec2).y;
+    const dx = Array.isArray(direction) ? direction[0]! : (direction as Vec2).x;
+    const dy = Array.isArray(direction) ? direction[1]! : (direction as Vec2).y;
+    return this.backend.raycastAll(ox, oy, dx, dy, maxDist, maskBits, includeSensors);
+  }
+
+  shapeCast(
+    shape: ShapeCastShape2D,
+    origin: Vec2 | readonly [number, number],
+    direction: Vec2 | readonly [number, number],
+    maxDist: number,
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): RaycastHit2D | null {
+    this.flushPendingBatch();
+    const ox = Array.isArray(origin) ? origin[0]! : (origin as Vec2).x;
+    const oy = Array.isArray(origin) ? origin[1]! : (origin as Vec2).y;
+    const dx = Array.isArray(direction) ? direction[0]! : (direction as Vec2).x;
+    const dy = Array.isArray(direction) ? direction[1]! : (direction as Vec2).y;
+    return this.backend.shapeCast(shape, ox, oy, dx, dy, maxDist, maskBits, includeSensors);
+  }
+
+  overlapAABB(
+    min: Vec2 | readonly [number, number],
+    max: Vec2 | readonly [number, number],
+    maskBits = 0xffffffff,
+    includeSensors = false
+  ): Entity[] {
+    this.flushPendingBatch();
+    const minX = Array.isArray(min) ? min[0]! : (min as Vec2).x;
+    const minY = Array.isArray(min) ? min[1]! : (min as Vec2).y;
+    const maxX = Array.isArray(max) ? max[0]! : (max as Vec2).x;
+    const maxY = Array.isArray(max) ? max[1]! : (max as Vec2).y;
+    return this.backend.overlapAABB(minX, minY, maxX, maxY, maskBits, includeSensors);
+  }
+
+  setGravity(gx: number, gy: number): void {
+    this.backend.setGravity(gx, gy);
+  }
+
+  applyForce(entity: Entity, fx: number, fy: number): void {
+    this.pendingActions.push({ kind: "force", entity, fx, fy });
+  }
+
+  applyForceAtPoint(entity: Entity, fx: number, fy: number, px: number, py: number): void {
+    this.pendingActions.push({ kind: "forceAtPoint", entity, fx, fy, px, py });
+  }
+
   applyImpulse(entity: Entity, ix: number, iy: number): void {
     const idx = this.impulseCount++;
     this.impulseEntities[idx] = entity;
     this.impulseX[idx] = ix;
     this.impulseY[idx] = iy;
+  }
+
+  applyImpulseAtPoint(entity: Entity, ix: number, iy: number, px: number, py: number): void {
+    this.pendingActions.push({ kind: "impulseAtPoint", entity, ix, iy, px, py });
+  }
+
+  applyTorque(entity: Entity, torque: number): void {
+    this.pendingActions.push({ kind: "torque", entity, torque });
+  }
+
+  applyAngularImpulse(entity: Entity, impulse: number): void {
+    this.pendingActions.push({ kind: "angularImpulse", entity, impulse });
+  }
+
+  wakeBody(entity: Entity): void {
+    this.pendingActions.push({ kind: "awake", entity, awake: true });
+  }
+
+  sleepBody(entity: Entity): void {
+    this.pendingActions.push({ kind: "awake", entity, awake: false });
+  }
+
+  setEnabled(entity: Entity, enabled: boolean): void {
+    this.pendingActions.push({ kind: "enabled", entity, enabled });
   }
 
   /** Move a body on the next physics step using its ECS rotation (or optional angle) and velocities. */
@@ -233,6 +330,7 @@ export class PhysicsWorld2D {
     this.impulseEntities.length = 0;
     this.impulseX.length = 0;
     this.impulseY.length = 0;
+    this.pendingActions.length = 0;
     this.clearPendingTeleports();
     this.teleportPool.length = 0;
     this.backend.destroy();
@@ -312,6 +410,7 @@ export class Physics2DFeature extends Feature {
       vy: 0,
       angularVelocity: 0,
       fixedRotation: false,
+      isBullet: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -328,6 +427,7 @@ export class Physics2DFeature extends Feature {
     const scratchUpdateDesc = {
       type: "dynamic" as BodyType2D,
       fixedRotation: false,
+      isBullet: false,
       linearDamping: 0,
       angularDamping: 0,
       gravityScale: 1,
@@ -405,6 +505,7 @@ export class Physics2DFeature extends Feature {
           const rotBuf = tfCols.rotation as Float32Array;
           const rbTypes = rbCols.type as BodyType2D[];
           const rbFixed = rbCols.fixedRotation as Uint8Array;
+          const rbBullet = rbCols.isBullet as Uint8Array;
           const rbLinDamp = rbCols.linearDamping as Float32Array;
           const rbAngDamp = rbCols.angularDamping as Float32Array;
           const rbGrav = rbCols.gravityScale as Float32Array;
@@ -429,6 +530,7 @@ export class Physics2DFeature extends Feature {
 
             const rbType = rbTypes[i]!;
             const fixedRotation = rbFixed[i] !== 0;
+            const isBullet = rbBullet[i] !== 0;
             const linearDamping = rbLinDamp[i]!;
             const angularDamping = rbAngDamp[i]!;
             const gravityScale = rbGrav[i]!;
@@ -459,6 +561,7 @@ export class Physics2DFeature extends Feature {
               scratchCreateDesc.vy = vy;
               scratchCreateDesc.angularVelocity = avelVal;
               scratchCreateDesc.fixedRotation = fixedRotation;
+              scratchCreateDesc.isBullet = isBullet;
               scratchCreateDesc.linearDamping = linearDamping;
               scratchCreateDesc.angularDamping = angularDamping;
               scratchCreateDesc.gravityScale = gravityScale;
@@ -495,6 +598,7 @@ export class Physics2DFeature extends Feature {
                 lastSyncedVy: vy,
                 lastSyncedAvel: avelVal,
                 fixedRotation,
+                isBullet,
                 linearDamping,
                 angularDamping,
                 gravityScale,
@@ -525,6 +629,7 @@ export class Physics2DFeature extends Feature {
                 shapeChanged ||
                 rbType !== rec.bodyType ||
                 fixedRotation !== rec.fixedRotation ||
+                isBullet !== rec.isBullet ||
                 Math.abs(linearDamping - rec.linearDamping) > 1e-5 ||
                 Math.abs(angularDamping - rec.angularDamping) > 1e-5 ||
                 Math.abs(gravityScale - rec.gravityScale) > 1e-5 ||
@@ -537,6 +642,7 @@ export class Physics2DFeature extends Feature {
               if(propsChanged) {
                 scratchUpdateDesc.type = rbType;
                 scratchUpdateDesc.fixedRotation = fixedRotation;
+                scratchUpdateDesc.isBullet = isBullet;
                 scratchUpdateDesc.linearDamping = linearDamping;
                 scratchUpdateDesc.angularDamping = angularDamping;
                 scratchUpdateDesc.gravityScale = gravityScale;
@@ -553,6 +659,7 @@ export class Physics2DFeature extends Feature {
                 physics.backend.queueUpdateBody(rec.handle, scratchUpdateDesc);
                 rec.bodyType = rbType;
                 rec.fixedRotation = fixedRotation;
+                rec.isBullet = isBullet;
                 rec.linearDamping = linearDamping;
                 rec.angularDamping = angularDamping;
                 rec.gravityScale = gravityScale;
@@ -658,6 +765,40 @@ export class Physics2DFeature extends Feature {
             }
           }
           physics.impulseCount = 0;
+        }
+
+        // Flush force/torque/wake/sleep/enable actions after body creates/state updates
+        if(physics.pendingActions.length > 0) {
+          physics.flushPendingBatch();
+          for(let i = 0; i < physics.pendingActions.length; i++) {
+            const act = physics.pendingActions[i]!;
+            const rec = physics.entityToBody.get(act.entity);
+            if(!rec || rec.handle === 0) continue;
+            switch(act.kind) {
+              case "force":
+                physics.backend.applyForce(rec.handle, act.fx, act.fy);
+                break;
+              case "forceAtPoint":
+                physics.backend.applyForceAtPoint(rec.handle, act.fx, act.fy, act.px, act.py);
+                break;
+              case "impulseAtPoint":
+                physics.backend.applyImpulseAtPoint(rec.handle, act.ix, act.iy, act.px, act.py);
+                break;
+              case "torque":
+                physics.backend.applyTorque(rec.handle, act.torque);
+                break;
+              case "angularImpulse":
+                physics.backend.applyAngularImpulse(rec.handle, act.impulse);
+                break;
+              case "awake":
+                physics.backend.setBodyAwake(rec.handle, act.awake);
+                break;
+              case "enabled":
+                physics.backend.setBodyEnabled(rec.handle, act.enabled);
+                break;
+            }
+          }
+          physics.pendingActions.length = 0;
         }
       }
     ).named("Physics2DFeature::syncToPhysics").inSet(Physics2DSet);

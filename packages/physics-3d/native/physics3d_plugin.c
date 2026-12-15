@@ -151,7 +151,8 @@ static int exec_create_body(
   bdef.linearDamping = lin_damp;
   bdef.angularDamping = ang_damp;
   bdef.gravityScale = grav_scale;
-  if (lock_rot != 0u) {
+  bdef.isBullet = (lock_rot & 2u) != 0u;
+  if ((lock_rot & 1u) != 0u) {
     bdef.motionLocks.angularX = true;
     bdef.motionLocks.angularY = true;
     bdef.motionLocks.angularZ = true;
@@ -250,10 +251,11 @@ static int exec_update_body(Physics3DState *st, uint32_t world_idx, const uint8_
   meta->body_type = btype;
   b3Body_SetType(bid, btype == 0u ? b3_staticBody : (btype == 1u ? b3_kinematicBody : b3_dynamicBody));
   b3MotionLocks locks = b3Body_GetMotionLocks(bid);
-  locks.angularX = lock_rot != 0u;
-  locks.angularY = lock_rot != 0u;
-  locks.angularZ = lock_rot != 0u;
+  locks.angularX = (lock_rot & 1u) != 0u;
+  locks.angularY = (lock_rot & 1u) != 0u;
+  locks.angularZ = (lock_rot & 1u) != 0u;
   b3Body_SetMotionLocks(bid, locks);
+  b3Body_SetBullet(bid, (lock_rot & 2u) != 0u);
   b3Body_SetLinearDamping(bid, lin_damp);
   b3Body_SetAngularDamping(bid, ang_damp);
   b3Body_SetGravityScale(bid, grav_scale);
@@ -458,7 +460,8 @@ static int exec_step_and_serialize(
   size_t required = header_bytes
     + created_bytes
     + (size_t)body_count * BODY3D_SYNC_RECORD_BYTES
-    + (size_t)(cb_count + total_ce_count + sb_count + total_se_count) * 16u;
+    + (size_t)cb_count * 44u
+    + (size_t)(total_ce_count + sb_count + total_se_count) * 16u;
 
   bool overflow = false;
   uint8_t *dst = physics_prepare_step_output(w, required, out_bytes, out_cap, &overflow);
@@ -517,7 +520,52 @@ static int exec_step_and_serialize(
     }
     physics_wr_f64(dst + cursor + 0u, (double)a->entity_id);
     physics_wr_f64(dst + cursor + 8u, (double)b->entity_id);
-    cursor += 16u;
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
+    float nx = 0.0f, ny = 1.0f, nz = 0.0f;
+    float impulse = 0.0f;
+    b3BodyId bodyA = b3Shape_GetBody(ce.beginEvents[i].shapeIdA);
+    b3BodyId bodyB = b3Shape_GetBody(ce.beginEvents[i].shapeIdB);
+    if (b3Contact_IsValid(ce.beginEvents[i].contactId)) {
+      b3ContactData cd = b3Contact_GetData(ce.beginEvents[i].contactId);
+      if (cd.manifoldCount > 0 && cd.manifolds && cd.manifolds[0].pointCount > 0) {
+        const b3Manifold *m = &cd.manifolds[0];
+        nx = m->normal.x;
+        ny = m->normal.y;
+        nz = m->normal.z;
+        b3Pos comA = b3Body_GetWorldCenterOfMass(bodyA);
+        for (int k = 0; k < m->pointCount; k++) {
+          px += (float)(comA.x + m->points[k].anchorA.x);
+          py += (float)(comA.y + m->points[k].anchorA.y);
+          pz += (float)(comA.z + m->points[k].anchorA.z);
+          impulse += m->points[k].totalNormalImpulse > 0.0f
+            ? m->points[k].totalNormalImpulse
+            : m->points[k].normalImpulse;
+        }
+        px /= (float)m->pointCount;
+        py /= (float)m->pointCount;
+        pz /= (float)m->pointCount;
+      } else {
+        b3Pos pa = b3Body_GetPosition(bodyA);
+        b3Pos pb = b3Body_GetPosition(bodyB);
+        px = (float)(0.5 * (pa.x + pb.x));
+        py = (float)(0.5 * (pa.y + pb.y));
+        pz = (float)(0.5 * (pa.z + pb.z));
+      }
+    } else {
+      b3Pos pa = b3Body_GetPosition(bodyA);
+      b3Pos pb = b3Body_GetPosition(bodyB);
+      px = (float)(0.5 * (pa.x + pb.x));
+      py = (float)(0.5 * (pa.y + pb.y));
+      pz = (float)(0.5 * (pa.z + pb.z));
+    }
+    physics_wr_f32(dst + cursor + 16u, px);
+    physics_wr_f32(dst + cursor + 20u, py);
+    physics_wr_f32(dst + cursor + 24u, pz);
+    physics_wr_f32(dst + cursor + 28u, nx);
+    physics_wr_f32(dst + cursor + 32u, ny);
+    physics_wr_f32(dst + cursor + 36u, nz);
+    physics_wr_f32(dst + cursor + 40u, impulse);
+    cursor += 44u;
   }
 
   for (int i = 0; i < ce.endCount; i++) {
@@ -657,6 +705,84 @@ static bool overlap_point_cb(b3ShapeId shape_id, void *context) {
       if (off + 8u <= ctx->out_cap) {
         physics_wr_f64(ctx->out_bytes + off, (double)meta->entity_id);
       }
+    }
+  }
+  return true;
+}
+
+typedef struct RaycastHit3DRec {
+  double entity_id;
+  float px, py, pz;
+  float nx, ny, nz;
+  float fraction;
+} RaycastHit3DRec;
+
+typedef struct RaycastAll3DCtx {
+  bool include_sensors;
+  RaycastHit3DRec *hits;
+  uint32_t count;
+  uint32_t cap;
+} RaycastAll3DCtx;
+
+static float raycast_all_3d_cb(
+  b3ShapeId shape_id,
+  b3Pos point,
+  b3Vec3 normal,
+  float fraction,
+  uint64_t user_material_id,
+  int triangle_index,
+  int child_index,
+  void *context
+) {
+  (void)user_material_id;
+  (void)triangle_index;
+  (void)child_index;
+  RaycastAll3DCtx *ctx = (RaycastAll3DCtx *)context;
+  if (!ctx->include_sensors && b3Shape_IsSensor(shape_id)) return -1.0f;
+  if (fraction == 0.0f && normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f) return -1.0f;
+  PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(shape_id));
+  if (!meta || !meta->active) return 1.0f;
+  if (ctx->count == ctx->cap) {
+    uint32_t next_cap = ctx->cap == 0u ? 16u : ctx->cap * 2u;
+    RaycastHit3DRec *next = (RaycastHit3DRec *)realloc(ctx->hits, (size_t)next_cap * sizeof(RaycastHit3DRec));
+    if (!next) return 0.0f;
+    ctx->hits = next;
+    ctx->cap = next_cap;
+  }
+  RaycastHit3DRec *rec = &ctx->hits[ctx->count++];
+  rec->entity_id = (double)meta->entity_id;
+  rec->px = (float)point.x;
+  rec->py = (float)point.y;
+  rec->pz = (float)point.z;
+  rec->nx = normal.x;
+  rec->ny = normal.y;
+  rec->nz = normal.z;
+  rec->fraction = fraction;
+  return 1.0f;
+}
+
+static int cmp_raycast_hit_3d(const void *a, const void *b) {
+  float fa = ((const RaycastHit3DRec *)a)->fraction;
+  float fb = ((const RaycastHit3DRec *)b)->fraction;
+  return (fa > fb) - (fa < fb);
+}
+
+typedef struct OverlapAabb3DCtx {
+  bool include_sensors;
+  uint8_t *out_bytes;
+  size_t out_cap;
+  uint32_t count;
+} OverlapAabb3DCtx;
+
+static bool overlap_aabb_3d_cb(b3ShapeId shape_id, void *context) {
+  OverlapAabb3DCtx *ctx = (OverlapAabb3DCtx *)context;
+  if (!ctx->include_sensors && b3Shape_IsSensor(shape_id)) return true;
+  PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(shape_id));
+  if (meta && meta->active) {
+    uint32_t idx = ctx->count++;
+    size_t off = 4u + (size_t)idx * 8u;
+    if (off + 8u <= ctx->out_cap) {
+      physics_wr_f64(ctx->out_bytes + off, (double)meta->entity_id);
     }
   }
   return true;
@@ -931,6 +1057,245 @@ static int physics3d_invoke(
       }
       physics_wr_u32(out_bytes + 0u, ctx.count);
       *out_len = required;
+      return 0;
+    }
+
+    case OP_SET_GRAVITY: {
+      if (in_len < 16u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b3Vec3 g = { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) };
+      b3World_SetGravity(st->world_ids[world_idx], g);
+      return 0;
+    }
+
+    case OP_APPLY_FORCE: {
+      if (in_len < 20u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Vec3 f = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      b3Body_ApplyForceToCenter(st->body_ids[slot_idx], f, true);
+      return 0;
+    }
+
+    case OP_APPLY_FORCE_AT_POINT: {
+      if (in_len < 32u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Vec3 f = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      b3Pos p = { physics_rd_f32(in_bytes + 20u), physics_rd_f32(in_bytes + 24u), physics_rd_f32(in_bytes + 28u) };
+      b3Body_ApplyForce(st->body_ids[slot_idx], f, p, true);
+      return 0;
+    }
+
+    case OP_APPLY_IMPULSE_AT_POINT: {
+      if (in_len < 32u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Vec3 imp = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      b3Pos p = { physics_rd_f32(in_bytes + 20u), physics_rd_f32(in_bytes + 24u), physics_rd_f32(in_bytes + 28u) };
+      b3Body_ApplyLinearImpulse(st->body_ids[slot_idx], imp, p, true);
+      return 0;
+    }
+
+    case OP_APPLY_TORQUE: {
+      if (in_len < 20u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Vec3 t = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      b3Body_ApplyTorque(st->body_ids[slot_idx], t, true);
+      return 0;
+    }
+
+    case OP_APPLY_ANGULAR_IMPULSE: {
+      if (in_len < 20u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Vec3 imp = { physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u), physics_rd_f32(in_bytes + 16u) };
+      b3Body_ApplyAngularImpulse(st->body_ids[slot_idx], imp, true);
+      return 0;
+    }
+
+    case OP_SET_BODY_AWAKE: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      b3Body_SetAwake(st->body_ids[slot_idx], physics_rd_u32(in_bytes + 8u) != 0u);
+      return 0;
+    }
+
+    case OP_SET_BODY_ENABLED: {
+      if (in_len < 12u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t handle = physics_rd_u32(in_bytes + 4u);
+      uint32_t slot_idx = 0u;
+      PhysicsBodyMeta *meta = physics_pool_find_body(&st->pool, handle, &slot_idx);
+      if (!meta || meta->world_slot != world_idx || !b3Body_IsValid(st->body_ids[slot_idx])) return ERR_INVALID_HANDLE;
+      if (physics_rd_u32(in_bytes + 8u) != 0u) b3Body_Enable(st->body_ids[slot_idx]);
+      else b3Body_Disable(st->body_ids[slot_idx]);
+      return 0;
+    }
+
+    case OP_RAYCAST_ALL: {
+      if (in_len < 36u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b3Pos origin = { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) };
+      b3Vec3 translation = { physics_rd_f32(in_bytes + 16u), physics_rd_f32(in_bytes + 20u), physics_rd_f32(in_bytes + 24u) };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 28u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 32u);
+      b3QueryFilter filter = b3DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      RaycastAll3DCtx ctx = { .include_sensors = include_sensors != 0u, .hits = NULL, .count = 0u, .cap = 0u };
+      b3World_CastRay(st->world_ids[world_idx], origin, translation, filter, raycast_all_3d_cb, &ctx);
+      if (ctx.count > 1u) {
+        qsort(ctx.hits, ctx.count, sizeof(RaycastHit3DRec), cmp_raycast_hit_3d);
+      }
+      size_t required = 4u + (size_t)ctx.count * 36u;
+      if (required > out_cap) {
+        free(ctx.hits);
+        physics_wr_u32(out_bytes + 0u, (uint32_t)required);
+        return ERR_BUFFER_TOO_SMALL;
+      }
+      physics_wr_u32(out_bytes + 0u, ctx.count);
+      size_t off = 4u;
+      for (uint32_t i = 0u; i < ctx.count; i++) {
+        physics_wr_f64(out_bytes + off + 0u, ctx.hits[i].entity_id);
+        physics_wr_f32(out_bytes + off + 8u, ctx.hits[i].px);
+        physics_wr_f32(out_bytes + off + 12u, ctx.hits[i].py);
+        physics_wr_f32(out_bytes + off + 16u, ctx.hits[i].pz);
+        physics_wr_f32(out_bytes + off + 20u, ctx.hits[i].nx);
+        physics_wr_f32(out_bytes + off + 24u, ctx.hits[i].ny);
+        physics_wr_f32(out_bytes + off + 28u, ctx.hits[i].nz);
+        physics_wr_f32(out_bytes + off + 32u, ctx.hits[i].fraction);
+        off += 36u;
+      }
+      free(ctx.hits);
+      *out_len = required;
+      return 0;
+    }
+
+    case OP_OVERLAP_AABB: {
+      if (in_len < 36u || out_cap < 4u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      b3AABB aabb = {
+        { physics_rd_f32(in_bytes + 4u), physics_rd_f32(in_bytes + 8u), physics_rd_f32(in_bytes + 12u) },
+        { physics_rd_f32(in_bytes + 16u), physics_rd_f32(in_bytes + 20u), physics_rd_f32(in_bytes + 24u) }
+      };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 28u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 32u);
+      b3QueryFilter filter = b3DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      OverlapAabb3DCtx ctx = { .include_sensors = include_sensors != 0u, .out_bytes = out_bytes, .out_cap = out_cap, .count = 0u };
+      b3World_OverlapAABB(st->world_ids[world_idx], aabb, filter, overlap_aabb_3d_cb, &ctx);
+      size_t required = 4u + (size_t)ctx.count * 8u;
+      if (required > out_cap) {
+        physics_wr_u32(out_bytes + 0u, (uint32_t)required);
+        return ERR_BUFFER_TOO_SMALL;
+      }
+      physics_wr_u32(out_bytes + 0u, ctx.count);
+      *out_len = required;
+      return 0;
+    }
+
+    case OP_SHAPE_CAST: {
+      if (in_len < 52u || out_cap < 40u) return ERR_INVALID_ARGS;
+      uint32_t wid = physics_rd_u32(in_bytes + 0u);
+      uint32_t world_idx = 0u;
+      if (!physics_pool_find_world(&st->pool, wid, &world_idx)) return ERR_INVALID_HANDLE;
+      uint32_t shape_kind = physics_rd_u32(in_bytes + 4u); /* 0=box, 1=sphere */
+      float p0 = physics_rd_f32(in_bytes + 8u);
+      float p1 = physics_rd_f32(in_bytes + 12u);
+      float p2 = physics_rd_f32(in_bytes + 16u);
+      b3Pos origin = { physics_rd_f32(in_bytes + 20u), physics_rd_f32(in_bytes + 24u), physics_rd_f32(in_bytes + 28u) };
+      b3Vec3 translation = { physics_rd_f32(in_bytes + 32u), physics_rd_f32(in_bytes + 36u), physics_rd_f32(in_bytes + 40u) };
+      uint32_t mask_bits = physics_rd_u32(in_bytes + 44u);
+      uint32_t include_sensors = physics_rd_u32(in_bytes + 48u);
+      b3Vec3 pts[8];
+      b3ShapeProxy proxy;
+      if (shape_kind == 1u) {
+        pts[0] = (b3Vec3){ 0.0f, 0.0f, 0.0f };
+        proxy = (b3ShapeProxy){ .points = pts, .count = 1, .radius = p0 > 0.001f ? p0 : 0.001f };
+      } else {
+        float hx = p0 > 0.001f ? p0 : 0.001f;
+        float hy = p1 > 0.001f ? p1 : 0.001f;
+        float hz = p2 > 0.001f ? p2 : 0.001f;
+        pts[0] = (b3Vec3){ -hx, -hy, -hz };
+        pts[1] = (b3Vec3){  hx, -hy, -hz };
+        pts[2] = (b3Vec3){  hx,  hy, -hz };
+        pts[3] = (b3Vec3){ -hx,  hy, -hz };
+        pts[4] = (b3Vec3){ -hx, -hy,  hz };
+        pts[5] = (b3Vec3){  hx, -hy,  hz };
+        pts[6] = (b3Vec3){  hx,  hy,  hz };
+        pts[7] = (b3Vec3){ -hx,  hy,  hz };
+        proxy = (b3ShapeProxy){ .points = pts, .count = 8, .radius = 0.0f };
+      }
+      b3QueryFilter filter = b3DefaultQueryFilter();
+      filter.categoryBits = UINT64_MAX;
+      filter.maskBits = (uint64_t)mask_bits;
+      RaycastClosest3DCtx ctx = {
+        .include_sensors = include_sensors != 0u,
+        .hit = false,
+        .shape_id = b3_nullShapeId,
+        .point = { 0.0, 0.0, 0.0 },
+        .normal = { 0.0f, 0.0f, 0.0f },
+        .fraction = 1.0f
+      };
+      b3World_CastShape(st->world_ids[world_idx], origin, &proxy, translation, filter, raycast_closest_cb, &ctx);
+      if (!ctx.hit || !b3Shape_IsValid(ctx.shape_id)) {
+        physics_wr_u32(out_bytes + 0u, 0u);
+        *out_len = 4u;
+        return 0;
+      }
+      PhysicsBodyMeta *meta = (PhysicsBodyMeta *)b3Body_GetUserData(b3Shape_GetBody(ctx.shape_id));
+      physics_wr_u32(out_bytes + 0u, 1u);
+      physics_wr_f64(out_bytes + 4u, (meta && meta->active) ? (double)meta->entity_id : 0.0);
+      physics_wr_f32(out_bytes + 12u, (float)ctx.point.x);
+      physics_wr_f32(out_bytes + 16u, (float)ctx.point.y);
+      physics_wr_f32(out_bytes + 20u, (float)ctx.point.z);
+      physics_wr_f32(out_bytes + 24u, ctx.normal.x);
+      physics_wr_f32(out_bytes + 28u, ctx.normal.y);
+      physics_wr_f32(out_bytes + 32u, ctx.normal.z);
+      physics_wr_f32(out_bytes + 36u, ctx.fraction);
+      *out_len = 40u;
       return 0;
     }
 

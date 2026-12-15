@@ -117,11 +117,17 @@ export function emitPhysicsStepEvents(
 
 function emitContactPairs(
   pairs: readonly PhysicsEntityPair[],
-  writer: EventWriter<{ readonly a: Entity, readonly b: Entity }>
+  writer: EventWriter<{ readonly a: Entity, readonly b: Entity, readonly point?: unknown, readonly normal?: unknown, readonly impulse?: number }>
 ): void {
   for(let i = 0; i < pairs.length; i++) {
     const p = pairs[i]!;
-    writer.send({ a: p.a, b: p.b });
+    if(p.point && p.normal) {
+      const pt = "z" in p.point ? { x: p.point.x, y: p.point.y, z: p.point.z } : { x: p.point.x, y: p.point.y };
+      const nm = "z" in p.normal ? { x: p.normal.x, y: p.normal.y, z: p.normal.z } : { x: p.normal.x, y: p.normal.y };
+      writer.send({ a: p.a, b: p.b, point: pt, normal: nm, impulse: p.impulse ?? 0 });
+    } else {
+      writer.send({ a: p.a, b: p.b });
+    }
   }
 }
 

@@ -3,14 +3,31 @@ import type { NativeHostAddonsBinding } from "partsandpatterns/platform";
 
 export type PhysicsBodyType = "static" | "kinematic" | "dynamic";
 
+export interface PhysicsContactPoint2D {
+  readonly x: number,
+  readonly y: number
+}
+
+export interface PhysicsContactPoint3D {
+  readonly x: number,
+  readonly y: number,
+  readonly z: number
+}
+
 export interface PhysicsEntityPair {
   readonly a: Entity,
-  readonly b: Entity
+  readonly b: Entity,
+  readonly point?: PhysicsContactPoint2D | PhysicsContactPoint3D,
+  readonly normal?: PhysicsContactPoint2D | PhysicsContactPoint3D,
+  readonly impulse?: number
 }
 
 export interface MutablePhysicsEntityPair {
   a: Entity,
-  b: Entity
+  b: Entity,
+  point?: { x: number, y: number, z?: number },
+  normal?: { x: number, y: number, z?: number },
+  impulse?: number
 }
 
 export interface PhysicsStepResult<TSyncedBody> {
@@ -35,6 +52,17 @@ export const OP_UPDATE_BODY = 10;
 export const OP_READ_PENDING_STEP = 11;
 export const OP_BATCH_STEP = 12;
 export const OP_BATCH_COMMANDS = 13;
+export const OP_SET_GRAVITY = 14;
+export const OP_APPLY_FORCE = 15;
+export const OP_APPLY_FORCE_AT_POINT = 16;
+export const OP_APPLY_IMPULSE_AT_POINT = 17;
+export const OP_APPLY_TORQUE = 18;
+export const OP_APPLY_ANGULAR_IMPULSE = 19;
+export const OP_SET_BODY_AWAKE = 20;
+export const OP_SET_BODY_ENABLED = 21;
+export const OP_RAYCAST_ALL = 22;
+export const OP_OVERLAP_AABB = 23;
+export const OP_SHAPE_CAST = 24;
 
 export const BATCH_CMD_CREATE_BODY = 1;
 export const BATCH_CMD_DESTROY_BODY = 2;
@@ -71,6 +99,73 @@ export class EntityPairPool {
     } else {
       slot.a = a;
       slot.b = b;
+      slot.point = undefined;
+      slot.normal = undefined;
+      slot.impulse = undefined;
+    }
+    this.items.push(slot);
+  }
+
+  pushContact2D(a: Entity, b: Entity, px: number, py: number, nx: number, ny: number, impulse: number): void {
+    const idx = this.items.length;
+    let slot = this.pool[idx];
+    if(!slot) {
+      slot = { a, b, point: { x: px, y: py }, normal: { x: nx, y: ny }, impulse };
+      this.pool.push(slot);
+    } else {
+      slot.a = a;
+      slot.b = b;
+      if(slot.point) {
+        slot.point.x = px;
+        slot.point.y = py;
+      } else {
+        slot.point = { x: px, y: py };
+      }
+      if(slot.normal) {
+        slot.normal.x = nx;
+        slot.normal.y = ny;
+      } else {
+        slot.normal = { x: nx, y: ny };
+      }
+      slot.impulse = impulse;
+    }
+    this.items.push(slot);
+  }
+
+  pushContact3D(
+    a: Entity,
+    b: Entity,
+    px: number,
+    py: number,
+    pz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    impulse: number
+  ): void {
+    const idx = this.items.length;
+    let slot = this.pool[idx];
+    if(!slot) {
+      slot = { a, b, point: { x: px, y: py, z: pz }, normal: { x: nx, y: ny, z: nz }, impulse };
+      this.pool.push(slot);
+    } else {
+      slot.a = a;
+      slot.b = b;
+      if(slot.point) {
+        slot.point.x = px;
+        slot.point.y = py;
+        slot.point.z = pz;
+      } else {
+        slot.point = { x: px, y: py, z: pz };
+      }
+      if(slot.normal) {
+        slot.normal.x = nx;
+        slot.normal.y = ny;
+        slot.normal.z = nz;
+      } else {
+        slot.normal = { x: nx, y: ny, z: nz };
+      }
+      slot.impulse = impulse;
     }
     this.items.push(slot);
   }
@@ -122,6 +217,10 @@ export class PhysicsNativeChannel {
   readonly cmdU8_28: Uint8Array;
   readonly cmdU8_32: Uint8Array;
   readonly cmdU8_36: Uint8Array;
+  readonly cmdU8_40: Uint8Array;
+  readonly cmdU8_44: Uint8Array;
+  readonly cmdU8_48: Uint8Array;
+  readonly cmdU8_52: Uint8Array;
   readonly cmdU8_56: Uint8Array;
   readonly cmdU8_60: Uint8Array;
   readonly cmdU8_64: Uint8Array;
@@ -158,6 +257,10 @@ export class PhysicsNativeChannel {
     this.cmdU8_28 = new Uint8Array(this.cmdBuf, 0, 28);
     this.cmdU8_32 = new Uint8Array(this.cmdBuf, 0, 32);
     this.cmdU8_36 = new Uint8Array(this.cmdBuf, 0, 36);
+    this.cmdU8_40 = new Uint8Array(this.cmdBuf, 0, 40);
+    this.cmdU8_44 = new Uint8Array(this.cmdBuf, 0, 44);
+    this.cmdU8_48 = new Uint8Array(this.cmdBuf, 0, 48);
+    this.cmdU8_52 = new Uint8Array(this.cmdBuf, 0, 52);
     this.cmdU8_56 = new Uint8Array(this.cmdBuf, 0, 56);
     this.cmdU8_60 = new Uint8Array(this.cmdBuf, 0, 60);
     this.cmdU8_64 = new Uint8Array(this.cmdBuf, 0, 64);
@@ -277,14 +380,57 @@ export class PhysicsNativeChannel {
     return cursor;
   }
 
-  readOverlapEntities(worldId: number, inView: Uint8Array): Entity[] {
-    let n = this.addons.invoke(this.addonName, OP_OVERLAP_POINT, inView, this.outBuf);
+  readContactBegins2D(cursor: number, count: number, pool: EntityPairPool): number {
+    pool.reset();
+    const o = this.outView;
+    for(let i = 0; i < count; i++) {
+      pool.pushContact2D(
+        o.getFloat64(cursor, true) as unknown as Entity,
+        o.getFloat64(cursor + 8, true) as unknown as Entity,
+        o.getFloat32(cursor + 16, true),
+        o.getFloat32(cursor + 20, true),
+        o.getFloat32(cursor + 24, true),
+        o.getFloat32(cursor + 28, true),
+        o.getFloat32(cursor + 32, true)
+      );
+      cursor += 36;
+    }
+    return cursor;
+  }
+
+  readContactBegins3D(cursor: number, count: number, pool: EntityPairPool): number {
+    pool.reset();
+    const o = this.outView;
+    for(let i = 0; i < count; i++) {
+      pool.pushContact3D(
+        o.getFloat64(cursor, true) as unknown as Entity,
+        o.getFloat64(cursor + 8, true) as unknown as Entity,
+        o.getFloat32(cursor + 16, true),
+        o.getFloat32(cursor + 20, true),
+        o.getFloat32(cursor + 24, true),
+        o.getFloat32(cursor + 28, true),
+        o.getFloat32(cursor + 32, true),
+        o.getFloat32(cursor + 36, true),
+        o.getFloat32(cursor + 40, true)
+      );
+      cursor += 44;
+    }
+    return cursor;
+  }
+
+  readOverlapEntities(
+    _worldId: number,
+    inView: Uint8Array,
+    op = OP_OVERLAP_POINT,
+    opName = "OP_OVERLAP_POINT"
+  ): Entity[] {
+    let n = this.addons.invoke(this.addonName, op, inView, this.outBuf);
     if(n === ERR_BUFFER_TOO_SMALL) {
       const required = this.outView.getUint32(0, true);
       this.growOutBuf(required);
-      n = this.addons.invoke(this.addonName, OP_OVERLAP_POINT, inView, this.outBuf);
+      n = this.addons.invoke(this.addonName, op, inView, this.outBuf);
     }
-    this.assertOk("OP_OVERLAP_POINT", n);
+    this.assertOk(opName, n);
     if(n < 4) return [];
     const count = this.outView.getUint32(0, true);
     const hits: Entity[] = [];
@@ -354,10 +500,21 @@ export class HeadlessPairTracker {
     this.currSensors.clear();
   }
 
-  recordContact(handleA: number, handleB: number, entityA: Entity, entityB: Entity): void {
+  recordContact(
+    handleA: number,
+    handleB: number,
+    entityA: Entity,
+    entityB: Entity,
+    point?: PhysicsContactPoint2D | PhysicsContactPoint3D,
+    normal?: PhysicsContactPoint2D | PhysicsContactPoint3D,
+    impulse?: number
+  ): void {
     const key = handleA < handleB ? `${handleA}:${handleB}` : `${handleB}:${handleA}`;
-    if(!this.currContacts.has(key)) {
-      this.currContacts.set(key, { a: entityA, b: entityB });
+    const existing = this.currContacts.get(key);
+    if(!existing) {
+      this.currContacts.set(key, { a: entityA, b: entityB, point, normal, impulse });
+    } else if(impulse !== undefined && (existing.impulse === undefined || impulse > existing.impulse)) {
+      this.currContacts.set(key, { a: entityA, b: entityB, point: point ?? existing.point, normal: normal ?? existing.normal, impulse });
     }
   }
 
@@ -380,7 +537,27 @@ export class HeadlessPairTracker {
     sensorEnds.reset();
 
     for(const [key, pair] of this.currContacts) {
-      if(!this.prevContacts.has(key)) contactBegins.push(pair.a, pair.b);
+      if(!this.prevContacts.has(key)) {
+        if(pair.point && pair.normal) {
+          if("z" in pair.point && "z" in pair.normal) {
+            contactBegins.pushContact3D(
+              pair.a, pair.b,
+              pair.point.x, pair.point.y, pair.point.z,
+              pair.normal.x, pair.normal.y, pair.normal.z,
+              pair.impulse ?? 0
+            );
+          } else {
+            contactBegins.pushContact2D(
+              pair.a, pair.b,
+              pair.point.x, pair.point.y,
+              pair.normal.x, pair.normal.y,
+              pair.impulse ?? 0
+            );
+          }
+        } else {
+          contactBegins.push(pair.a, pair.b);
+        }
+      }
     }
     for(const [key, pair] of this.prevContacts) {
       if(!this.currContacts.has(key)) contactEnds.push(pair.a, pair.b);
