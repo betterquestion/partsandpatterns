@@ -4,8 +4,14 @@ import { ChildOf } from "../transform/index.ts";
 type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
 import {
   ComputedLayout,
+  UiCheckbox,
   UiNode,
+  UiProgressBar,
+  UiScroll,
+  UiSlider,
   UiText,
+  UiTextInput,
+  UiToggle,
   type UiAlign,
   type UiDisplay,
   type UiEdges,
@@ -13,6 +19,8 @@ import {
   type UiJustify,
   type UiOverflow,
   type UiPositionType,
+  type UiScrollAxis,
+  type UiSliderOrientation,
   type UiVal
 } from "./components.ts";
 import { measureUiText, type FontData, type UiFontStyle, type UiTextMeasurer } from "./font.ts";
@@ -36,6 +44,7 @@ interface TreeNode {
   nodeCols: Record<string, ColumnStorage>,
   layoutCols: Record<string, ColumnStorage> | undefined,
   textCols: Record<string, ColumnStorage> | undefined,
+  scrollCols: Record<string, ColumnStorage> | undefined,
   children: TreeNode[],
   zIndex: number,
   order: number,
@@ -97,6 +106,48 @@ function measureIntrinsic(
       if(m.width > contentW) contentW = m.width;
       if(m.height > contentH) contentH = m.height;
     }
+  }
+
+  // Intrinsic widget sizing when width/height is auto
+  const inputCols = node.arch.columns.get(UiTextInput.id);
+  if(inputCols) {
+    const fontSize = (inputCols.fontSize as Float32Array)[r]!;
+    const minInputW = 140;
+    const minInputH = Math.ceil(fontSize * 1.5);
+    if(minInputW > contentW) contentW = minInputW;
+    if(minInputH > contentH) contentH = minInputH;
+  }
+  const sliderCols = node.arch.columns.get(UiSlider.id);
+  if(sliderCols) {
+    const orient = (sliderCols.orientation as UiSliderOrientation[])[r]!;
+    const thickness = Math.max(
+      (sliderCols.thumbSize as Float32Array)[r]!,
+      (sliderCols.trackThickness as Float32Array)[r]!
+    );
+    const sw = orient === "horizontal" ? 140 : thickness;
+    const sh = orient === "horizontal" ? thickness : 140;
+    if(sw > contentW) contentW = sw;
+    if(sh > contentH) contentH = sh;
+  }
+  const checkCols = node.arch.columns.get(UiCheckbox.id);
+  if(checkCols) {
+    const boxSize = (checkCols.boxSize as Float32Array)[r]!;
+    const extraW = contentW > 0 ? boxSize + 8 : boxSize;
+    contentW = Math.max(boxSize, contentW + (contentW > 0 ? boxSize + 8 : 0));
+    if(extraW > contentW) contentW = extraW;
+    if(boxSize > contentH) contentH = boxSize;
+  }
+  const toggleCols = node.arch.columns.get(UiToggle.id);
+  if(toggleCols) {
+    const tw = (toggleCols.trackWidth as Float32Array)[r]!;
+    const th = (toggleCols.trackHeight as Float32Array)[r]!;
+    contentW = Math.max(tw, contentW + (contentW > 0 ? tw + 8 : 0));
+    if(th > contentH) contentH = th;
+  }
+  const progressCols = node.arch.columns.get(UiProgressBar.id);
+  if(progressCols) {
+    if(140 > contentW) contentW = 140;
+    if(14 > contentH) contentH = 14;
   }
 
   const isRow = (nc.direction as UiFlexDirection[])[r]! === "row";
@@ -240,10 +291,26 @@ function layoutNode(
     return;
   }
 
-  if(node.children.length === 0) return;
+  const sc = node.scrollCols;
+  if(node.children.length === 0) {
+    if(sc) {
+      (sc.contentWidth as Float32Array)[r] = 0;
+      (sc.contentHeight as Float32Array)[r] = 0;
+      (sc.maxScrollX as Float32Array)[r] = 0;
+      (sc.maxScrollY as Float32Array)[r] = 0;
+      (sc.scrollX as Float32Array)[r] = 0;
+      (sc.scrollY as Float32Array)[r] = 0;
+    }
+    return;
+  }
 
   const overflow = (nc.overflow as UiOverflow[])[r]!;
-  const nextClip = overflow === "clip" ? intersectClip(clip, { x, y, w: width, h: height }) : clip;
+  const scrollAxis: UiScrollAxis | null = sc ? (sc.axis as UiScrollAxis[])[r]! : null;
+  const scrollXEnabled = scrollAxis === "horizontal" || scrollAxis === "both";
+  const scrollYEnabled = scrollAxis === "vertical" || scrollAxis === "both";
+  const nextClip = (overflow === "clip" || sc !== undefined)
+    ? intersectClip(clip, { x, y, w: width, h: height })
+    : clip;
   const padding = (nc.padding as UiEdges[])[r]!;
   const innerX = x + padding.left;
   const innerY = y + padding.top;
@@ -313,12 +380,13 @@ function layoutNode(
   }
 
   const freeSpace = mainAvail - usedMain;
+  const skipShrink = (isRow && scrollXEnabled) || (!isRow && scrollYEnabled);
   if(freeSpace > 0 && totalGrow > 0) {
     for(let i = 0; i < flow.length; i++) {
       const f = flow[i]!;
       if(f.grow > 0) f.mainSize += (freeSpace * f.grow) / totalGrow;
     }
-  } else if(freeSpace < 0) {
+  } else if(freeSpace < 0 && !skipShrink) {
     const baseSizes = new Float32Array(flow.length);
     const frozen = new Uint8Array(flow.length);
     for(let i = 0; i < flow.length; i++) {
@@ -387,6 +455,49 @@ function layoutNode(
     extraGap = gap + slot;
   }
 
+  // Compute scroll bounds and clamp scroll offset before positioning children
+  let scrollOffsetX = 0;
+  let scrollOffsetY = 0;
+  if(sc) {
+    let maxChildRight = 0;
+    let maxChildBottom = 0;
+    let probeCursor = mainCursor;
+    for(let i = 0; i < flow.length; i++) {
+      const f = flow[i]!;
+      probeCursor += f.marginMainStart;
+      let childCross = f.crossSize;
+      if(isRow && f.mainSize !== f.initialMainSize && !f.explicitCross && align !== "stretch") {
+        const remeasured = measureIntrinsic(f.node, f.mainSize, innerH, f.mainSize);
+        childCross = Math.max(f.minCrossSize, remeasured.h);
+      }
+      const availCrossForChild = Math.max(0, crossAvail - f.marginCrossStart - f.marginCrossEnd);
+      if(align === "stretch" && !f.explicitCross) {
+        childCross = Math.max(f.minCrossSize, availCrossForChild);
+      }
+      const cRight = isRow
+        ? probeCursor + f.mainSize + f.marginMainEnd
+        : f.marginCrossStart + childCross + f.marginCrossEnd;
+      const cBottom = isRow
+        ? f.marginCrossStart + childCross + f.marginCrossEnd
+        : probeCursor + f.mainSize + f.marginMainEnd;
+      if(cRight > maxChildRight) maxChildRight = cRight;
+      if(cBottom > maxChildBottom) maxChildBottom = cBottom;
+      probeCursor += f.mainSize + f.marginMainEnd + extraGap;
+    }
+    const maxScrollX = scrollXEnabled ? Math.max(0, maxChildRight - innerW) : 0;
+    const maxScrollY = scrollYEnabled ? Math.max(0, maxChildBottom - innerH) : 0;
+    const sxCol = sc.scrollX as Float32Array;
+    const syCol = sc.scrollY as Float32Array;
+    scrollOffsetX = Math.max(0, Math.min(maxScrollX, sxCol[r]!));
+    scrollOffsetY = Math.max(0, Math.min(maxScrollY, syCol[r]!));
+    sxCol[r] = scrollOffsetX;
+    syCol[r] = scrollOffsetY;
+    (sc.contentWidth as Float32Array)[r] = maxChildRight;
+    (sc.contentHeight as Float32Array)[r] = maxChildBottom;
+    (sc.maxScrollX as Float32Array)[r] = maxScrollX;
+    (sc.maxScrollY as Float32Array)[r] = maxScrollY;
+  }
+
   // Position flow children
   for(let i = 0; i < flow.length; i++) {
     const f = flow[i]!;
@@ -408,8 +519,8 @@ function layoutNode(
       crossOffset = f.marginCrossStart + (availCrossForChild - childCross);
     }
 
-    const cx = isRow ? innerX + mainCursor : innerX + crossOffset;
-    const cy = isRow ? innerY + crossOffset : innerY + mainCursor;
+    const cx = (isRow ? innerX + mainCursor : innerX + crossOffset) - scrollOffsetX;
+    const cy = (isRow ? innerY + crossOffset : innerY + mainCursor) - scrollOffsetY;
     const cw = isRow ? f.mainSize : childCross;
     const ch = isRow ? childCross : f.mainSize;
 
@@ -501,6 +612,7 @@ function computeUiTreeLayoutInner(
       nodeCols,
       layoutCols: arch.columns.get(ComputedLayout.id),
       textCols: arch.columns.get(UiText.id),
+      scrollCols: arch.columns.get(UiScroll.id),
       children: [],
       zIndex: (nodeCols.zIndex as Int32Array)[row]!,
       order: i,
