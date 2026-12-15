@@ -66,9 +66,16 @@ static JSValue js_gpu_upload_mesh(JSContext *ctx, JSValueConst this_val, int arg
     if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
     return JS_EXCEPTION;
   }
-  bool ok = parts_and_patterns_gpu_upload_mesh(mesh_id, verts, v_count, indices, i_count);
+  JSValue skin_ref = JS_UNDEFINED;
+  size_t skin_count = 0;
+  bool has_skin = argc > 3 && !JS_IsUndefined(argv[3]);
+  const float *skin = has_skin ? get_f32_view(ctx, argv[3], &skin_ref, &skin_count) : NULL;
+  bool ok = (!has_skin || (skin && skin_count == v_count)) &&
+            parts_and_patterns_gpu_upload_skinned(mesh_id, verts, v_count, indices, i_count, skin);
+  JS_FreeValue(ctx, skin_ref);
   if (!JS_IsUndefined(v_ab)) JS_FreeValue(ctx, v_ab);
   if (!JS_IsUndefined(i_ab)) JS_FreeValue(ctx, i_ab);
+  if (has_skin && !skin) return JS_EXCEPTION;
   return JS_NewBool(ctx, ok);
 }
 
@@ -212,12 +219,23 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
     if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
     return JS_EXCEPTION;
   }
+  JSValue result = JS_UNDEFINED;
   if (m_n >= 16 && mat_n >= 12) {
-    parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
+    if (argc > 6 && !JS_IsUndefined(argv[6])) {
+      JSValue ref = JS_UNDEFINED;
+      size_t length;
+      const float *pose = get_f32_view(ctx, argv[6], &ref, &length);
+      if (!pose) result = JS_EXCEPTION;
+      else if (!parts_and_patterns_gpu_draw_skinned(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, pose, length))
+        result = JS_ThrowRangeError(ctx, "Invalid mesh, palette, or skinning buffer capacity");
+      JS_FreeValue(ctx, ref);
+    } else {
+      parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
+    }
   }
-  if (!JS_IsUndefined(m_ab)) JS_FreeValue(ctx, m_ab);
-  if (!JS_IsUndefined(mat_ab)) JS_FreeValue(ctx, mat_ab);
-  return JS_UNDEFINED;
+  JS_FreeValue(ctx, m_ab);
+  JS_FreeValue(ctx, mat_ab);
+  return result;
 }
 
 static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {

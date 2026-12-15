@@ -6,6 +6,8 @@ export interface MeshData {
   readonly normals: Float32Array,
   readonly uvs: Float32Array,
   readonly tangents?: Float32Array,
+  readonly joints?: Uint16Array,
+  readonly weights?: Float32Array,
   readonly indices: Uint32Array,
   readonly vertexCount: number,
   readonly indexCount: number,

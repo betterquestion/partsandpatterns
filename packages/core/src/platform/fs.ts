@@ -313,7 +313,7 @@ export interface NativeHostGpuBinding {
   profileFrame?(frame: number): void,
   pollProfile?(wait: boolean): NativeGpuProfile | null,
   isAvailable(): boolean,
-  uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array): boolean,
+  uploadMesh(meshId: number, vertices: Float32Array, indices: Uint32Array, influences?: Float32Array): boolean,
   uploadTexture(texId: number, width: number, height: number, pixels: Uint8Array): boolean,
   deleteMesh?(meshId: number): boolean,
   createRenderTexture?(texId: number, width: number, height: number): boolean,
@@ -354,7 +354,8 @@ export interface NativeHostGpuBinding {
     material: Float32Array,
     baseTexId?: number,
     castShadows?: boolean,
-    drawFlags?: number
+    drawFlags?: number,
+    skinMatrices?: Float32Array
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,

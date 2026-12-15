@@ -50,7 +50,12 @@ function compileStage(name: string, stage: "vs" | "fs") {
   run("spirv-cross", spv, "--msl", "--msl-version", "20100", "--msl-decoration-binding", "--output", msl);
   run("spirv-cross", spv, "--hlsl", "--shader-model", "60", "--output", hlsl);
   run("dxc", "-T", stage === "vs" ? "vs_6_0" : "ps_6_0", "-E", "main", "-Fo", dxil, hlsl);
-  const metal = readFileSync(msl, "utf8");
+  // Metal shares buffer indices between vertex uniforms and storage.
+  let metal = readFileSync(msl, "utf8");
+  if(stage === "vs" && (name === "pbr" || name === "shadow")) {
+    metal = metal.replace(/((?:const )?device [^,\n]*?\[\[buffer\()(\d+)/g, (_, prefix: string, index: string) => prefix + (Number(index) + 1));
+    writeFileSync(msl, metal);
+  }
   if(!metal.includes(" " + entry + "(")) throw new Error("Missing Metal entry " + entry);
   const symbol = "PP_" + name.toUpperCase() + "_" + stage.toUpperCase();
   headerParts.push(bytesToCArray(symbol + "_SPV", readFileSync(spv)));

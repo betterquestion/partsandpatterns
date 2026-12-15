@@ -1,3 +1,4 @@
+import { skinRadius } from "./skinning.ts";
 import type { Handle } from "../ecs/index.ts";
 import type { Frustum } from "../math/index.ts";
 import type { ExtractedCamera } from "./gpu.ts";
@@ -27,7 +28,7 @@ export class MeshScratch {
   }
 
   // Asset metadata lives in JS. Resolve each run once, including stale handles.
-  gather(count: number, ids: Uint32Array, layers: Uint32Array | undefined, meshes: { get(id: Handle<MeshData>): MeshData | undefined }) {
+  gather(count: number, ids: Uint32Array, layers: Uint32Array | undefined, meshes: { get(id: Handle<MeshData>): MeshData | undefined }, poses?: Array<Float32Array | null>) {
     if(this.bounds.length < count * 4) {
       this.bounds = new Float32Array(count * 8);
       this.rows = new Uint32Array(count * 4);
@@ -51,7 +52,8 @@ export class MeshScratch {
       this.bounds[4 * i] = x;
       this.bounds[4 * i + 1] = y;
       this.bounds[4 * i + 2] = z;
-      this.bounds[4 * i + 3] = radius;
+      const pose = poses?.[i];
+      this.bounds[4 * i + 3] = pose && radius >= 0 ? skinRadius(pose, x, y, z, radius) : radius;
       this.rows[2 * i] = layers?.[i] ?? 1;
     }
   }

@@ -7,6 +7,7 @@ import { Mat4, Vec3, type Color, type Vec2, type Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
 import type { TonemappingMode } from "./components.ts";
 import type { StandardMaterialData } from "./material.ts";
+import { packInfluences } from "./skinning.ts";
 import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
 
 export interface ExtractedBloom {
@@ -48,6 +49,7 @@ export interface ExtractedCamera {
 }
 
 export interface ExtractedMeshDraw {
+  readonly skinMatrices?: Float32Array,
   readonly materialHandle?: number,
   readonly meshHandle: Handle<MeshData>,
   readonly material: StandardMaterialData,
@@ -511,7 +513,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
   uploadMesh(handle: Handle<MeshData>, mesh: MeshData): boolean {
     if(!isValidMeshData(mesh)) return false;
     const packed = packMeshVertices(mesh);
-    const ok = this.gpu.uploadMesh(handle, packed, mesh.indices);
+    const ok = this.gpu.uploadMesh(handle, packed, mesh.indices, packInfluences(mesh));
     if(ok) {
       (this.batching ? this.stagedTris : this.meshTris).set(handle, Math.floor(mesh.indexCount / 3));
     }
@@ -825,7 +827,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           scratchMaterial,
           d.material.baseColorTexture ?? 0,
           shadowsEnabled && d.castShadows,
-          drawFlags
+          drawFlags,
+          d.skinMatrices
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;
@@ -844,7 +847,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
             scratchMaterial,
             d.material.baseColorTexture ?? 0,
             true,
-            drawFlags
+            drawFlags,
+            d.skinMatrices
           );
         }
       }
@@ -863,7 +867,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           scratchMaterial,
           d.material.baseColorTexture ?? 0,
           false,
-          drawFlags
+          drawFlags,
+          d.skinMatrices
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;

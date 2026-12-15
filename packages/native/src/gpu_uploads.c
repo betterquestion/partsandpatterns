@@ -1,4 +1,5 @@
 #include "gpu_uploads.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,10 +14,10 @@ typedef struct Page {
 
 typedef struct Upload {
   SDL_GPUTransferBuffer *buffer;
-  uint32_t offset, vb_size, ib_size;
+  uint32_t offset, vb_size, ib_size, required_joints;
   GpuMeshSlot *mesh;
   GpuTexSlot *texture;
-  SDL_GPUBuffer *vb, *ib;
+  SDL_GPUBuffer *vb, *ib, *skin;
   SDL_GPUTexture *image, *depth;
   uint32_t width, height, levels;
   struct Upload *next;
@@ -52,10 +53,28 @@ static uint8_t *reserve(SDL_GPUDevice *device, Upload *item, uint32_t size) {
   return pages->data + start;
 }
 
-bool uploads_stage_mesh(SDL_GPUDevice *device, GpuMeshSlot *slot, const void *vertices, uint32_t vb_size, const void *indices, uint32_t ib_size) {
-  if (ib_size > UINT32_MAX - vb_size) return false;
+bool uploads_stage_mesh(SDL_GPUDevice *device, GpuMeshSlot *slot, const void *vertices, uint32_t vb_size, const void *indices, uint32_t ib_size, const float *skin) {
+  if (ib_size > UINT32_MAX - vb_size || (skin && vb_size > (UINT32_MAX - ib_size) / 2)) return false;
   Upload *item = calloc(1, sizeof(*item));
   if (!item) return false;
+  if (skin) {
+    for (size_t i = 0; i < vb_size / sizeof(float); i += 8) {
+      double sum = 0;
+      for (size_t j = 0; j < 4; j++) {
+        float joint = skin[i+j], weight = skin[i+4+j];
+        if (!(joint >= 0 && joint <= UINT16_MAX) || joint != (uint32_t)joint || !(weight >= 0 && weight <= 1)) {
+          free(item);
+          return false;
+        }
+        sum += weight;
+        if (weight && joint >= item->required_joints) item->required_joints = (uint32_t)joint + 1;
+      }
+      if (fabs(sum - 1) > 1e-5) {
+        free(item);
+        return false;
+      }
+    }
+  }
   item->mesh = slot;
   item->vb_size = vb_size;
   item->ib_size = ib_size;
@@ -63,8 +82,13 @@ bool uploads_stage_mesh(SDL_GPUDevice *device, GpuMeshSlot *slot, const void *ve
   SDL_GPUBufferCreateInfo ib = { .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = ib_size };
   item->vb = SDL_CreateGPUBuffer(device, &vb);
   if (item->vb) item->ib = SDL_CreateGPUBuffer(device, &ib);
-  uint8_t *dst = item->ib ? reserve(device, item, vb_size + ib_size) : NULL;
+  if (skin && item->ib) {
+    SDL_GPUBufferCreateInfo info = { .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = vb_size };
+    item->skin = SDL_CreateGPUBuffer(device, &info);
+  }
+  uint8_t *dst = item->ib && (!skin || item->skin) ? reserve(device, item, vb_size + ib_size + (skin ? vb_size : 0)) : NULL;
   if (!dst) {
+    if (item->skin) SDL_ReleaseGPUBuffer(device, item->skin);
     if (item->vb) SDL_ReleaseGPUBuffer(device, item->vb);
     if (item->ib) SDL_ReleaseGPUBuffer(device, item->ib);
     free(item);
@@ -72,6 +96,7 @@ bool uploads_stage_mesh(SDL_GPUDevice *device, GpuMeshSlot *slot, const void *ve
   }
   memcpy(dst, vertices, vb_size);
   memcpy(dst + vb_size, indices, ib_size);
+  if (skin) memcpy(dst + vb_size + ib_size, skin, vb_size);
   slot->pending = true;
   return true;
 }
@@ -149,6 +174,12 @@ static bool submit(SDL_GPUDevice *device) {
       dst.buffer = item->ib;
       dst.size = item->ib_size;
       SDL_UploadToGPUBuffer(pass, &src, &dst, false);
+      if (item->skin) {
+        src.offset += item->ib_size;
+        dst.buffer = item->skin;
+        dst.size = item->vb_size;
+        SDL_UploadToGPUBuffer(pass, &src, &dst, false);
+      }
     } else {
       if (item->depth) continue;
       SDL_GPUTextureTransferInfo src = { .transfer_buffer = item->buffer, .offset = item->offset,
@@ -194,9 +225,13 @@ bool uploads_finish(SDL_GPUDevice *device, bool commit) {
       slot->pending = false;
       SDL_GPUBuffer *vb = ok ? slot->vertex_buf : item->vb;
       SDL_GPUBuffer *ib = ok ? slot->index_buf : item->ib;
+      SDL_GPUBuffer *skin = ok ? slot->skin : item->skin;
+      if (skin) SDL_ReleaseGPUBuffer(device, skin);
       if (vb) SDL_ReleaseGPUBuffer(device, vb);
       if (ib) SDL_ReleaseGPUBuffer(device, ib);
       if (ok) {
+        slot->skin = item->skin;
+        slot->required_joints = item->required_joints;
         slot->vertex_buf = item->vb;
         slot->index_buf = item->ib;
         slot->index_count = item->ib_size / 4;

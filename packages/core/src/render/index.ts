@@ -34,6 +34,7 @@ export {
   InheritedVisibility,
   Mesh3D,
   MeshMaterial,
+  Skin,
   PointLight,
   ReceiveShadows,
   RenderLayers,

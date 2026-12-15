@@ -132,12 +132,35 @@ Shipped as independent packages (`@partsandpatterns/physics-2d` backed by **Box2
 - **Animation (`partsandpatterns/animation`):**
   - Easing curves (`Ease.*`), interpolation helpers, and Fiber tweens (`yield* tween(ctx, duration, ease, fn)` / `tweenValue(...)`). Bespoke component tweens remain user-space.
   - 2D sprite-sheet animation clips (`SpriteAnimation`).
-  - 3D keyframe & skeletal animation tracks imported from glTF 2.0, with skinning matrices.
+  - 3D keyframe and skeletal animation with joint matrices and GPU linear-blend skinning.
 - **Scenes & Serialization (`partsandpatterns/scene`) *(deferred)*:**
   - Component schema metadata for JSON/binary serialization of entities, component columns, and `ChildOf`/relation graphs (with automatic `Entity` ID remapping on load), plus glTF/prefab `SceneRoot(handle)`.
 - **Diagnostics & Debug Draw (`partsandpatterns/diagnostics`):**
   - `DiagnosticsFeature`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
   - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.
+
+### GPU skinning
+
+Register `AnimationFeature` and `RenderFeature` with their asset and transform dependencies. A `SkinnedMeshData` has the usual bind-pose mesh attributes plus four joint indices (`Uint16Array`) and four nonnegative weights (`Float32Array`) per vertex. Weights must sum to one. Every joint with positive weight must exist in the skeleton.
+
+```ts
+import { AnimationPlayer3D } from "partsandpatterns/animation";
+import { Mesh, Mesh3D, MeshMaterial, Skin } from "partsandpatterns/render";
+
+const mesh = assets.add(Mesh, bindMesh);
+world.spawn(
+  Mesh3D({ mesh }),
+  MeshMaterial({ material }),
+  Skin(),
+  AnimationPlayer3D({ skeleton, clip, loop: true })
+);
+```
+
+`Skin()` opts into deformation for built-in materials and their shadow passes. The animation system evaluates the pose in TypeScript. The native renderer uploads influences with the mesh and copies joint matrices into a shared storage buffer each frame. Compatible characters can share a draw even when their animation times differ. A missing pose uses the bind mesh.
+
+For procedural animation, omit the player and pass `Skin({ matrices })` with consecutive column-major 4×4 matrices in joint order, each computed as the world joint transform times its inverse bind matrix. The native frame budget is 64 MiB for all submitted palettes, including repeated camera submissions. Animated visibility uses a conservative bound covering the transformed bind sphere for every joint.
+
+Custom shaders own their vertex deformation. The CPU helper `applyLinearBlendSkinning` remains available for tools and CPU geometry queries. This example assumes mesh influences, skeleton and clip data are already available.
 
 ### Direct light and camera post-processing
 
