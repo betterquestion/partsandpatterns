@@ -58,6 +58,7 @@ export {
   computeDirectionalShadowMatrix,
   createDefaultRenderBackend,
   GizmoSourceResource,
+  GPU_DRAW_FLAG_ADDITIVE,
   GPU_DRAW_FLAG_ALPHA_BLEND,
   GPU_DRAW_FLAG_DOUBLE_SIDED,
   GPU_DRAW_FLAG_SHADOW_ONLY,

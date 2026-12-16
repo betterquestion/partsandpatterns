@@ -91,9 +91,10 @@ export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOpt
   if(compute) slots.set(binding.groups, 6);
   else {
     slots[6] = mesh;
-    const blend = binding.blend === "additive" ? 33 : Number(binding.blend === "alpha");
+    const blend = binding.blend === "alpha" || binding.blend === "additive";
+    const additive = binding.blend === "additive" ? 32 : 0;
     const cull = binding.cull === "none" ? 2 : binding.cull === "front" ? 4 : 0;
-    slots[7] = blend | cull | (binding.depthTest === false ? 8 : 0) | ((binding.depthWrite ?? !blend) ? 16 : 0);
+    slots[7] = Number(blend) | additive | cull | (binding.depthTest === false ? 8 : 0) | ((binding.depthWrite ?? !blend) ? 16 : 0);
   }
   for(const [i, { texture, sampler }] of textures.entries()) {
     if(sampler === "nearest") slots[4] = slots[4]! | (1 << i);

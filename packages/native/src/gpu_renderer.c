@@ -73,6 +73,7 @@ typedef struct GpuState {
   SDL_GPUGraphicsPipeline *pbr_hdr_opaque_double;
   SDL_GPUGraphicsPipeline *pbr_hdr_blend_cull;
   SDL_GPUGraphicsPipeline *pbr_hdr_blend_double;
+  SDL_GPUGraphicsPipeline *additive[3][2]; // swapchain, HDR or MSAA, then culling mode
   // Shadow, Gizmo, UI, Post-FX pipelines
   SDL_GPUGraphicsPipeline *gizmo_pipeline;
   SDL_GPUGraphicsPipeline *shadow_pipeline;
@@ -765,9 +766,18 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
     g_gpu.ms_pbr[i] = mesh_pipeline(pbr_vs, pbr_fs, g_gpu.hdr_format, blend, i & 1u, blend ? 0u : 16u, true);
     if (!g_gpu.ms_pbr[i]) g_gpu.supports_msaa = false;
   }
+  for (unsigned target = 0; target < 3; target++) {
+    if (target == 2 && !g_gpu.supports_msaa) break;
+    for (unsigned side = 0; side < 2; side++) {
+      g_gpu.additive[target][side] = mesh_pipeline(pbr_vs, pbr_fs, target ? g_gpu.hdr_format : swap_fmt,
+        true, side != 0, 32u, target == 2);
+      if (target == 2 && !g_gpu.additive[target][side]) g_gpu.supports_msaa = false;
+    }
+  }
   SDL_ReleaseGPUShader(device, pbr_vs);
   SDL_ReleaseGPUShader(device, pbr_fs);
-  if (!g_gpu.pbr_pipeline || !g_gpu.pbr_opaque_double || !g_gpu.pbr_blend_cull || !g_gpu.pbr_blend_double) {
+  if (!g_gpu.pbr_pipeline || !g_gpu.pbr_opaque_double || !g_gpu.pbr_blend_cull || !g_gpu.pbr_blend_double ||
+      !g_gpu.additive[0][0] || !g_gpu.additive[0][1]) {
     fprintf(stderr, "Failed to create PBR graphics pipelines: %s\n", SDL_GetError());
     parts_and_patterns_gpu_shutdown();
     return false;
@@ -1030,6 +1040,11 @@ void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.bloom_tex_b) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.bloom_tex_b);
   if (g_gpu.shadow_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.shadow_pipeline);
   if (g_gpu.shadow_pipeline_double) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.shadow_pipeline_double);
+  for (unsigned target = 0; target < 3; target++) {
+    for (unsigned side = 0; side < 2; side++) {
+      if (g_gpu.additive[target][side]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.additive[target][side]);
+    }
+  }
   if (g_gpu.pbr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_pipeline);
   if (g_gpu.pbr_opaque_double) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_opaque_double);
   if (g_gpu.pbr_blend_cull) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_blend_cull);
@@ -1132,7 +1147,8 @@ bool parts_and_patterns_gpu_upload_texture(
 
 bool parts_and_patterns_gpu_create_render_texture(uint32_t id, uint32_t width, uint32_t height) {
   if (!id || !width || !height || width > 8192 || height > 8192 || g_gpu.frame_active ||
-      !g_gpu.pbr_hdr_opaque_cull || !g_gpu.pbr_hdr_opaque_double || !g_gpu.pbr_hdr_blend_cull || !g_gpu.pbr_hdr_blend_double) return false;
+      !g_gpu.pbr_hdr_opaque_cull || !g_gpu.pbr_hdr_opaque_double || !g_gpu.pbr_hdr_blend_cull || !g_gpu.pbr_hdr_blend_double ||
+      !g_gpu.additive[1][0] || !g_gpu.additive[1][1]) return false;
   GpuTexSlot *slot = find_tex_slot(id, true);
   if (!slot || slot->pending) return false;
   if (!uploads_stage_target(g_gpu.device, slot, width, height, g_gpu.hdr_format, g_gpu.depth_format)) {
@@ -1555,6 +1571,7 @@ static void draw_instances(SDL_GPURenderPass *pass, uint32_t first, uint32_t cou
 static SDL_GPUGraphicsPipeline *select_pbr_pipeline(uint32_t flags, bool hdr_target, bool msaa) {
   bool blend = (flags & PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND) != 0;
   bool dbl = (flags & PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED) != 0;
+  if (flags & PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE) return g_gpu.additive[msaa ? 2 : hdr_target][dbl];
   if (msaa) return g_gpu.ms_pbr[(blend ? 2 : 0) + (dbl ? 1 : 0)];
   if (hdr_target) {
     if (blend) return dbl ? g_gpu.pbr_hdr_blend_double : g_gpu.pbr_hdr_blend_cull;
