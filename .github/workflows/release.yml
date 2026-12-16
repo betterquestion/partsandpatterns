@@ -37,13 +37,15 @@ jobs:
           sudo apt-get install -y ninja-build zlib1g-dev libasound2-dev libcurl4-openssl-dev \
             libegl-dev libwayland-dev libxkbcommon-dev libdecor-0-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev \
-            mesa-vulkan-drivers xauth xvfb
+            mesa-vulkan-drivers xauth xvfb glslang-tools spirv-cross
       - name: Cache naga-cli
         id: cache-naga
         uses: actions/cache@v4
         with:
-          path: ~/.cargo/bin/naga
-          key: naga-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.NAGA_VERSION }}
+          path: |
+            ~/.cargo/bin/naga
+            ~/.cargo/registry/src/*/naga-cli-*/LICENSE.MIT
+          key: naga-cli-notice-${{ runner.os }}-${{ runner.arch }}-${{ env.NAGA_VERSION }}
       - name: Install naga-cli
         if: steps.cache-naga.outputs.cache-hit != 'true'
         run: cargo install naga-cli --locked --version "${NAGA_VERSION}"
@@ -54,6 +56,22 @@ jobs:
         env:
           BUILD_TYPE: Release
       - run: bun run test
+      - name: Stage Vulkan shader tools and notices
+        run: |
+          tools=packages/native/build/shader-tools
+          mkdir -p "$tools"
+          for tool in naga glslangValidator spirv-cross; do
+            install -m755 "$(command -v "$tool")" "$tools/$tool"
+          done
+          cp ~/.cargo/registry/src/*/naga-cli-"$NAGA_VERSION"/LICENSE.MIT "$tools/naga.txt"
+          cp /usr/share/doc/glslang-tools/copyright "$tools/glslangValidator.txt"
+          cp /usr/share/doc/spirv-cross/copyright "$tools/spirv-cross.txt"
+          for binary in "$tools"/{naga,glslangValidator,spirv-cross}; do
+            if ldd "$binary" | grep -E 'lib(glslang|SPIRV|spirv-cross)|not found'; then
+              echo "Unexpected shader tool runtime dependency in $binary" >&2
+              exit 1
+            fi
+          done
       - run: bun run pack:linux
       - name: Install and run the release package
         run: bash scripts/smoke-linux-package.sh "out/partsandpatterns-${RELEASE_TAG#v}-linux-x64.tgz"

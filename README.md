@@ -151,7 +151,9 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 
 ### Rebuilding the built-in shaders
 
-Games can [import WGSL graphics and compute shaders](./.docs/rendering-and-subsystems.md#wgsl-shader-pipeline) and use them with `CustomMaterial` and `ComputePass`. Local runs need Naga, `glslangValidator` and `spirv-cross` for compilation and reflection. Direct3D 12 and portable builds also require `dxc`.
+Games can [import WGSL graphics and compute shaders](./.docs/rendering-and-subsystems.md#wgsl-shader-pipeline) and use them with `CustomMaterial` and `ComputePass`. The Linux x64 release includes Naga, `glslangValidator` and `spirv-cross` for local Vulkan runs. Source checkouts use the same tools from PATH. Direct3D 12 and portable builds also require `dxc`.
+
+To pack a Linux release locally, stage the three executable files as `naga`, `glslangValidator` and `spirv-cross` in `packages/native/build/shader-tools/` alongside their license notices named `<executable>.txt`. The Linux release workflow stages them before `bun run pack:linux`. Exported games do not include these tools.
 
 Normal builds use the checked-in shader variants after checking the source and output hashes. To change engine WGSL, put Naga 31.0.1, `glslangValidator`, `spirv-cross` and `dxc` on PATH and run `bun packages/native/scripts/compile-shaders.ts --force`. Commit the regenerated header with the source. The GLSL fragment step pairs WGSL textures with samplers and keeps SDL's descriptor sets. Inspect intermediate files in `packages/native/dist/shaders/` if a binding fails. Linux tests exercise Vulkan. Metal and DXIL runtime testing needs the corresponding platform.
 

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin } from "esbuild";
 
 type ShaderTarget = "spirv" | "msl" | "dxil" | "all";
@@ -75,8 +76,11 @@ export function shaderLayout(stage: Stage, info: Reflection) {
   };
 }
 
+const shaderTools = fileURLToPath(new URL("../../shader-tools/", import.meta.url));
+
 function run(tool: string, ...args: string[]) {
-  return execFileSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+  const bundled = join(shaderTools, tool);
+  return execFileSync(existsSync(bundled) ? bundled : tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
 }
 
 function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) {
