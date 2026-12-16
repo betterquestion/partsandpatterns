@@ -23,6 +23,14 @@ try {
   mkdirSync(output, { recursive: true });
   cpSync(join(root, "packages/core/src"), join(stage, "src"), { recursive: true });
   const launcher = join(stage, "bin/partsandpatterns");
+  const tools = join(stage, "shader-tools");
+  mkdirSync(tools);
+  for(const name of ["naga", "glslangValidator", "spirv-cross"]) {
+    const source = join(root, "packages/native/build/shader-tools", name);
+    cpSync(source, join(tools, name), { dereference: true });
+    chmodSync(join(tools, name), 0o755);
+    cpSync(source + ".txt", join(stage, "third-party", name + ".txt"));
+  }
   await Bun.write(launcher, "#!/usr/bin/env bun\nimport \"../src/cli/index.ts\";\n");
   chmodSync(launcher, 0o755);
   cpSync(join(root, "packages/native/src/index.ts"), join(runtime, "src/index.ts"));

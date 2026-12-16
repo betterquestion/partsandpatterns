@@ -36,6 +36,12 @@ function createFixtureRepo(options: { includeLicense?: boolean } = {}): {
   }
 
   writeFileSync(join(dir, "packages/core/src/cli/index.ts"), "export {};\n", "utf8");
+  const tools = join(dir, "packages/native/build/shader-tools");
+  mkdirSync(tools);
+  for(const name of ["naga", "glslangValidator", "spirv-cross"]) {
+    writeFileSync(join(tools, name), "#!/bin/sh\necho " + name + "\n");
+    writeFileSync(join(tools, name + ".txt"), name + " notice");
+  }
   const fakeHost = join(dir, "packages/native/dist/partsandpatterns-host");
   writeFileSync(fakeHost, "#!/bin/sh\nexit 0\n", "utf8");
   chmodSync(fakeHost, 0o755);
@@ -110,6 +116,11 @@ describe("scripts/pack-linux", () => {
       });
       expect(result.exitCode).toBe(0);
       expect(existsSync(archivePath)).toBe(true);
+
+      for(const name of ["naga", "glslangValidator", "spirv-cross"]) {
+        expect(readTarEntry(archivePath, "package/shader-tools/" + name).toString()).toContain("echo " + name);
+        expect(readTarEntry(archivePath, "package/third-party/" + name + ".txt").toString()).toBe(name + " notice");
+      }
 
       const expectedLicense = readFileSync(join(repoRoot, "LICENSE"));
       const archivedLicense = readTarEntry(archivePath, "package/LICENSE");
