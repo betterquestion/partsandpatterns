@@ -276,7 +276,7 @@ function createRowCursors(world: World, terms: readonly ParsedTerm[]): { row: Re
   const slots: CursorSlot[] = [];
   for(const term of terms) {
     if(term.def.__kind === "struct") {
-      const cursor = createCursorView(term.def);
+      const cursor = createCursorView(term.def, term.mutable);
       row[term.key] = cursor.view;
       slots.push(new CursorSlot(term, cursor, world));
     } else {

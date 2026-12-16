@@ -217,4 +217,33 @@ describe("partsandpatterns/transform", () => {
     expect(stats.lastUpdatedCount).toBe(1); // subLeaf updated
     expect(game.world.get(subLeaf, GlobalTransform)!.matrix.toMat4().transformPoint([0, 0, 0]).equals([11, 0, 0], 1e-4)).toBe(true);
   });
+
+  it("aims mutable views like the spawn builder and propagates the rotation", () => {
+    let aim = false;
+    const game = createGame({ mode: "test" })
+      .use(TransformFeature)
+      .addSystem(Update, system({ cameras: query({ tf: mut(Transform) }) }, ({ cameras }) => {
+        if(!aim) return;
+        for(const [, { tf }] of cameras) tf.lookAt([0, 0, 0]);
+      }))
+      .start();
+    const { world } = game;
+    const camera = world.spawn(Transform.fromXYZ(1, 2, 3));
+    game.frame(0.016);
+    aim = true;
+    game.frame(0.016);
+    const forward = world.get(camera, GlobalTransform)!.matrix.toMat4().transformVector([0, 0, -1]);
+    expect(forward.equals(new Vec3(-1, -2, -3).normalize(), 1e-5)).toBe(true);
+
+    const target = new Vec3(4, 0, 2);
+    const up = new Vec3(0, 0, 1);
+    const reference = world.spawn(Transform.fromXYZ(1, 2, 3).lookingAt(4, 0, 2, up));
+    world.get(camera, Transform)!.lookAt(target, up);
+    const actual = world.get(camera, Transform)!.rotation.toQuat();
+    const expected = world.get(reference, Transform)!.rotation.toQuat();
+    expect(actual).toEqual(expected);
+    const readOnly = world.query(query({ tf: Transform })).get(camera)!;
+    // @ts-expect-error Read-only queries cannot rotate a transform.
+    expect(readOnly.tf.lookAt).toBeUndefined();
+  });
 });
