@@ -63,6 +63,7 @@ export interface ExtractedMeshDraw {
 }
 
 export interface ExtractedSpriteDraw {
+  readonly blend?: "alpha" | "additive",
   readonly textureHandle: Handle<any>,
   readonly modelMatrix: Mat4,
   readonly z: number,
@@ -916,7 +917,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
               scratchMaterial,
               sp.textureHandle ?? 0,
               false,
-              spriteFlags
+              spriteFlags | (sp.blend === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0)
             );
             draws++;
             tris += 2;

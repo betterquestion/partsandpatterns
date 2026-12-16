@@ -384,6 +384,7 @@ export class RenderFeature extends Feature {
               mode: em.mode,
               simulationSpace: em.simulationSpace,
               billboard: em.billboard,
+              blend: em.blend,
               playing: em.playing,
               loop: em.loop,
               duration: em.duration,
