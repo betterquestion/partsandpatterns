@@ -4,7 +4,7 @@ import { Color } from "../math/index.ts";
 import type { CustomMaterialOptions } from "./shader.ts";
 import type { TextureData } from "./mesh.ts";
 
-export type AlphaMode = "opaque" | "mask" | "blend";
+export type AlphaMode = "opaque" | "mask" | "blend" | "additive";
 
 export interface StandardMaterialData {
   custom?: CustomMaterialOptions,
@@ -45,8 +45,12 @@ export interface StandardMaterialOptions {
 
 export const Material = defineAssetType<StandardMaterialData>("Material");
 
+export function isTransparent(mode: AlphaMode) {
+  return mode === "blend" || mode === "additive";
+}
+
 export function CustomMaterial(options: CustomMaterialOptions): StandardMaterialData {
-  const material = StandardMaterial({ alphaMode: options.blend === "alpha" ? "blend" : "opaque", doubleSided: options.cull === "none" });
+  const material = StandardMaterial({ alphaMode: options.blend === "alpha" ? "blend" : options.blend ?? "opaque", doubleSided: options.cull === "none" });
   material.custom = options;
   return material;
 }

@@ -219,3 +219,11 @@ Enable `shadows: true` on a light, add `CastShadows()` to occluders and `Receive
 `Camera2D`, `Camera3D` and `camera3D` accept `msaa: true` to request four samples per pixel. The renderer resolves linear color before the post-processing chain or before another camera samples a render texture. Unsupported devices, allocation failures and passes that must load an existing offscreen color attachment use single sampling. UI is drawn after the resolve. Depth-tested gizmos draw into the multisample pass when enabled.
 
 Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/lighting --width 860 --height 520`. Press E for the environment, B to hide the sky, M for MSAA and S for shadows. Space cycles through directional, point, spot, combined and environment-only lighting. Escape exits.
+
+### Additive blending
+
+Set `StandardMaterial({ alphaMode: "additive" })`, or use `blend: "additive"` on
+`CustomMaterial` or `ParticleEmitter`. Each draw adds its RGB multiplied by
+source alpha to the existing color. Overlapping glows brighten without dimming
+what is behind them. Additive draws depth-test without writing depth by default.
+Emitters keep standard alpha blending unless you opt in.

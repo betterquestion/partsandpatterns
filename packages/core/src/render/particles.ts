@@ -59,6 +59,7 @@ export const ParticleEmitter = Component.Struct(
     mode: managed<ParticleSpaceMode>(() => "3d"),
     simulationSpace: managed<ParticleSimulationSpace>(() => "world"),
     billboard: managed<ParticleBillboardMode>(() => "camera"),
+    blend: managed<"alpha" | "additive">(() => "alpha"),
     playing: bool(true),
     loop: bool(true),
     duration: f32(5),
@@ -154,6 +155,7 @@ export interface ParticleEmitterSnapshot {
   readonly mode: ParticleSpaceMode,
   readonly simulationSpace: ParticleSimulationSpace,
   readonly billboard: ParticleBillboardMode,
+  readonly blend?: "alpha" | "additive",
   readonly playing: boolean,
   readonly loop: boolean,
   readonly duration: number,
@@ -562,6 +564,7 @@ export class ParticlePool {
 
       out.push({
         textureHandle: cfg.texture,
+        blend: cfg.blend,
         modelMatrix: mat,
         z: pz,
         color: col,

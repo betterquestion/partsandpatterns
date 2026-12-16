@@ -241,14 +241,17 @@ describe("partsandpatterns/render SpriteAtlas, Tilemap2D, and ParticleEmitter (#
     // Verify camera-facing billboard basis matches camera's right vector (cos(pi/4), 0, -sin(pi/4))
     const p0 = backend.lastPacket!.sprites[0]!;
     expect(p0.textureHandle).toBe(sparkTex);
+    expect(p0.blend).toBe("alpha");
     const m = p0.modelMatrix.data;
     expect(Math.abs(m[0]! - Math.SQRT1_2)).toBeLessThan(0.01);
     expect(Math.abs(m[2]! + Math.SQRT1_2)).toBeLessThan(0.01);
 
     // Trigger pendingBurst and verify count increases
     game.world.get(emitter, ParticleEmitter)!.pendingBurst = 5;
+    game.world.get(emitter, ParticleEmitter)!.blend = "additive";
     game.frame(0.1);
     expect(game.world.getResource(ParticleStats)!.activeParticles).toBe(19); // 12 + 5 burst + 2 rate
+    expect(backend.lastPacket!.sprites.every(sprite => sprite.blend === "additive")).toBe(true);
 
     // Stop playing and advance past lifetime -> all particles expire
     game.world.get(emitter, ParticleEmitter)!.playing = false;

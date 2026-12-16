@@ -6,7 +6,7 @@ import { defineResource, type Entity, type Handle } from "../ecs/index.ts";
 import { Mat4, Vec3, type Color, type Vec2, type Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, type NativeHostGpuBinding } from "../platform/index.ts";
 import type { TonemappingMode } from "./components.ts";
-import type { StandardMaterialData } from "./material.ts";
+import { isTransparent, type StandardMaterialData } from "./material.ts";
 import { packInfluences } from "./skinning.ts";
 import { createQuadMesh, packMeshVertices, type MeshData, type TextureData } from "./mesh.ts";
 
@@ -63,6 +63,7 @@ export interface ExtractedMeshDraw {
 }
 
 export interface ExtractedSpriteDraw {
+  readonly blend?: "alpha" | "additive",
   readonly textureHandle: Handle<any>,
   readonly modelMatrix: Mat4,
   readonly z: number,
@@ -280,6 +281,7 @@ function getNativeGpuBinding(): NativeHostGpuBinding | undefined {
 export const GPU_DRAW_FLAG_DOUBLE_SIDED = 1 << 0;
 export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
+export const GPU_DRAW_FLAG_ADDITIVE = 1 << 3;
 
 export const GPU_LIGHTS_FLOAT_COUNT = 400;
 export const GPU_MATERIAL_FLOAT_COUNT = 24;
@@ -581,7 +583,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     out[15] = 1;
     out[16] = mat.normalScale ?? 1;
     out[17] = mat.occlusionStrength ?? 1;
-    out[18] = mat.alphaMode === "mask" ? Math.max(0, mat.alphaCutoff ?? 0.5) : mat.alphaMode === "blend" ? -2 : -1;
+    out[18] = mat.alphaMode === "mask" ? Math.max(0, mat.alphaCutoff ?? 0.5) : isTransparent(mat.alphaMode) ? -2 : -1;
     mapIds[0] = mat.normalTexture ?? 0;
     mapIds[1] = mat.metallicRoughnessTexture ?? 0;
     mapIds[2] = mat.occlusionTexture ?? 0;
@@ -860,7 +862,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
           continue;
         }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial);
-        const drawFlags = GPU_DRAW_FLAG_ALPHA_BLEND | (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0);
+        const drawFlags = GPU_DRAW_FLAG_ALPHA_BLEND | (d.material.alphaMode === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0) | (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0);
         this.gpu.drawMesh(
           d.meshHandle,
           d.modelMatrix.data,
@@ -915,7 +917,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
               scratchMaterial,
               sp.textureHandle ?? 0,
               false,
-              spriteFlags
+              spriteFlags | (sp.blend === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0)
             );
             draws++;
             tris += 2;

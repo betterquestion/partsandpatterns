@@ -54,7 +54,7 @@ import {
   type RenderFramePacket
 } from "./gpu.ts";
 import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
-import { Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
+import { isTransparent, Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
 import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 import {
   ParticleEmitter,
@@ -384,6 +384,7 @@ export class RenderFeature extends Feature {
               mode: em.mode,
               simulationSpace: em.simulationSpace,
               billboard: em.billboard,
+              blend: em.blend,
               playing: em.playing,
               loop: em.loop,
               duration: em.duration,
@@ -956,7 +957,7 @@ export class RenderFeature extends Feature {
                 if(draw.cameraMask === undefined ? !frustum.intersectsSphereXYZ(c.x, c.y, c.z, draw.worldBoundsRadius) : !(draw.cameraMask & (1 << ci))) {
                   continue;
                 }
-                if(draw.material.alphaMode === "blend") {
+                if(isTransparent(draw.material.alphaMode)) {
                   passTransparent.push(draw);
                   if(!seenMeshes.has(draw)) {
                     seenMeshes.add(draw);
@@ -1057,7 +1058,7 @@ export class RenderFeature extends Feature {
             // No active cameras: retain unculled visible draws on top-level packet for headless inspection
             for(let i = 0; i < candidateMeshes.length; i++) {
               const draw = candidateMeshes[i]!;
-              if(draw.material.alphaMode === "blend") {
+              if(isTransparent(draw.material.alphaMode)) {
                 transparentMeshes.push(draw);
               } else {
                 opaqueMeshes.push(draw);

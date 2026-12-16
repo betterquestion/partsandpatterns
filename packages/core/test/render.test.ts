@@ -19,6 +19,7 @@ import {
   createQuadMesh,
   createSphereMesh,
   DirectionalLight,
+  GPU_DRAW_FLAG_ADDITIVE,
   GPU_DRAW_FLAG_ALPHA_BLEND,
   GPU_DRAW_FLAG_DOUBLE_SIDED,
   GPU_DRAW_FLAG_SHADOW_ONLY,
@@ -411,6 +412,12 @@ describe("partsandpatterns/render", () => {
     expect(meshDraws[1]!.meshId).toBe(meshLayer1);
     expect(meshDraws[1]!.drawFlags).toBe(GPU_DRAW_FLAG_ALPHA_BLEND);
     expect(meshDraws[2]!.drawFlags).toBe(GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND);
+
+    assets.ensureStore(Material).getMut(matBlendSingle)!.alphaMode = "additive";
+    calls.length = 0;
+    game.frame(1 / 60);
+    const additive = calls.find(c => c.kind === "drawMesh" && c.meshId === meshLayer1);
+    expect(additive?.drawFlags).toBe(GPU_DRAW_FLAG_ALPHA_BLEND | GPU_DRAW_FLAG_ADDITIVE);
   });
 
   it("fits directional shadow frustum relative to the active camera anywhere in world space (#9)", () => {
