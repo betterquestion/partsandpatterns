@@ -111,7 +111,7 @@ Backed by **`SDL3_mixer`** via the `platform.audio` capability:
 
 A retained ECS UI tree built on the standard `ChildOf` hierarchy:
 - **Layout:** `UiNode` (Flexbox-style `direction`, `justify`, `align`, `padding`, `margin`, `gap`, `width`/`height` in px/%/auto, `overflow: "clip"`), computed by **`Clay`** or **`Yoga`** in `PostUpdate`.
-- **Visuals:** `BackgroundColor`, `Border`, `UiImage`, `UiText` (font handle, size, color, line wrap, alignment).
+- **Visuals:** `BackgroundColor`, `Border`, `UiImage`, `UiText` (`font`, `fontSize`, `fontStyle`, `color`, `wrap`, `align`, `verticalAlign`, `text`).
 - **Typography:** **`SDL3_ttf`** (FreeType + HarfBuzz) for crisp DPI-scaled glyph atlases, kerning, and Unicode shaping, with optional MSDF atlas support for world-space/zoomed text.
 - **Interaction & Focus:** Hit-testing system updates `Interaction` (`"none" | "hovered" | "pressed"`) and emits `PointerEnter`, `PointerLeave`, `Click`, and `FocusChanged` events; supports mouse, keyboard tab/arrow navigation, gamepad focus, and `TextInput`/IME fields.
 
