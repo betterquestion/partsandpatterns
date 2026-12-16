@@ -53,6 +53,8 @@ Removing the texture releases both attachments. A camera with a stale or ordinar
 ### WGSL Shader Pipeline
 Import a graphics shader from a `.wgsl` file or a compute shader from a `.compute.wgsl` file in the game source tree. The Linux x64 package includes the tools for Vulkan development. For a source checkout, install Naga 31.0.1, `glslangValidator` and `spirv-cross` (for reflection) on the developer PATH. Direct3D and portable builds also need `dxc`. The CLI targets Vulkan on Linux, Metal on macOS and Direct3D 12 on Windows during run and dev. Set `SDL_GPU_DRIVER` to `vulkan`, `metal` or `direct3d12` to override the default. Builds ship SPIR-V, Metal source and DXIL with reflection metadata and select the format at runtime. Players need no shader tools. During development, editing an imported shader under `src/` triggers a world reset on successful recompilation. A failed compilation leaves the running game intact.
 
+`run` and `dev` reuse compiled shader data from `.cache/shaders/` under the project root. Cache keys include source, shader stage, target, compiler binaries and pipeline code. Delete the directory to force a fresh compilation. Portable builds always compile from source.
+
 ```ts
 import ridges from "./ridges.compute.wgsl";
 import sunset from "./sunset.wgsl";
