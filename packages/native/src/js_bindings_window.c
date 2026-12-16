@@ -127,6 +127,27 @@ static JSValue js_set_text_input_enabled(JSContext *ctx, JSValueConst this_val, 
   return JS_NewBool(ctx, ok);
 }
 
+static JSValue js_get_clipboard_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  if (!SDL_HasClipboardText()) return JS_NewString(ctx, "");
+  char *text = SDL_GetClipboardText();
+  if (!text) return JS_NewString(ctx, "");
+  JSValue res = JS_NewString(ctx, text);
+  SDL_free(text);
+  return res;
+}
+
+static JSValue js_set_clipboard_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 1) return JS_ThrowTypeError(ctx, "setClipboardText requires a string");
+  if (!JS_IsString(argv[0])) return JS_ThrowTypeError(ctx, "setClipboardText argument must be a string");
+  const char *text = JS_ToCString(ctx, argv[0]);
+  if (!text) return JS_EXCEPTION;
+  bool ok = SDL_SetClipboardText(text);
+  JS_FreeCString(ctx, text);
+  return JS_NewBool(ctx, ok);
+}
+
 static SDL_Gamepad *find_open_gamepad(SDL_JoystickID id) {
   for (int i = 0; i < MAX_GAMEPADS; i++) {
     if (g_host.gamepads[i].in_use && g_host.gamepads[i].id == id) {
@@ -547,4 +568,6 @@ void install_window_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, host_obj, "getCursorMode", JS_NewCFunction(ctx, js_get_cursor_mode, "getCursorMode", 0));
   JS_SetPropertyStr(ctx, host_obj, "rumbleGamepad", JS_NewCFunction(ctx, js_rumble_gamepad, "rumbleGamepad", 4));
   JS_SetPropertyStr(ctx, host_obj, "setTextInputEnabled", JS_NewCFunction(ctx, js_set_text_input_enabled, "setTextInputEnabled", 1));
+  JS_SetPropertyStr(ctx, host_obj, "getClipboardText", JS_NewCFunction(ctx, js_get_clipboard_text, "getClipboardText", 0));
+  JS_SetPropertyStr(ctx, host_obj, "setClipboardText", JS_NewCFunction(ctx, js_set_clipboard_text, "setClipboardText", 1));
 }

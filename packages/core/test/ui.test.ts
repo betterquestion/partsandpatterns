@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { createGame, read, system, Update } from "../src/app/index.ts";
 import { AssetFeature } from "../src/assets/index.ts";
-import { changed, query, type Handle } from "../src/ecs/index.ts";
-import { InputFeature, MouseButton, ScanCode } from "../src/input/index.ts";
+import { changed, query, type Entity, type Handle } from "../src/ecs/index.ts";
+import { InputFeature, MouseButton, ScanCode, TextInput } from "../src/input/index.ts";
 import { Color } from "../src/math/index.ts";
 import { PlatformResource } from "../src/platform/index.ts";
 import {
@@ -24,12 +24,25 @@ import {
   measureUiText,
   PointerEnter,
   PointerLeave,
+  UiCheckbox,
   uiEdges,
   UiFeature,
   UiFocusState,
   UiImage,
+  UiInteractiveStyle,
   UiNode,
-  UiText
+  UiProgressBar,
+  UiScroll,
+  UiScrollChanged,
+  UiSlider,
+  UiText,
+  UiTextChanged,
+  UiTextInput,
+  UiTextSubmitted,
+  UiTheme,
+  UiToggle,
+  UiToggleChanged,
+  UiValueChanged
 } from "../src/ui/index.ts";
 
 describe("partsandpatterns/ui", () => {
@@ -720,5 +733,430 @@ describe("partsandpatterns/ui", () => {
     game.frame(1 / 60);
     expect(changedPerFrame[0]).toEqual([dynamicNode]);
     expect(changedPerFrame[0]).not.toContain(staticNode);
+  });
+
+  it("supports UiScroll wheel, scrollbar drag, content drag-to-scroll, clipping, and overflow metrics (#39)", () => {
+    const scrollEvents: Array<{ entity: number, scrollX: number, scrollY: number }> = [];
+    const backend = new HeadlessRenderBackend();
+    const game = createGame()
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
+      .insertResource(RenderBackendResource, backend)
+      .use(RenderFeature)
+      .use(UiFeature)
+      .addSystem(
+        Update,
+        system({ onScroll: read(UiScrollChanged) }, ({ onScroll }) => {
+          for(const e of onScroll.read()) scrollEvents.push({ entity: e.entity, scrollX: e.scrollX, scrollY: e.scrollY });
+        })
+      );
+
+    game.start();
+    const plat = game.world.getResource(PlatformResource)!;
+
+    // 200x100 vertical scroll container with 5 items x 40px = 200px content (maxScrollY = 100)
+    const scroller = game.world.spawn(
+      UiNode({ left: 20, top: 20, width: 200, height: 100, direction: "column", overflow: "clip" }),
+      UiScroll({ axis: "vertical", wheelSpeed: 25, dragScroll: true, showScrollbar: true, scrollbarWidth: 10 }),
+      BackgroundColor({ color: Color.srgb(0.1, 0.1, 0.14, 1) })
+    );
+    const items: Entity[] = [];
+    for(let i = 0; i < 5; i++) {
+      items.push(
+        game.world.spawn(
+          ChildOf(scroller),
+          UiNode({ width: "100%", height: 40 }),
+          BackgroundColor({ color: Color.srgb(0.2 + i * 0.1, 0.3, 0.5, 1) })
+        )
+      );
+    }
+
+    game.frame(1 / 60);
+    const sc = game.world.get(scroller, UiScroll)!;
+    expect(sc.contentHeight).toBe(200);
+    expect(sc.maxScrollY).toBe(100);
+    expect(sc.scrollY).toBe(0);
+    expect(game.world.get(items[0]!, ComputedLayout)!.y).toBe(20);
+    expect(game.world.get(items[0]!, ComputedLayout)!.clipHeight).toBe(100);
+
+    // Wheel down inside scroller (-2 notches * 25 = +50 scrollY)
+    plat.input.push({ kind: "mouseMove", x: 100, y: 60, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseWheel", deltaX: 0, deltaY: -2 });
+    game.frame(1 / 60);
+
+    expect(sc.scrollY).toBe(50);
+    expect(game.world.get(items[0]!, ComputedLayout)!.y).toBe(-30);
+    expect(scrollEvents.length).toBe(1);
+    expect(scrollEvents[0]!.scrollY).toBe(50);
+
+    // Scrollbar drag on right edge (x = 215, inside [210..220]) to bottom -> scrollY clamps to 100
+    plat.input.push({ kind: "mouseMove", x: 215, y: 115, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    expect(sc.scrollY).toBeCloseTo(100, 1);
+
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+
+    // Content drag-to-scroll upward (drag pointer down by +40px -> scrollY decreases by 40)
+    plat.input.push({ kind: "mouseMove", x: 80, y: 40, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "mouseMove", x: 80, y: 80, deltaX: 0, deltaY: 40 });
+    game.frame(1 / 60);
+    expect(sc.scrollY).toBeCloseTo(60, 1);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+
+    // Scrollbar quads were emitted in UI batches
+    const solidBatch = backend.lastPacket!.uiBatches.find(b => b.textureId === 0);
+    expect(solidBatch).toBeDefined();
+    expect(solidBatch!.vertices.length).toBeGreaterThan(24 * 6);
+  });
+
+  it("supports UiTextInput with SDL3 text input, caret/selection, clipboard, maxLength, password, and submit (#39)", () => {
+    const changedLog: string[] = [];
+    const submittedLog: string[] = [];
+    const clicks: number[] = [];
+    const backend = new HeadlessRenderBackend();
+    const game = createGame()
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
+      .insertResource(RenderBackendResource, backend)
+      .use(RenderFeature)
+      .use(UiFeature)
+      .addSystem(
+        Update,
+        system(
+          {
+            onChange: read(UiTextChanged),
+            onSubmit: read(UiTextSubmitted),
+            onClick: read(Click)
+          },
+          ({ onChange, onSubmit, onClick }) => {
+            for(const e of onChange.read()) changedLog.push(e.value);
+            for(const e of onSubmit.read()) submittedLog.push(e.value);
+            for(const e of onClick.read()) clicks.push(e.entity);
+          }
+        )
+      );
+
+    game.start();
+    const plat = game.world.getResource(PlatformResource)!;
+
+    const field = game.world.spawn(
+      UiNode({ left: 10, top: 10, width: 220, height: 34, padding: uiEdges(6, 8) }),
+      UiTextInput({ placeholder: "Enter name...", maxLength: 16, fontSize: 16 }),
+      BackgroundColor({ color: Color.srgb(0.12, 0.14, 0.18, 1) })
+    );
+    const secretField = game.world.spawn(
+      UiNode({ left: 10, top: 60, width: 220, height: 34, padding: uiEdges(6, 8) }),
+      UiTextInput({ value: "secret", password: true, fontSize: 16 }),
+      BackgroundColor({ color: Color.srgb(0.12, 0.14, 0.18, 1) })
+    );
+
+    game.frame(1 / 60);
+    expect(game.world.getResource(TextInput)!.enabled).toBe(false);
+
+    // Click to focus field -> TextInput.enabled turns true
+    plat.input.push({ kind: "mouseMove", x: 50, y: 25, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+
+    expect(game.world.getResource(UiFocusState)!.focused).toBe(field);
+    expect(game.world.getResource(TextInput)!.enabled).toBe(true);
+
+    // Type text via SDL3 textInput event
+    plat.input.push({ kind: "textInput", text: "Hello World" });
+    game.frame(1 / 60);
+    const inp = game.world.get(field, UiTextInput)!;
+    expect(inp.value).toBe("Hello World");
+    expect(inp.caretIndex).toBe(11);
+    expect(changedLog[changedLog.length - 1]).toBe("Hello World");
+
+    // Backspace deletes last char
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.Backspace, keyCode: "Backspace" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.Backspace, keyCode: "Backspace" });
+    game.frame(1 / 60);
+    expect(inp.value).toBe("Hello Worl");
+
+    // Select all (Ctrl+A) and Copy (Ctrl+C)
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.ControlLeft, keyCode: "Control" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyA, keyCode: "a" });
+    game.frame(1 / 60);
+    expect(inp.selectionStart).toBe(0);
+    expect(inp.caretIndex).toBe(10);
+
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyA, keyCode: "a" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyC, keyCode: "c" });
+    game.frame(1 / 60);
+    expect(plat.getClipboardText?.()).toBe("Hello Worl");
+
+    // Cut (Ctrl+X) clears text and keeps clipboard
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyC, keyCode: "c" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyX, keyCode: "x" });
+    game.frame(1 / 60);
+    expect(inp.value).toBe("");
+
+    // Paste (Ctrl+V) twice -> clamped to maxLength (16)
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyX, keyCode: "x" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyV, keyCode: "v" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyV, keyCode: "v" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyV, keyCode: "v" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyV, keyCode: "v" });
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.ControlLeft, keyCode: "Control" });
+    game.frame(1 / 60);
+    expect(inp.value).toBe("Hello WorlHello ");
+    expect(inp.value.length).toBe(16);
+
+    // Space does NOT emit Click, Enter emits UiTextSubmitted
+    clicks.length = 0;
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.Space, keyCode: " " });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.Enter, keyCode: "Enter" });
+    game.frame(1 / 60);
+    expect(clicks.length).toBe(0);
+    expect(submittedLog).toEqual(["Hello WorlHello "]);
+
+    // Password field blocks Ctrl+C copy
+    plat.setClipboardText?.("original");
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.Space, keyCode: " " });
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.Enter, keyCode: "Enter" });
+    plat.input.push({ kind: "mouseMove", x: 50, y: 75, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.ControlLeft, keyCode: "Control" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyA, keyCode: "a" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyA, keyCode: "a" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.KeyC, keyCode: "c" });
+    game.frame(1 / 60);
+    expect(game.world.getResource(UiFocusState)!.focused).toBe(secretField);
+    expect(plat.getClipboardText?.()).toBe("original");
+
+    // Click empty space -> blur disables TextInput.enabled
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.KeyC, keyCode: "c" });
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.ControlLeft, keyCode: "Control" });
+    plat.input.push({ kind: "mouseMove", x: 500, y: 500, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    expect(game.world.getResource(UiFocusState)!.focused).toBeNull();
+    expect(game.world.getResource(TextInput)!.enabled).toBe(false);
+  });
+
+  it("supports UiSlider, UiCheckbox, UiToggle, and UiProgressBar interactions and rendering (#39)", () => {
+    const sliderLog: number[] = [];
+    const toggleLog: Array<{ entity: number, checked: boolean }> = [];
+    const backend = new HeadlessRenderBackend();
+    const game = createGame()
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
+      .insertResource(RenderBackendResource, backend)
+      .use(RenderFeature)
+      .use(UiFeature)
+      .addSystem(
+        Update,
+        system(
+          { onVal: read(UiValueChanged), onTog: read(UiToggleChanged) },
+          ({ onVal, onTog }) => {
+            for(const e of onVal.read()) sliderLog.push(e.value);
+            for(const e of onTog.read()) toggleLog.push({ entity: e.entity, checked: e.checked });
+          }
+        )
+      );
+
+    game.start();
+    const plat = game.world.getResource(PlatformResource)!;
+
+    // Horizontal slider: x=20..220 (w=200), thumbSize=20 -> track x=30..210 (usable=180)
+    const slider = game.world.spawn(
+      UiNode({ left: 20, top: 20, width: 200, height: 24 }),
+      UiSlider({ value: 0, min: 0, max: 100, step: 10, thumbSize: 20 })
+    );
+    const checkbox = game.world.spawn(
+      UiNode({ left: 20, top: 60, width: 140, height: 24 }),
+      UiCheckbox({ checked: false, boxSize: 18 }),
+      UiText({ text: "Mute", fontSize: 14, color: Color.white() })
+    );
+    const toggle = game.world.spawn(
+      UiNode({ left: 20, top: 100, width: 140, height: 24 }),
+      UiToggle({ checked: true, trackWidth: 38, trackHeight: 20 }),
+      UiText({ text: "VSync", fontSize: 14, color: Color.white() })
+    );
+    const progress = game.world.spawn(
+      UiNode({ left: 20, top: 140, width: 200, height: 16 }),
+      UiProgressBar({ value: 0.75, min: 0, max: 1, direction: "left-to-right" })
+    );
+
+    game.frame(1 / 60);
+
+    // Click at midpoint of slider track (x = 120 -> t = 90/180 = 0.5 -> value = 50)
+    plat.input.push({ kind: "mouseMove", x: 120, y: 32, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    expect(game.world.get(slider, UiSlider)!.value).toBe(50);
+
+    // Drag to right end (x = 210 -> value = 100)
+    plat.input.push({ kind: "mouseMove", x: 210, y: 32, deltaX: 90, deltaY: 0 });
+    game.frame(1 / 60);
+    expect(game.world.get(slider, UiSlider)!.value).toBe(100);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+
+    // Keyboard ArrowLeft steps down by 10 -> 90
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.ArrowLeft, keyCode: "ArrowLeft" });
+    game.frame(1 / 60);
+    expect(game.world.get(slider, UiSlider)!.value).toBe(90);
+    expect(sliderLog).toEqual([50, 100, 90]);
+
+    // Click checkbox -> toggles false -> true
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.ArrowLeft, keyCode: "ArrowLeft" });
+    plat.input.push({ kind: "mouseMove", x: 30, y: 72, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+    expect(game.world.get(checkbox, UiCheckbox)!.checked).toBe(true);
+
+    // Click toggle -> toggles true -> false
+    plat.input.push({ kind: "mouseMove", x: 35, y: 112, deltaX: 0, deltaY: 0 });
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    game.frame(1 / 60);
+    expect(game.world.get(toggle, UiToggle)!.checked).toBe(false);
+    expect(toggleLog).toEqual([
+      { entity: checkbox, checked: true },
+      { entity: toggle, checked: false }
+    ]);
+
+    // Progress bar renders track + fill quads (75% of 200 = 150px wide)
+    const pLayout = game.world.get(progress, ComputedLayout)!;
+    expect(pLayout.width).toBe(200);
+    const solidVerts = backend.lastPacket!.uiBatches
+      .filter(b => b.textureId === 0)
+      .flatMap(b => Array.from(b.vertices));
+    // Verify a quad with x=20..170 (width 150) at y=140..156 exists (6 verts * 8 floats = 48 floats per quad)
+    let foundFillQuad = false;
+    for(let i = 0; i + 47 < solidVerts.length; i += 48) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity;
+      for(let v = 0; v < 6; v++) {
+        const vx = solidVerts[i + v * 8]!;
+        const vy = solidVerts[i + v * 8 + 1]!;
+        if(vx < minX) minX = vx;
+        if(vx > maxX) maxX = vx;
+        if(vy < minY) minY = vy;
+      }
+      if(Math.abs(minX - 20) < 0.5 && Math.abs(maxX - 170) < 0.5 && Math.abs(minY - 140) < 0.5) {
+        foundFillQuad = true;
+        break;
+      }
+    }
+    expect(foundFillQuad).toBe(true);
+  });
+
+  it("applies customizable hover/pressed/focused/disabled styles and UiTheme focus rings (#39)", () => {
+    const backend = new HeadlessRenderBackend();
+    const game = createGame()
+      .use(TransformFeature)
+      .use(AssetFeature)
+      .use(InputFeature)
+      .insertResource(RenderBackendResource, backend)
+      .use(RenderFeature)
+      .use(UiFeature);
+
+    game.start();
+    const plat = game.world.getResource(PlatformResource)!;
+    const theme = game.world.getResource(UiTheme)!;
+    (theme as { focusRingColor: Color, focusRingWidth: number }).focusRingColor = Color.srgb(1, 0.2, 0.4, 1);
+    (theme as { focusRingWidth: number }).focusRingWidth = 4;
+
+    const btn = game.world.spawn(
+      UiNode({ left: 40, top: 40, width: 120, height: 40 }),
+      Interaction({ focusable: true }),
+      BackgroundColor({ color: Color.srgb(0.2, 0.2, 0.2, 1) }),
+      UiInteractiveStyle({
+        hoverBackground: Color.srgb(0.3, 0.8, 0.3, 1),
+        pressedBackground: Color.srgb(0.9, 0.4, 0.1, 1),
+        focusRingColor: Color.srgb(0.95, 0.85, 0.1, 1),
+        focusRingWidth: 3
+      })
+    );
+    const noRingBtn = game.world.spawn(
+      UiNode({ left: 200, top: 40, width: 120, height: 40 }),
+      Interaction({ focusable: true }),
+      BackgroundColor({ color: Color.srgb(0.2, 0.2, 0.2, 1) }),
+      UiInteractiveStyle({ focusRingWidth: 0 })
+    );
+    const disabledBtn = game.world.spawn(
+      UiNode({ left: 360, top: 40, width: 120, height: 40 }),
+      Interaction({ focusable: true, disabled: true }),
+      BackgroundColor({ color: Color.srgb(0.2, 0.2, 0.2, 1) }),
+      UiInteractiveStyle({ disabledBackground: Color.srgb(0.1, 0.1, 0.1, 0.5) })
+    );
+
+    game.frame(1 / 60);
+
+    function findQuadColorsNear(targetX: number, targetY: number): Array<[number, number, number, number]> {
+      const out: Array<[number, number, number, number]> = [];
+      for(const b of backend.lastPacket!.uiBatches) {
+        if(b.textureId !== 0) continue;
+        const v = b.vertices;
+        for(let i = 0; i + 47 < v.length; i += 48) {
+          const x0 = v[i]!;
+          const y0 = v[i + 1]!;
+          if(Math.abs(x0 - targetX) < 1 && Math.abs(y0 - targetY) < 1) {
+            out.push([v[i + 4]!, v[i + 5]!, v[i + 6]!, v[i + 7]!]);
+          }
+        }
+      }
+      return out;
+    }
+
+    // Disabled button uses disabledBackground immediately
+    const disabledColors = findQuadColorsNear(360, 40);
+    expect(disabledColors.length).toBeGreaterThan(0);
+    expect(disabledColors[0]![0]).toBeCloseTo(Color.srgb(0.1, 0.1, 0.1, 0.5).r, 3);
+    expect(disabledColors[0]![3]).toBeCloseTo(0.5, 3);
+
+    // Hover btn -> hoverBackground (0.3, 0.8, 0.3)
+    plat.input.push({ kind: "mouseMove", x: 80, y: 60, deltaX: 0, deltaY: 0 });
+    game.frame(1 / 60);
+    const hoverColors = findQuadColorsNear(40, 40);
+    expect(hoverColors[0]![1]).toBeCloseTo(Color.srgb(0.3, 0.8, 0.3, 1).g, 3);
+
+    // Press btn -> pressedBackground (0.9, 0.4, 0.1) AND custom 3px yellow focus ring at (40-3, 40-3) = (37, 37)
+    plat.input.push({ kind: "mouseButtonDown", button: "left" });
+    game.frame(1 / 60);
+    const pressColors = findQuadColorsNear(40, 40);
+    expect(pressColors[0]![0]).toBeCloseTo(Color.srgb(0.9, 0.4, 0.1, 1).r, 3);
+    const ringColors = findQuadColorsNear(37, 37);
+    expect(ringColors.length).toBe(1);
+    expect(ringColors[0]![0]).toBeCloseTo(Color.srgb(0.95, 0.85, 0.1, 1).r, 3);
+    expect(ringColors[0]![1]).toBeCloseTo(Color.srgb(0.95, 0.85, 0.1, 1).g, 3);
+
+    // Tab moves focus to noRingBtn (skipping disabledBtn) and emits NO focus ring (focusRingWidth: 0)
+    plat.input.push({ kind: "mouseButtonUp", button: "left" });
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.Tab, keyCode: "Tab" });
+    game.frame(1 / 60);
+    expect(game.world.getResource(UiFocusState)!.focused).toBe(noRingBtn);
+    expect(findQuadColorsNear(196, 36).length).toBe(0);
+
+    // Tab again wraps back to btn, never focusing disabledBtn
+    plat.input.push({ kind: "keyUp", scanCode: ScanCode.Tab, keyCode: "Tab" });
+    game.frame(1 / 60);
+    plat.input.push({ kind: "keyDown", scanCode: ScanCode.Tab, keyCode: "Tab" });
+    game.frame(1 / 60);
+    expect(game.world.getResource(UiFocusState)!.focused).toBe(btn);
+    expect(game.world.get(disabledBtn, Interaction)!.focused).toBe(false);
   });
 });

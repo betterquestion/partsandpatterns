@@ -540,6 +540,8 @@ export interface NativeHostGlobal {
   getCursorMode?(): CursorModeValue,
   rumbleGamepad?(gamepadId: number, lowFrequency: number, highFrequency: number, durationMs: number): boolean,
   setTextInputEnabled?(enabled: boolean): boolean,
+  getClipboardText?(): string,
+  setClipboardText?(text: string): boolean,
   sumFloat32Buffer(buf: Float32Array): number
 }
 
