@@ -200,9 +200,13 @@ function matchesRowFilter(
   }
 }
 
+interface ChunkEntities extends Float64Array {
+  readonly [index: number]: Entity
+}
+
 export interface QueryChunk {
   readonly count: number,
-  readonly entities: Float64Array,
+  readonly entities: ChunkEntities,
   readonly columns: Record<string, Record<string, ColumnStorage> | undefined>
 }
 
@@ -421,6 +425,7 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
     }
     const archetypes = this.getMatchingArchetypes();
     const parsedTerms = this.descriptor.parsedTerms;
+    const world = this.world;
     return (function* () {
       for(let a = 0; a < archetypes.length; a++) {
         const arch = archetypes[a]!;
@@ -428,6 +433,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
         const columns: Record<string, Record<string, ColumnStorage> | undefined> = {};
         for(const term of parsedTerms) {
           if(term.def.__kind === "struct" && arch.has(term.def.id)) {
+            // Raw column writes bypass cursor setters. Mark only the live rows we lend out.
+            if(term.mutable) arch.changedTicks.get(term.def.id)!.fill(world.changeTick, 0, arch.count);
             columns[term.key] = arch.columns.get(term.def.id);
           } else {
             columns[term.key] = undefined;
@@ -435,7 +442,7 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<[Entit
         }
         yield {
           count: arch.count,
-          entities: arch.entities.subarray(0, arch.count),
+          entities: arch.entities.subarray(0, arch.count) as ChunkEntities,
           columns
         };
       }

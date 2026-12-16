@@ -24,6 +24,27 @@ import { Color, Mat4, Quat } from "../src/math/index.ts";
 import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
 
 describe("partsandpatterns/ecs", () => {
+  it("marks only yielded mutable chunk columns changed", () => {
+    const world = new World();
+    const Value = Component.Struct("ChunkValue", { n: f32(0) });
+    const Other = Component.Struct("Other", { n: f32(0) });
+    const a = world.spawn(Value());
+    const b = world.spawn(Value(), Other());
+    const values = world.query(query({ v: Value }).where(changed(Value)));
+    const others = world.query(query({ o: Other }).where(changed(Other)));
+    values._setLastRunTick(world.changeTick);
+    others._setLastRunTick(world.changeTick);
+    world.advanceTick();
+    const chunks = world.query(query({ v: mut(Value), o: optional(Other) })).chunks();
+    const first = chunks.next().value!;
+    expect(values.count()).toBe(1);
+    expect(values.get(first.entities[0]!)).toBeDefined();
+    chunks.next();
+    expect(values.get(a)).toBeDefined();
+    expect(values.get(b)).toBeDefined();
+    expect(others.count()).toBe(0);
+  });
+
   it("looks up filtered entities without rebinding active iterators and tracks migrated writes", () => {
     const world = new World();
     const Value = Component.Struct("LookupValue", { n: f32(0) });

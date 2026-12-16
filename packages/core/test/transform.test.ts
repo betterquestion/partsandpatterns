@@ -5,6 +5,27 @@ import { Quat, Vec3 } from "../src/math/index.ts";
 import { ChildOf, GlobalTransform, Transform, TransformFeature, TransformStats } from "../src/transform/index.ts";
 
 describe("partsandpatterns/transform", () => {
+  it("propagates bulk writes on successive frames and resolves chunk entities in a system", () => {
+    const game = createGame({ mode: "test" })
+      .use(TransformFeature)
+      .addSystem(Update, system({ movers: query({ t: mut(Transform) }) }, ({ movers }) => {
+        for(const chunk of movers.chunks()) {
+          const positions = chunk.columns.t!.position as Float32Array;
+          for(let i = 0; i < chunk.count; i++) {
+            positions[i * 3] = positions[i * 3]! + 1;
+            expect(movers.get(chunk.entities[i]!)!.t.position.x).toBe(positions[i * 3]!);
+          }
+        }
+      }))
+      .start();
+    const a = game.world.spawn(Transform());
+    const b = game.world.spawn(Transform.fromXYZ(10, 0, 0));
+    game.frame(0.016);
+    game.frame(0.016);
+    expect(game.world.get(a, GlobalTransform)!.matrix.toMat4().transformPoint([0, 0, 0]).x).toBe(2);
+    expect(game.world.get(b, GlobalTransform)!.matrix.toMat4().transformPoint([0, 0, 0]).x).toBe(12);
+  });
+
   it("propagates parent-child hierarchies into GlobalTransform and skips static subtrees", () => {
     const Mover = Component.Tag("Mover");
 
