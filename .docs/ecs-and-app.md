@@ -51,7 +51,8 @@ export const Mesh3D = Component.Struct(
 - **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`).
 - **Iteration modes:**
   - Row cursor iteration (`for (const [entity, { pose, vel }] of movers)`) for ergonomic gameplay loops with zero per-row heap allocation.
-  - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff.
+  - `movers.get(entity)` looks up an entity directly and returns `undefined` for stale handles or rows that fail the query filters. The borrowed row is valid until the next lookup or structural change. Iteration uses a separate cursor.
+  - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff. Each `chunk.entities[i]` is an `Entity`. Yielding a chunk marks every live row of each present `mut(...)` column changed because raw writes bypass setters. Use read-only terms for inspection.
   - Convenience helpers: `first()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
 - **Deferred structural edits (`Commands`):** Spawning, despawning, adding, or removing components during query iteration is queued through `Commands` (`commands.spawn(...)`, `commands.despawn(entity)`, `commands.add(...)`, `commands.remove(...)`) and flushed automatically between systems—never mutating archetype tables mid-iteration.
 
