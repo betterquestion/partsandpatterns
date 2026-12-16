@@ -119,3 +119,52 @@ export { Shader, StorageBuffer, ComputePass, type ShaderData, type CustomMateria
 export { CustomMaterial } from "./material.ts";
 export { RenderFeature } from "./feature.ts";
 export { bakeEnvironment, type EnvironmentSampler } from "./environment.ts";
+export {
+  AtlasSprite,
+  createGridSpriteAtlas,
+  createSpriteAtlas,
+  getAtlasRegion,
+  parseSpriteAtlasJson,
+  SpriteAtlas,
+  type CreateSpriteAtlasOptions,
+  type GridSpriteAtlasOptions,
+  type SpriteAtlasData,
+  type SpriteAtlasRegion,
+  type SpriteAtlasRegionInput
+} from "./atlas.ts";
+export {
+  buildTilemapChunkMeshes,
+  createTilemap,
+  generateTilemapColliderRects,
+  getTile,
+  setTile,
+  TILE_EMPTY,
+  TILE_FLIP_H,
+  TILE_FLIP_V,
+  TILE_ID_MASK,
+  Tilemap,
+  Tilemap2D,
+  type BuildTilemapChunkOptions,
+  type CreateTilemapOptions,
+  type GenerateTilemapCollidersOptions,
+  type TilemapChunkMesh,
+  type TilemapColliderRect,
+  type TilemapData,
+  type TilemapLayerData,
+  type TilemapLayerInput
+} from "./tilemap.ts";
+export {
+  ParticleEmitter,
+  ParticlePool,
+  ParticleStats,
+  sampleColorCurve,
+  sampleNumberCurve,
+  type ParticleBillboardMode,
+  type ParticleBurst,
+  type ParticleEmissionShape,
+  type ParticleEmitterSnapshot,
+  type ParticleKeyframe,
+  type ParticleSimulationSpace,
+  type ParticleSpaceMode,
+  type ParticleStatsData
+} from "./particles.ts";

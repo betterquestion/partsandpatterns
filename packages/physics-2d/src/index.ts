@@ -9,11 +9,16 @@ import {
   type Game
 } from "partsandpatterns/app";
 import { Gizmos } from "partsandpatterns/diagnostics";
-import { bool, Component, defineResource, f32, managed, mut, not, query, u32, vec2, type Entity } from "partsandpatterns/ecs";
+import { bool, Component, defineResource, f32, managed, mut, not, query, u32, vec2, type Entity, type World } from "partsandpatterns/ecs";
 import { Color, Quat, Vec2, Vec3 } from "partsandpatterns/math";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
+import {
+  generateTilemapColliderRects,
+  type GenerateTilemapCollidersOptions,
+  type TilemapData
+} from "partsandpatterns/render";
 import { FixedTime } from "partsandpatterns/time";
-import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { ChildOf, Transform, TransformFeature } from "partsandpatterns/transform";
 import {
   bindCreatedBodyHandles,
   createScratchEntityLocation,
@@ -1671,4 +1676,53 @@ export class Physics2DFeature extends Feature {
       .addSystem(Update, interpolateTransforms)
       .addSystem(Update, debugDraw2D.after(interpolateTransforms));
   }
+}
+
+export interface SpawnTilemapColliders2DOptions extends GenerateTilemapCollidersOptions {
+  /** Base world offset if not attaching to a parent tilemapEntity with Transform. */
+  readonly offsetX?: number,
+  readonly offsetY?: number,
+  readonly friction?: number,
+  readonly restitution?: number,
+  readonly isSensor?: boolean
+}
+
+/**
+ * Generates greedy-merged static 2D box colliders from a TilemapData and spawns them
+ * as standalone static Collider2D entities (optionally parented to `tilemapEntity`).
+ * Returns the list of spawned collider entities.
+ */
+export function spawnTilemapColliders2D(
+  world: World,
+  tilemap: TilemapData,
+  tilemapEntity?: Entity | null,
+  options: SpawnTilemapColliders2DOptions = {}
+): Entity[] {
+  const rects = generateTilemapColliderRects(tilemap, options);
+  if(rects.length === 0) return [];
+
+  const baseX = (options.offsetX ?? 0) + (tilemapEntity != null ? (world.get(tilemapEntity, Transform)?.position.x ?? 0) : 0);
+  const baseY = (options.offsetY ?? 0) + (tilemapEntity != null ? (world.get(tilemapEntity, Transform)?.position.y ?? 0) : 0);
+  const spawned: Entity[] = [];
+
+  for(let i = 0; i < rects.length; i++) {
+    const r = rects[i]!;
+    const components = [
+      Transform({ position: new Vec3(baseX + r.centerX, baseY + r.centerY, 0) }),
+      Collider2D({
+        shape: "box",
+        p0: r.halfWidth,
+        p1: r.halfHeight
+      }),
+      ...(options.friction !== undefined ? [Friction2D({ value: options.friction })] : []),
+      ...(options.restitution !== undefined ? [Restitution2D({ value: options.restitution })] : []),
+      ...(options.isSensor ? [Sensor2D()] : [])
+    ];
+    const ent = tilemapEntity != null
+      ? world.spawn(ChildOf(tilemapEntity), ...components)
+      : world.spawn(...components);
+    spawned.push(ent);
+  }
+
+  return spawned;
 }

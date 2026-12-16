@@ -5,6 +5,7 @@ import { createGame, FixedUpdate, PostUpdate, read, Startup, system, Update } fr
 import { changed, Commands, mut, query, type Entity } from "partsandpatterns/ecs";
 import { DiagnosticsFeature, Gizmos } from "partsandpatterns/diagnostics";
 import { Quat, Vec2, Vec3 } from "partsandpatterns/math";
+import { createTilemap, TILE_EMPTY } from "partsandpatterns/render";
 import { Transform, TransformFeature } from "partsandpatterns/transform";
 import { runNativePhysicsScript } from "../../physics-shared/test/native-runner.ts";
 import {
@@ -19,7 +20,8 @@ import {
   Sensor2D,
   SensorEntered2D,
   SensorExited2D,
-  SpatialQuery2D
+  SpatialQuery2D,
+  spawnTilemapColliders2D
 } from "../src/index.ts";
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -1581,5 +1583,43 @@ console.log(JSON.stringify({
     expect(native.moverGrounded).toBe(true);
     expect(native.moverY).toBeGreaterThan(0.9);
     expect(native.debugSegments).toBeGreaterThan(20);
+  });
+
+  it("generates greedy compound static colliders from a 2D TilemapData (#40)", () => {
+    const game = createGame()
+      .use(TransformFeature)
+      .use(new Physics2DFeature({ gravity: [0, -20] }));
+    game.start();
+
+    // 6x3 tilemap: bottom row (y=0..1) solid floor, left wall (x=0..1, y=1..3)
+    const tiles = new Int32Array(6 * 3).fill(TILE_EMPTY);
+    for(let x = 0; x < 6; x++) tiles[2 * 6 + x] = 1;
+    tiles[0] = 1;
+    tiles[6] = 1;
+
+    const tm = createTilemap({
+      width: 6,
+      height: 3,
+      tileWidth: 1,
+      tileHeight: 1,
+      layers: [{ name: "ground", tiles, solid: true }]
+    });
+
+    const colliderEnts = spawnTilemapColliders2D(game.world, tm);
+    // Greedy merging collapses 8 solid tiles into exactly 2 static box colliders
+    expect(colliderEnts.length).toBe(2);
+
+    // Drop a dynamic 1x1 box from (3, 4) -> should land on tilemap floor top (y=1) with center at y=1.5
+    const box = game.world.spawn(
+      Transform({ position: new Vec3(3, 4, 0) }),
+      RigidBody2D({ type: "dynamic" }),
+      Collider2D({ shape: "box", p0: 0.5, p1: 0.5 })
+    );
+
+    for(let i = 0; i < 90; i++) game.frame(1 / 60);
+
+    const landedY = game.world.get(box, Transform)!.position.y;
+    expect(landedY).toBeGreaterThan(1.35);
+    expect(landedY).toBeLessThan(1.7);
   });
 });

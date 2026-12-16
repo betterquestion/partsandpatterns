@@ -6,7 +6,9 @@ import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/ind
 import { mut, optional, query, type Entity, type Handle, type World } from "../ecs/index.ts";
 import { Color, Frustum, Mat4, Vec2, Vec3, Vec4 } from "../math/index.ts";
 import { getNativeHostGlobal, PlatformResource } from "../platform/index.ts";
+import { Time } from "../time/index.ts";
 import { ChildOf, GlobalTransform, TransformFeature, TransformPropagateSet } from "../transform/index.ts";
+import { AtlasSprite, getAtlasRegion, parseSpriteAtlasJson, SpriteAtlas, type SpriteAtlasData } from "./atlas.ts";
 import {
   AmbientLight,
   Bloom,
@@ -54,9 +56,23 @@ import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
 import { Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
 import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 import {
+  ParticleEmitter,
+  ParticlePool,
+  ParticleStats,
+  type ParticleEmitterSnapshot
+} from "./particles.ts";
+import {
+  buildTilemapChunkMeshes,
+  Tilemap,
+  Tilemap2D,
+  type TilemapChunkMesh,
+  type TilemapData
+} from "./tilemap.ts";
+import {
   GltfScene,
   loadGltfMeshAsset,
   loadGltfSceneAsset,
+  resolveGltfRelativeUri,
   SceneRoot,
   spawnGltfSceneChildren,
   type GltfSceneData
@@ -75,6 +91,20 @@ export class RenderFeature extends Feature {
     assets.ensureStore(Material);
     const textureStore = assets.ensureStore(Texture);
     assets.ensureStore(GltfScene);
+    assets.ensureStore(SpriteAtlas);
+    assets.ensureStore(Tilemap);
+
+    assets.registerLoader(SpriteAtlas, async (path, fs) => {
+      const { filePath } = parseAssetPath(path);
+      const rawText = await fs.readAssetText(filePath);
+      const parsed = JSON.parse(rawText) as { meta?: { image?: string } };
+      let textureHandle = 0 as Handle<TextureData>;
+      if(parsed.meta?.image) {
+        const imgPath = resolveGltfRelativeUri(filePath, parsed.meta.image);
+        textureHandle = assets.load(Texture, imgPath);
+      }
+      return parseSpriteAtlasJson(rawText, textureHandle);
+    });
 
     // Register native SDL3_image Texture loader when running inside the native host
     assets.registerLoader(Texture, async (path, fs) => {
@@ -98,6 +128,9 @@ export class RenderFeature extends Feature {
     }
     if(!game.world.hasResource(RenderStats)) {
       game.insertResource(RenderStats);
+    }
+    if(!game.world.hasResource(ParticleStats)) {
+      game.insertResource(ParticleStats);
     }
     if(!game.world.hasResource(RenderBackendResource)) {
       game.insertResource(RenderBackendResource, createDefaultRenderBackend());
@@ -285,6 +318,150 @@ export class RenderFeature extends Feature {
       (backend, handle, data) => backend.uploadStorage?.(handle, data),
       (backend, handle) => backend.deleteStorage?.(handle)
     );
+    // Sync AtlasSprite -> Sprite (texture + uvRect) in PostUpdate
+    game.addSystem(
+      PostUpdate,
+      system(
+        {
+          atlases: Assets(SpriteAtlas),
+          atlasSprites: query({ atlasSprite: AtlasSprite, sprite: mut(Sprite) })
+        },
+        ({ atlases, atlasSprites }) => {
+          for(const [, { atlasSprite, sprite }] of atlasSprites) {
+            const atlas = atlases.get(atlasSprite.atlas);
+            if(!atlas) continue;
+            const region = getAtlasRegion(atlas, atlasSprite.region);
+            if(!region) continue;
+            if(sprite.texture !== atlas.texture) {
+              sprite.texture = atlas.texture;
+            }
+            const uv = region.uvRect;
+            if(
+              sprite.uvRect.x !== uv.x ||
+              sprite.uvRect.y !== uv.y ||
+              sprite.uvRect.z !== uv.z ||
+              sprite.uvRect.w !== uv.w
+            ) {
+              sprite.uvRect.set(uv.x, uv.y, uv.z, uv.w);
+            }
+          }
+        }
+      ).named("RenderFeature::syncAtlasSprites")
+    );
+
+    // Particle simulation state & PostUpdate simulation system (after TransformPropagateSet)
+    const particlePools = new Map<Entity, ParticlePool>();
+    const activeParticleSnapshots = new Map<Entity, { readonly snapshot: ParticleEmitterSnapshot, readonly visible: boolean }>();
+
+    game.addSystem(
+      PostUpdate,
+      system(
+        {
+          time: Time,
+          pStats: mut(ParticleStats),
+          emitters: query({ em: mut(ParticleEmitter), gt: GlobalTransform, vis: InheritedVisibility })
+        },
+        ({ time, pStats, emitters }) => {
+          const dt = time.delta;
+          activeParticleSnapshots.clear();
+          const liveEntities = new Set<Entity>();
+          let totalParticles = 0;
+
+          for(const [entity, { em, gt, vis }] of emitters) {
+            liveEntities.add(entity);
+            let pool = particlePools.get(entity);
+            if(!pool) {
+              const seed = em.seed !== 0 ? em.seed : (((entity as number) * 2654435761) >>> 0);
+              pool = new ParticlePool(em.maxParticles, seed);
+              particlePools.set(entity, pool);
+            }
+
+            const snap: ParticleEmitterSnapshot = {
+              mode: em.mode,
+              simulationSpace: em.simulationSpace,
+              billboard: em.billboard,
+              playing: em.playing,
+              loop: em.loop,
+              duration: em.duration,
+              maxParticles: em.maxParticles,
+              rate: em.rate,
+              bursts: em.bursts,
+              pendingBurst: em.pendingBurst,
+              lifetimeMin: em.lifetimeMin,
+              lifetimeMax: em.lifetimeMax,
+              speedMin: em.speedMin,
+              speedMax: em.speedMax,
+              sizeMin: em.sizeMin,
+              sizeMax: em.sizeMax,
+              rotationMin: em.rotationMin,
+              rotationMax: em.rotationMax,
+              angularVelocityMin: em.angularVelocityMin,
+              angularVelocityMax: em.angularVelocityMax,
+              shape: em.shape,
+              gravityX: em.gravity.x,
+              gravityY: em.gravity.y,
+              gravityZ: em.gravity.z,
+              drag: em.drag,
+              startColor: em.startColor.toColor(),
+              endColor: em.endColor.toColor(),
+              colorOverLifetime: em.colorOverLifetime,
+              sizeOverLifetime: em.sizeOverLifetime,
+              texture: em.texture,
+              uvRect: new Vec4(em.uvRect.x, em.uvRect.y, em.uvRect.z, em.uvRect.w),
+              seed: em.seed,
+              worldMatrix: gt.matrix.toMat4(),
+              layers: readRenderLayers(entity, DEFAULT_ENTITY_LAYERS)
+            };
+
+            if(em.pendingBurst !== 0) {
+              em.pendingBurst = 0;
+            }
+            pool.step(snap, dt);
+            totalParticles += pool.count;
+            activeParticleSnapshots.set(entity, { snapshot: snap, visible: vis.visible });
+          }
+
+          if(particlePools.size > liveEntities.size) {
+            for(const key of particlePools.keys()) {
+              if(!liveEntities.has(key)) particlePools.delete(key);
+            }
+          }
+
+          pStats.activeEmitters = liveEntities.size;
+          pStats.activeParticles = totalParticles;
+        }
+      ).after(TransformPropagateSet).named("RenderFeature::simulateParticles")
+    );
+
+    // Tilemap chunk mesh cache (per entity)
+    const TILEMAP_MESH_ID_BASE = 0xd0000001;
+    let nextTilemapMeshId = TILEMAP_MESH_ID_BASE;
+    let tilemapBackend: RenderBackend | null = null;
+    interface CachedTilemapEntry {
+      tilemapHandle: Handle<TilemapData>,
+      version: number,
+      atlasHandle: Handle<SpriteAtlasData>,
+      originYUp: boolean,
+      chunks: Array<{ readonly meshHandle: Handle<MeshData>, readonly chunk: TilemapChunkMesh }>
+    }
+    const tilemapCache = new Map<Entity, CachedTilemapEntry>();
+
+    function releaseTilemapEntry(backend: RenderBackend | null, entry: CachedTilemapEntry): void {
+      if(!backend?.deleteMesh) return;
+      for(let i = 0; i < entry.chunks.length; i++) {
+        backend.deleteMesh(entry.chunks[i]!.meshHandle);
+      }
+    }
+
+    game.onDestroy(() => {
+      for(const entry of tilemapCache.values()) {
+        releaseTilemapEntry(tilemapBackend, entry);
+      }
+      tilemapCache.clear();
+      particlePools.clear();
+      activeParticleSnapshots.clear();
+    });
+
     game.onDestroy(() => shaders.destroy());
     game.onDestroy(() => storage.destroy());
     game.onDestroy(() => meshUploads.destroy());
@@ -361,6 +538,8 @@ export class RenderFeature extends Feature {
           meshes: Assets(Mesh),
           materials: Assets(Material),
           textures: Assets(Texture),
+          atlases: Assets(SpriteAtlas),
+          tilemaps: Assets(Tilemap),
           ambient: AmbientLight,
           backend: RenderBackendResource,
           renderGraph: RenderGraphResource,
@@ -370,6 +549,7 @@ export class RenderFeature extends Feature {
           cameras3d: query({ cam: Camera3D, gt: GlobalTransform }),
           cameras2d: query({ cam: Camera2D, gt: GlobalTransform }),
           meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers), skin: optional(Skin) }),
+          tilemapEntities: query({ tm: Tilemap2D, gt: GlobalTransform, vis: InheritedVisibility }),
           spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility }),
           dirLights: query({ l: DirectionalLight, gt: GlobalTransform }),
           ptLights: query({ l: PointLight, gt: GlobalTransform }),
@@ -380,6 +560,8 @@ export class RenderFeature extends Feature {
           meshes,
           materials,
           textures,
+          atlases,
+          tilemaps,
           ambient,
           renderGraph,
           stats,
@@ -388,6 +570,7 @@ export class RenderFeature extends Feature {
           cameras3d,
           cameras2d,
           meshEntities,
+          tilemapEntities,
           spriteEntities,
           dirLights,
           ptLights,
@@ -612,6 +795,106 @@ export class RenderFeature extends Feature {
             candidateMeshes.push(draw);
           }
 
+          // 3b. Extract visible 2D Tilemap chunk meshes (cached + frustum-culled per chunk)
+          if(tilemapBackend !== backend) {
+            for(const entry of tilemapCache.values()) {
+              releaseTilemapEntry(tilemapBackend, entry);
+            }
+            tilemapCache.clear();
+            tilemapBackend = backend;
+          }
+          const liveTilemapEntities = new Set<Entity>();
+          for(const [entity, { tm, gt, vis }] of tilemapEntities) {
+            liveTilemapEntities.add(entity);
+            const tilemapData = tilemaps.get(tm.tilemap);
+            const atlasData = atlases.get(tm.atlas);
+            if(!tilemapData || !atlasData) continue;
+
+            let cached = tilemapCache.get(entity);
+            if(
+              !cached ||
+              cached.tilemapHandle !== tm.tilemap ||
+              cached.version !== tilemapData.version ||
+              cached.atlasHandle !== tm.atlas ||
+              cached.originYUp !== tm.originYUp
+            ) {
+              if(cached) releaseTilemapEntry(backend, cached);
+              const builtChunks = buildTilemapChunkMeshes(tilemapData, atlasData, { originYUp: tm.originYUp });
+              const uploadedChunks: Array<{ readonly meshHandle: Handle<MeshData>, readonly chunk: TilemapChunkMesh }> = [];
+              for(let c = 0; c < builtChunks.length; c++) {
+                const ch = builtChunks[c]!;
+                const mh = (nextTilemapMeshId++) as Handle<MeshData>;
+                if(nextTilemapMeshId >= 0xdffffff0) nextTilemapMeshId = TILEMAP_MESH_ID_BASE;
+                backend.uploadMesh(mh, ch.mesh);
+                uploadedChunks.push({ meshHandle: mh, chunk: ch });
+              }
+              cached = {
+                tilemapHandle: tm.tilemap,
+                version: tilemapData.version,
+                atlasHandle: tm.atlas,
+                originYUp: tm.originYUp,
+                chunks: uploadedChunks
+              };
+              tilemapCache.set(entity, cached);
+            }
+
+            if(!vis.visible || cached.chunks.length === 0) continue;
+
+            const rawBuf = gt.matrix.toMat4().data;
+            const m0 = rawBuf[0]!, m1 = rawBuf[1]!, m2 = rawBuf[2]!;
+            const m4 = rawBuf[4]!, m5 = rawBuf[5]!, m6 = rawBuf[6]!;
+            const m8 = rawBuf[8]!, m9 = rawBuf[9]!, m10 = rawBuf[10]!;
+            const wx = rawBuf[12]!, wy = rawBuf[13]!, wz = rawBuf[14]!;
+            const sx = Math.hypot(m0, m1, m2);
+            const sy = Math.hypot(m4, m5, m6);
+            const sz = Math.hypot(m8, m9, m10);
+            const maxScale = Math.max(sx, sy, sz);
+            const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
+
+            for(let c = 0; c < cached.chunks.length; c++) {
+              const { meshHandle, chunk } = cached.chunks[c]!;
+              const lcx = chunk.mesh.boundsCenter?.x ?? 0;
+              const lcy = chunk.mesh.boundsCenter?.y ?? 0;
+              const lcz = chunk.mesh.boundsCenter?.z ?? 0;
+              const wcx = m0 * lcx + m4 * lcy + m8 * lcz + wx;
+              const wcy = m1 * lcx + m5 * lcy + m9 * lcz + wy;
+              const wcz = m2 * lcx + m6 * lcy + m10 * lcz + wz;
+              const draw = allocMeshDraw();
+              draw.skinMatrices = undefined;
+              draw.cameraMask = undefined;
+              draw.meshHandle = meshHandle;
+              draw.materialHandle = 0;
+              draw.material = StandardMaterial({
+                baseColor: Color.linear(
+                  tm.color.r * chunk.color.r,
+                  tm.color.g * chunk.color.g,
+                  tm.color.b * chunk.color.b,
+                  tm.color.a * chunk.color.a
+                ),
+                baseColorTexture: atlasData.texture,
+                unlit: true,
+                doubleSided: true,
+                alphaMode: "blend"
+              });
+              draw.modelMatrix.data.set(rawBuf);
+              draw.worldPosition.set(wx, wy, wz);
+              draw.worldBoundsCenter.set(wcx, wcy, wcz);
+              draw.worldBoundsRadius = (chunk.mesh.boundsRadius ?? 1) * maxScale;
+              draw.layers = layers;
+              draw.castShadows = false;
+              draw.receiveShadows = false;
+              candidateMeshes.push(draw);
+            }
+          }
+          if(tilemapCache.size > liveTilemapEntities.size) {
+            for(const [entity, entry] of tilemapCache) {
+              if(!liveTilemapEntities.has(entity)) {
+                releaseTilemapEntry(backend, entry);
+                tilemapCache.delete(entity);
+              }
+            }
+          }
+
           // 4. Extract visible 2D sprite candidates with anchor, uvRect, flipX, flipY, and layers
           const candidateSprites: CandidateSprite[] = [];
           for(const [entity, { s, gt, vis }] of spriteEntities) {
@@ -706,8 +989,40 @@ export class RenderFeature extends Feature {
                   sprites.push(cand.draw);
                 }
               }
+
+              // Append camera-facing billboarded particles for this camera pass
+              if(activeParticleSnapshots.size > 0) {
+                const beforeCount = passSprites.length;
+                for(const [entity, entry] of activeParticleSnapshots) {
+                  if(!entry.visible) continue;
+                  if((entry.snapshot.layers & camLayers) === 0) continue;
+                  const pool = particlePools.get(entity);
+                  if(pool && pool.count > 0) {
+                    pool.extractDraws(entry.snapshot, cam, passSprites);
+                  }
+                }
+                for(let pi = beforeCount; pi < passSprites.length; pi++) {
+                  const pDraw = passSprites[pi]!;
+                  if(!seenSprites.has(pDraw)) {
+                    seenSprites.add(pDraw);
+                    sprites.push(pDraw);
+                  }
+                }
+              }
+
               if(passSprites.length > 1) {
-                passSprites.sort((a, b) => a.z - b.z);
+                if(cam.kind === "3d") {
+                  const cpx = cam.position.x, cpy = cam.position.y, cpz = cam.position.z;
+                  passSprites.sort((a, b) => {
+                    const ad = a.modelMatrix.data;
+                    const bd = b.modelMatrix.data;
+                    const da = (ad[12]! - cpx) ** 2 + (ad[13]! - cpy) ** 2 + (ad[14]! - cpz) ** 2;
+                    const db = (bd[12]! - cpx) ** 2 + (bd[13]! - cpy) ** 2 + (bd[14]! - cpz) ** 2;
+                    return db - da;
+                  });
+                } else {
+                  passSprites.sort((a, b) => a.z - b.z);
+                }
               }
 
               cameraPasses.push({
@@ -746,6 +1061,15 @@ export class RenderFeature extends Feature {
             }
             for(let i = 0; i < candidateSprites.length; i++) {
               sprites.push(candidateSprites[i]!.draw);
+            }
+            if(activeParticleSnapshots.size > 0) {
+              for(const [entity, entry] of activeParticleSnapshots) {
+                if(!entry.visible) continue;
+                const pool = particlePools.get(entity);
+                if(pool && pool.count > 0) {
+                  pool.extractDraws(entry.snapshot, null, sprites);
+                }
+              }
             }
             if(sprites.length > 1) sprites.sort((a, b) => a.z - b.z);
           }
