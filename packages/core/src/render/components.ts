@@ -296,7 +296,8 @@ export const Skin = Component.Struct("Skin", {
 });
 
 export const MeshMaterial = Component.Struct("MeshMaterial", {
-  material: handle<StandardMaterialData>()
+  material: handle<StandardMaterialData>(),
+  tint: color(1, 1, 1, 1)
 });
 
 export const Mesh3D = Component.Struct(

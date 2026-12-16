@@ -49,6 +49,7 @@ export interface ExtractedCamera {
 }
 
 export interface ExtractedMeshDraw {
+  readonly tint?: Color,
   readonly skinMatrices?: Float32Array,
   readonly materialHandle?: number,
   readonly meshHandle: Handle<MeshData>,
@@ -563,12 +564,13 @@ export class NativeGpuRenderBackend implements RenderBackend {
   private packMaterial(
     mat: StandardMaterialData,
     receiveShadows: boolean,
-    out: Float32Array
+    out: Float32Array,
+    tint?: Color
   ): void {
-    out[0] = mat.baseColor.r;
-    out[1] = mat.baseColor.g;
-    out[2] = mat.baseColor.b;
-    out[3] = mat.baseColor.a;
+    out[0] = mat.baseColor.r * (tint?.r ?? 1);
+    out[1] = mat.baseColor.g * (tint?.g ?? 1);
+    out[2] = mat.baseColor.b * (tint?.b ?? 1);
+    out[3] = mat.baseColor.a * (tint?.a ?? 1);
     out[4] = mat.emissive.r;
     out[5] = mat.emissive.g;
     out[6] = mat.emissive.b;
@@ -821,7 +823,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
           drawCustom(d);
           continue;
         }
-        this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial);
+        this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial, d.tint);
         const drawFlags = d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0;
         this.gpu.drawMesh(
           d.meshHandle,
@@ -841,7 +843,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         for(let i = 0; i < pass.shadowCasters.length; i++) {
           const d = pass.shadowCasters[i]!;
           if(!d.castShadows || drawnOpaqueInPass.has(d)) continue;
-          this.packMaterial(d.material, false, scratchMaterial);
+          this.packMaterial(d.material, false, scratchMaterial, d.tint);
           const drawFlags = GPU_DRAW_FLAG_SHADOW_ONLY | (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0);
           this.gpu.drawMesh(
             d.meshHandle,
@@ -861,7 +863,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
           drawCustom(d);
           continue;
         }
-        this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial);
+        this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial, d.tint);
         const drawFlags = GPU_DRAW_FLAG_ALPHA_BLEND | (d.material.alphaMode === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0) | (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0);
         this.gpu.drawMesh(
           d.meshHandle,
