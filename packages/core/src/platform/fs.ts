@@ -367,6 +367,11 @@ export interface NativeHostImageBinding {
 }
 
 export interface NativeHostGltfParsedMesh {
+  readonly morphTargets?: ReadonlyArray<{
+    readonly positions?: Float32Array,
+    readonly normals?: Float32Array,
+    readonly tangents?: Float32Array
+  }>,
   readonly positions: Float32Array,
   readonly normals: Float32Array,
   readonly uvs: Float32Array,

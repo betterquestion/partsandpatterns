@@ -139,6 +139,10 @@ Shipped as independent packages (`@partsandpatterns/physics-2d` backed by **Box2
   - `DiagnosticsFeature`: tracks FPS, frame time, fixed ticks/frame, entity/archetype counts, draw calls, and active fiber count.
   - `Gizmos`: immediate-mode debug drawing (`gizmos.line`, `gizmos.rect`, `gizmos.circle`, `gizmos.box`, `gizmos.sphere`, `gizmos.ray`, `gizmos.axes`) rendered in the final overlay pass—zero setup required for prototyping and debugging physics/AI.
 
+### glTF morph targets
+
+Read `MeshData.morphTargets` from a mesh asset or a scene primitive’s mesh handle. Each entry can include `positions`, `normals` and `tangents` as XYZ deltas per vertex. The target order follows the file. Merged meshes fill missing channels with zero deltas for the affected vertices. Loading keeps the base pose unchanged. Applications supply their own weights and deformation.
+
 ### GPU skinning
 
 Register `AnimationFeature` and `RenderFeature` with their asset and transform dependencies. A `SkinnedMeshData` has the usual bind-pose mesh attributes plus four joint indices (`Uint16Array`) and four nonnegative weights (`Float32Array`) per vertex. Weights must sum to one. Every joint with positive weight must exist in the skeleton.
