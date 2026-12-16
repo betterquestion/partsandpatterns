@@ -52,6 +52,10 @@ export function isTransparent(mode: AlphaMode) {
 export function CustomMaterial(options: CustomMaterialOptions): StandardMaterialData {
   const material = StandardMaterial({ alphaMode: options.blend === "alpha" ? "blend" : options.blend ?? "opaque", doubleSided: options.cull === "none" });
   material.custom = options;
+  const count = options.instanceCount ?? 1;
+  if(!Number.isInteger(count) || count < 1 || count > 0xffffffff) {
+    throw new RangeError("CustomMaterial instanceCount must be a positive uint32");
+  }
   return material;
 }
 

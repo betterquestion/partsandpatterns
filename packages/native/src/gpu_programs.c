@@ -211,7 +211,7 @@ static bool resolve(const Program *p, const uint32_t *s, Resources *r) {
 }
 
 bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t len, const float *model) {
-  // id, samplers, reads, writes, nearest mask, clamp mask, dispatch XYZ or mesh/state/pad, resource IDs
+  // id, samplers, reads, writes, nearest mask, clamp mask, dispatch XYZ or mesh/state/instance count, resource IDs
   if (count < 9 || !s[0] || len > 4096) return false;
   Program *p = program_for(s[0]);
   if (!p || !!model == !!p->compute || s[1] != p->textures || s[2] != p->inputs || s[3] != p->outputs ||

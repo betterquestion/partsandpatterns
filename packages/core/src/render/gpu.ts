@@ -253,12 +253,12 @@ export class HeadlessRenderBackend implements RenderBackend {
       for(const draw of pass.opaqueMeshes) {
         draws++;
         const mesh = this.uploadedMeshes.get(draw.meshHandle);
-        if(mesh) tris += Math.floor(mesh.indexCount / 3);
+        if(mesh) tris += Math.floor(mesh.indexCount / 3) * (draw.material.custom?.instanceCount ?? 1);
       }
       for(const draw of pass.transparentMeshes) {
         draws++;
         const mesh = this.uploadedMeshes.get(draw.meshHandle);
-        if(mesh) tris += Math.floor(mesh.indexCount / 3);
+        if(mesh) tris += Math.floor(mesh.indexCount / 3) * (draw.material.custom?.instanceCount ?? 1);
       }
       draws += pass.sprites.length;
       tris += pass.sprites.length * 2;
@@ -629,7 +629,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     function drawCustom(draw: ExtractedMeshDraw) {
       if(bindShader(gpu, draw.material.custom!, draw.meshHandle, draw.modelMatrix.data)) {
         draws++;
-        tris += meshTris.get(draw.meshHandle) ?? 0;
+        tris += (meshTris.get(draw.meshHandle) ?? 0) * (draw.material.custom!.instanceCount ?? 1);
       }
     }
 

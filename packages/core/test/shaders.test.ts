@@ -16,6 +16,7 @@ import {
   RenderBackendResource,
   RenderFeature,
   RenderGraphResource,
+  RenderStats,
   Shader,
   StorageBuffer,
   Texture,
@@ -80,7 +81,7 @@ test("orders compute passes before draws, preserves uniform slices and releases 
       return true;
     },
     drawCustom(words) {
-      log.push("material " + words[4] + " " + words[7] + " " + words[10]);
+      log.push("material " + words[4] + " " + words[7] + " " + words[8] + " " + words[10]);
       return true;
     },
     uploadMesh: () => true,
@@ -113,6 +114,7 @@ test("orders compute passes before draws, preserves uniform slices and releases 
   const mesh = assets.add(Mesh, createQuadMesh());
   const material = assets.add(Material, CustomMaterial({
     shader: fragment,
+    instanceCount: 12,
     inputs: [b],
     textures: [{ texture, sampler: "nearest" }],
     blend: "alpha",
@@ -120,19 +122,31 @@ test("orders compute passes before draws, preserves uniform slices and releases 
     depthTest: false
   }));
   world.spawn(Mesh3D({ mesh }), MeshMaterial({ material }));
+  const single = assets.add(Material, CustomMaterial({
+    shader: fragment,
+    inputs: [a],
+    textures: [{ texture }],
+    blend: "alpha"
+  }));
+  world.spawn(Mesh3D({ mesh }), MeshMaterial({ material: single }));
+  for(const instanceCount of [0, -1, 1.2, NaN, 2 ** 32]) {
+    expect(() => CustomMaterial({ shader: fragment, instanceCount })).toThrow(/instanceCount/);
+  }
   game.frame(1 / 60);
+  expect(world.requireResource(RenderStats).triangles).toBe(26);
   expect(log).toEqual([
     "shader 1 2 0",
     "shader 0 2 1",
     "compute 3 4,3,2,1",
     "compute 7 4,3,2,1",
-    "material 1 13 " + b,
+    "material 1 13 12 " + b,
+    "material 0 1 1 " + a,
     "present"
   ]);
   world.requireResource(Assets(Shader)).remove(fragment);
   world.requireResource(Assets(StorageBuffer)).remove(a);
   game.destroy();
-  expect(log.slice(6).sort()).toEqual(["delete buffer " + a, "delete buffer " + b, "delete shader " + shader, "delete shader " + fragment].sort());
+  expect(log.slice(7).sort()).toEqual(["delete buffer " + a, "delete buffer " + b, "delete shader " + shader, "delete shader " + fragment].sort());
 });
 
 const hasTools = ["naga", "glslangValidator", "spirv-cross", "dxc"].every(tool => Bun.which(tool));

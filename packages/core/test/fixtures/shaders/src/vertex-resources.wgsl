@@ -9,8 +9,8 @@ struct Out {
 }
 
 @vertex
-fn vs_main(@location(0) pos: vec3<f32>, @location(2) uv: vec2<f32>) -> Out {
-  let center = vec2(offset.x, (heights[0].x - 0.5) * 800.0);
+fn vs_main(@builtin(instance_index) i: u32, @location(0) pos: vec3<f32>, @location(2) uv: vec2<f32>) -> Out {
+  let center = vec2(offset.x, (heights[i].x - 0.5) * 800.0);
   return Out(vp * model * vec4(pos.xy + center, pos.z, 1.0), uv);
 }
 
