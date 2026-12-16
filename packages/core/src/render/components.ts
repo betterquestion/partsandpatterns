@@ -189,6 +189,20 @@ export const Camera2D = Object.assign(BaseCamera2D, {
   }
 });
 
+export type FogMode = "linear" | "exp" | "exp2";
+
+export const Fog = Component.Struct(
+  "Fog",
+  {
+    mode: managed<FogMode>(() => "linear"),
+    color: color(0.6, 0.7, 0.8, 1),
+    start: f32(0),
+    end: f32(100),
+    density: f32(0.02)
+  },
+  { requires: [() => Camera3D()] }
+);
+
 export const Bloom = Component.Struct(
   "Bloom",
   {
@@ -234,6 +248,13 @@ export interface Camera3DBundleOptions {
   readonly target?: Handle<TextureData>,
   readonly order?: number,
   readonly active?: boolean,
+  readonly fog?: {
+    readonly mode?: FogMode,
+    readonly color?: Color,
+    readonly start?: number,
+    readonly end?: number,
+    readonly density?: number
+  },
   readonly bloom?: { readonly intensity?: number, readonly threshold?: number },
   readonly colorGrading?: { readonly exposure?: number, readonly saturation?: number },
   readonly fxaa?: boolean,
@@ -270,6 +291,7 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
   if(options.transform) {
     components.push(options.transform);
   }
+  if(options.fog) components.push(Fog(options.fog));
   if(options.bloom) {
     components.push(Bloom({
       intensity: options.bloom.intensity ?? 0.25,

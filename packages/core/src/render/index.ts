@@ -25,6 +25,8 @@ export {
 export {
   AmbientLight,
   Bloom,
+  Fog,
+  type FogMode,
   Camera2D,
   Camera3D,
   camera3D,

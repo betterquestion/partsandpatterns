@@ -181,6 +181,10 @@ The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for 
 
 The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).
 
+### Distance fog
+
+Add `Fog({ mode: "linear", start: 5, end: 80, color: Color.linear(0.5, 0.6, 0.7) })` to a 3D camera or pass the same options as `camera3D({ fog: { ... } })`. Linear fog increases from zero at `start` to full coverage at `end` in world units. For exponential haze, set `mode` to `"exp"` or `"exp2"` and use `density` in inverse world units (default 0.02). The latter squares the distance-density product before exponential attenuation. Standard materials mix toward the fog color before tone mapping. Skyboxes and sprites keep their original color.
+
 ### Material textures
 
 `StandardMaterial` and glTF scenes share the same texture bindings. Base color and emission are decoded from sRGB. Roughness multiplies green, metallic multiplies blue, and occlusion uses red to attenuate indirect light. Normal maps use a tangent frame derived from position and UV gradients, with geometric normals for degenerate UVs. Use `normalScale` for bump strength and `occlusionStrength` for occlusion. Set the metallic and emissive factors above zero when using those maps.

@@ -585,6 +585,7 @@ describe("partsandpatterns/render", () => {
         transform: Transform.fromXYZ(0, 2, 6).lookingAt(0, 0, 0),
         msaa: true,
         shadowDistance: 72,
+        fog: { mode: "exp2", color: Color.linear(0.2, 0.4, 0.6), density: 0.15 },
         environment: 0xfa012345,
         environmentIntensity: 0.75,
         skybox: false,
@@ -628,6 +629,9 @@ describe("partsandpatterns/render", () => {
     expect(capturedLights).not.toBeNull();
     expect(capturedLights!.length).toBe(GPU_LIGHTS_FLOAT_COUNT);
     // counts_and_shadow [8..11]: dir=2, point=2, spot=1, shadowDirIndex=1
+    expect(capturedLights![400]).toBeCloseTo(0.2);
+    expect(capturedLights![403]).toBe(3);
+    expect(capturedLights![406]).toBeCloseTo(0.15);
     expect(capturedLights![8]).toBe(2);
     expect(capturedLights![9]).toBe(2);
     expect(capturedLights![10]).toBe(1);

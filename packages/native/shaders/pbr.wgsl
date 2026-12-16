@@ -25,6 +25,8 @@ struct LightUniforms {
   splits: vec4<f32>,
   forward: vec4<f32>,
   shadows: array<mat4x4<f32>, 10>,
+  fog_color_mode: vec4<f32>,
+  fog_params: vec4<f32>,
 };
 
 struct MaterialUniforms {
@@ -257,6 +259,21 @@ fn direct_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, diffuse: vec3<f32>, f0:
   return nl * (lambert + fresnel * (distribution * visibility));
 }
 
+fn apply_fog(rgb: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+  let mode = u_lights.fog_color_mode.w;
+  if (mode == 0.0) { return rgb; }
+  let params = u_lights.fog_params;
+  let d = distance(u_lights.camera_pos.xyz, world_pos);
+  var amount: f32;
+  if (mode == 1.0) {
+    amount = clamp((d - params.x) / max(params.y - params.x, 0.0001), 0.0, 1.0);
+  } else {
+    let depth = d * params.z;
+    amount = 1.0 - exp(-select(depth, depth * depth, mode == 3.0));
+  }
+  return mix(rgb, u_lights.fog_color_mode.rgb, amount);
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
   if (u_material.roughness_unlit_shadows.y < 0.0) {
@@ -327,7 +344,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   let hdr_output = u_lights.post_grading.w;
 
   if (unlit > 0.5) {
-    let unlit_raw = max(albedo + emissive, vec3<f32>(0.0));
+    var unlit_raw = max(albedo + emissive, vec3<f32>(0.0));
+    if ((texture_flags & 1u) == 0u) {
+      unlit_raw = apply_fog(unlit_raw, in.world_pos);
+    }
     if (hdr_output > 0.5) {
       return vec4<f32>(unlit_raw, alpha);
     }
@@ -440,6 +460,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   let hemi = 0.6 + 0.4 * n.y;
   color += albedo * u_lights.ambient_and_bright.rgb * amb_bright * hemi * occlusion;
   color += emissive;
+  color = apply_fog(color, in.world_pos);
 
   if (hdr_output > 0.5) {
     return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);

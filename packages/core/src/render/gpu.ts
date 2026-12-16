@@ -42,6 +42,13 @@ export interface ExtractedCamera {
   readonly orthoScale?: number,
   readonly zoom?: number,
   readonly aspect?: number,
+  readonly fog?: {
+    readonly mode: import("./components.ts").FogMode,
+    readonly color: Color,
+    readonly start: number,
+    readonly end: number,
+    readonly density: number
+  },
   readonly bloom?: ExtractedBloom,
   readonly colorGrading?: ExtractedColorGrading,
   readonly fxaa?: boolean,
@@ -283,7 +290,7 @@ export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
 export const GPU_DRAW_FLAG_ADDITIVE = 1 << 3;
 
-export const GPU_LIGHTS_FLOAT_COUNT = 400;
+export const GPU_LIGHTS_FLOAT_COUNT = 408;
 export const GPU_MATERIAL_FLOAT_COUNT = 24;
 
 const MAX_DIR_LIGHTS = 4;
@@ -291,7 +298,7 @@ const MAX_POINT_LIGHTS = 8;
 const MAX_SPOT_LIGHTS = 8;
 
 const scratchCameraPos = new Float32Array(4);
-// Extended light uniform layout (400 floats / 1600 bytes):
+// Extended light uniform layout (408 floats / 1632 bytes):
 // [0..3]:     cameraPos.xyz, 1
 // [4..7]:     ambientColor.rgb, ambientBrightness
 // [8..11]:    dirCount, pointCount, spotCount, shadowDirIndex (-1 if none)
@@ -306,6 +313,7 @@ const scratchCameraPos = new Float32Array(4);
 // [208..227]: environment handle bits, intensity, skybox, MSAA and inverse view-projection
 // [228..239]: atlas counts and light indices, cascade splits, camera forward
 // [240..399]: three directional, six point and one spot projection (packed consecutively)
+// [400..407]: fog RGB and mode (0 disables), start, end, density, padding
 const scratchLights = new Float32Array(GPU_LIGHTS_FLOAT_COUNT);
 // Material packet (20 uniform floats followed by 4 raw handle words):
 // [0..3]:   baseColor.rgba
@@ -634,6 +642,16 @@ export class NativeGpuRenderBackend implements RenderBackend {
       scratchCameraPos[3] = 1;
 
       scratchLights.fill(0);
+      if(cam.fog) {
+        const { color, mode, start, end, density } = cam.fog;
+        scratchLights[400] = color.r;
+        scratchLights[401] = color.g;
+        scratchLights[402] = color.b;
+        scratchLights[403] = mode === "linear" ? 1 : mode === "exp" ? 2 : 3;
+        scratchLights[404] = start;
+        scratchLights[405] = end;
+        scratchLights[406] = Math.max(0, density);
+      }
       scratchLights[0] = cam.position.x;
       scratchLights[1] = cam.position.y;
       scratchLights[2] = cam.position.z;

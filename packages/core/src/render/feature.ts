@@ -13,6 +13,7 @@ import { AtlasSprite, getAtlasRegion, parseSpriteAtlasJson, SpriteAtlas, type Sp
 import {
   AmbientLight,
   Bloom,
+  Fog,
   Camera2D,
   Camera3D,
   CastShadows,
@@ -631,9 +632,17 @@ export class RenderFeature extends Feature {
             const pos = new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!);
             const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
             const postFx = readCameraPostFx(entity, "aces");
+            const fog = game.world.get(entity, Fog);
             cameras.push({
               entity,
               kind: "3d",
+              fog: fog && {
+                mode: fog.mode,
+                color: fog.color.toColor(),
+                start: fog.start,
+                end: fog.end,
+                density: fog.density
+              },
               target: cam.target,
               msaa: cam.msaa,
               environment: cam.environment,
