@@ -7,6 +7,8 @@
 Gameplay code describes **what** exists in the world via ECS components; `RenderFeature` handles camera matrices, culling, sorting, lighting, shadow maps, post-processing, and pass submission automatically.
 
 ### First-Class Render Components
+
+Use `MeshMaterial({ material, tint: Color.linear(1, 0.5, 0.25, 1) })` to multiply a shared standard material’s base RGBA per entity. The default white tint leaves the base color unchanged. Tint uses the existing instance buffer so compatible meshes can still batch.
 - **Cameras:** `Camera3D` (perspective/orthographic, clear color, order) and `Camera2D` (orthographic, zoom, pixel scaling). Both declare `requires: [Transform, GlobalTransform, Visibility]`.
   - Built-in post-processing options are discoverable via typed bundle helpers (`camera3D({ transform, projection, bloom, colorGrading, tonemapping })`) while decomposing into plain ECS components underneath.
   - Custom plugin effects attach directly as components (`CustomBlur(...)`) with `requires: [Camera3D]`.

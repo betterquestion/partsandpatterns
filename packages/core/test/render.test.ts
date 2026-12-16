@@ -929,7 +929,7 @@ describe("partsandpatterns/render", () => {
   });
 });
 
-it("delivers full-width material map handles and resets mask state before drawing a sprite", () => {
+function captureMaterialPackets() {
   const packets: Float32Array[] = [];
   const backend = new NativeGpuRenderBackend({
     isAvailable: () => true,
@@ -950,6 +950,11 @@ it("delivers full-width material map handles and resets mask state before drawin
     .start();
   const assets = game.world.requireResource(AssetServer);
   const mesh = assets.add(Mesh, createCubeMesh(1));
+  return { packets, game, assets, mesh };
+}
+
+it("delivers full-width material map handles and resets mask state before drawing a sprite", () => {
+  const { packets, game, assets, mesh } = captureMaterialPackets();
   const ids = [0xedeffedd, 0x12345678, 42, 0x8100fffe] as Array<Handle<TextureData>>;
   const material = assets.add(Material, StandardMaterial({
     normalTexture: ids[0],
@@ -969,5 +974,19 @@ it("delivers full-width material map handles and resets mask state before drawin
   expect(Array.from(new Uint32Array(packets[0]!.buffer, 80))).toEqual(ids);
   expect(packets[1]![18]).toBe(-2);
   expect(Array.from(packets[1]!.slice(20))).toEqual([0, 0, 0, 0]);
+  game.destroy();
+});
+
+it("multiplies per-entity tint without changing the shared material", () => {
+  const { packets, game, assets, mesh } = captureMaterialPackets();
+  const material = assets.add(Material, StandardMaterial({ baseColor: Color.linear(0.5, 1, 1) }));
+  game.world.spawn(Camera3D(), Transform.fromXYZ(0, 0, 5));
+  game.world.spawn(Mesh3D({ mesh }), MeshMaterial({ material, tint: Color.linear(0.5, 0, 1, 0.5) }));
+  game.world.spawn(Mesh3D({ mesh }), MeshMaterial({ material }));
+  game.frame(1 / 60);
+  expect(packets.map(packet => Array.from(packet.slice(0, 4)))).toEqual([
+    [0.25, 0, 1, 0.5],
+    [0.5, 1, 1, 1]
+  ]);
   game.destroy();
 });

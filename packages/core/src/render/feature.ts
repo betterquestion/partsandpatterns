@@ -495,6 +495,7 @@ export class RenderFeature extends Feature {
     }
 
     interface MutableMeshDraw {
+      tint: Color,
       materialHandle: number,
       meshHandle: ExtractedMeshDraw["meshHandle"],
       material: ExtractedMeshDraw["material"],
@@ -519,6 +520,7 @@ export class RenderFeature extends Feature {
         meshHandle: 0 as ExtractedMeshDraw["meshHandle"],
         materialHandle: 0,
         material: FALLBACK_MATERIAL,
+        tint: new Color(),
         modelMatrix: new Mat4(),
         worldPosition: new Vec3(),
         worldBoundsCenter: new Vec3(),
@@ -723,6 +725,7 @@ export class RenderFeature extends Feature {
             for(const { columns, count, entities } of meshEntities.chunks()) {
               const matrices = columns.gt!.matrix as Float32Array;
               const ids = columns.m!.mesh as Uint32Array;
+              const tints = columns.mat!.tint as Float32Array;
               const materialIds = columns.mat!.material as Uint32Array;
               const layers = columns.layers?.mask as Uint32Array | undefined;
               const casts = game.world.has(entities[0] as Entity, CastShadows);
@@ -736,6 +739,8 @@ export class RenderFeature extends Feature {
                 const offset = row * 16;
                 const draw = allocMeshDraw();
                 draw.meshHandle = ids[row] as Handle<MeshData>;
+                const t = row * 4;
+                draw.tint.set(tints[t]!, tints[t + 1]!, tints[t + 2]!, tints[t + 3]!);
                 draw.materialHandle = materialIds[row]!;
                 draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
                 draw.skinMatrices = poses?.[row] ?? undefined;
@@ -802,6 +807,7 @@ export class RenderFeature extends Feature {
             draw.cameraMask = undefined;
             draw.meshHandle = meshHandle;
             draw.materialHandle = mat.material;
+            draw.tint.set(mat.tint.r, mat.tint.g, mat.tint.b, mat.tint.a);
             draw.material = material;
             draw.modelMatrix.data.set(rawBuf);
             draw.worldPosition.set(wx, wy, wz);
@@ -882,6 +888,7 @@ export class RenderFeature extends Feature {
               draw.cameraMask = undefined;
               draw.meshHandle = meshHandle;
               draw.materialHandle = 0;
+              draw.tint.set(1, 1, 1, 1);
               draw.material = StandardMaterial({
                 baseColor: Color.linear(
                   tm.color.r * chunk.color.r,
