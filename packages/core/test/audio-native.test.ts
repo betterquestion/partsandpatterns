@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveNativeHostArtifact } from "../src/native/index.ts";
@@ -379,29 +379,10 @@ hooks.onShutdown = () => {
   it("decodes OGG/MP3/FLAC, streams music from disk via #stream, and applies hierarchical buses & DSP in SDL3_mixer", async () => {
     const artifact = resolveNativeHostArtifact();
     const coreSrc = join(import.meta.dir, "..", "src");
+    const assetsDir = join(import.meta.dir, "fixtures", "audio");
     const tmp = mkdtempSync(join(tmpdir(), "pp-audio-mixer-native-"));
     try {
-      const assetsDir = join(tmp, "assets");
-      mkdirSync(assetsDir, { recursive: true });
-
-      const hasFfmpeg = Bun.spawnSync(["ffmpeg", "-version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-      const formats: string[] = [];
-      if(hasFfmpeg) {
-        for(const [ext, args] of [
-          ["ogg", ["-c:a", "libvorbis", "-q:a", "4"]],
-          ["mp3", ["-c:a", "libmp3lame", "-b:a", "128k"]],
-          ["flac", ["-c:a", "flac"]]
-        ] as const) {
-          const outPath = join(assetsDir, `tone.${ext}`);
-          const res = Bun.spawnSync(
-            ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4:sample_rate=48000", ...args, outPath],
-            { stdout: "ignore", stderr: "ignore" }
-          );
-          if(res.exitCode === 0) {
-            formats.push(ext);
-          }
-        }
-      }
+      const formats = ["ogg", "mp3", "flac"] as const;
 
       const appTs = join(tmp, "app.ts");
       const appJs = join(tmp, "app.js");
