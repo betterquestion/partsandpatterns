@@ -530,6 +530,7 @@ export interface NativeHostGlobal {
   readonly image?: NativeHostImageBinding,
   readonly font?: NativeHostFontBinding,
   readonly gltf?: NativeHostGltfBinding,
+  readonly propagateVisibility?: (modes: Uint8Array, parents: Uint32Array, offset: number, count: number, visible: Uint8Array, ticks: Uint32Array, now: number) => void,
   readonly extractMeshes?: (count: number, casters: boolean, matrices: Float32Array, bounds: Float32Array, planes: Float32Array, visible: Uint8Array, rows: Uint32Array, cameraLayers: Uint32Array) => number,
   readonly audio?: NativeHostAudioBinding,
   readonly addons?: NativeHostAddonsBinding,
