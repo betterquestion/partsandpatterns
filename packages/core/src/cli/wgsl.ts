@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { cachedShader, shaderFingerprint, shaderKey, shaderTool } from "./shader-cache.ts";
 import type { Plugin } from "esbuild";
 
 type ShaderTarget = "spirv" | "msl" | "dxil" | "all";
@@ -76,11 +75,8 @@ export function shaderLayout(stage: Stage, info: Reflection) {
   };
 }
 
-const shaderTools = fileURLToPath(new URL("../../shader-tools/", import.meta.url));
-
 function run(tool: string, ...args: string[]) {
-  const bundled = join(shaderTools, tool);
-  return execFileSync(existsSync(bundled) ? bundled : tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+  return execFileSync(shaderTool(tool), args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
 }
 
 function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) {
@@ -129,36 +125,44 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
   return { layout, code };
 }
 
-export function compileGameShader(path: string, target: ShaderTarget = "all") {
+function compileShaderData(path: string, target: ShaderTarget) {
   const dir = mkdtempSync(join(tmpdir(), "partsandpatterns-shader-"));
   try {
     const compute = path.endsWith(".compute.wgsl");
     const vertex = compute ? undefined : compile(path, dir, "vs", target);
     const stage = compile(path, dir, compute ? "cs" : "fs", target);
     const data = { kind: compute ? "compute" : "graphics", ...stage.layout, vertex: vertex?.code, code: stage.code };
-    return "export default " + JSON.stringify(data, (_, value) => value?.type === "Buffer" ? value.data : value) + ";";
+    return JSON.stringify(data, (_, value) => value?.type === "Buffer" ? value.data : value);
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
 }
 
+export function compileGameShader(path: string, target: ShaderTarget = "all") {
+  return "export default " + compileShaderData(path, target) + ";";
+}
+
 export function shaderPlugin(dev: boolean, target: ShaderTarget): Plugin {
+  let fingerprint: string | undefined;
   const cache = new Map<string, { hash: string, contents: string }>();
   return {
     name: "partsandpatterns-wgsl",
     setup(build) {
+      const directory = join(build.initialOptions.absWorkingDir ?? process.cwd(), ".cache/shaders");
       build.onLoad({ filter: /\.wgsl$/ }, ({ path }) => {
-        if(!dev) return { contents: compileGameShader(path, target), loader: "js" };
-        const hash = createHash("sha256").update(readFileSync(path)).digest("hex");
+        if(target === "all") return { contents: compileGameShader(path, target), loader: "js" };
+        fingerprint ??= shaderFingerprint(target);
+        const hash = shaderKey(fingerprint, path.endsWith(".compute.wgsl"), readFileSync(path));
         let cached = cache.get(path);
         if(cached?.hash !== hash) {
           // A system-only hot swap would leave the previous shader assets in the live world.
           const key = JSON.stringify("shader:" + path);
-          const contents = compileGameShader(path, target) + `
+          const json = cachedShader(directory, hash, () => compileShaderData(path, target));
+          const contents = "export default " + json + ";" + (dev ? `
 const registry = globalThis.__partsandpatternsDevRegistry;
 const previous = registry.entries.get(${key});
 if(previous && previous !== "${hash}") registry.needsFullReset = true;
-registry.entries.set(${key}, "${hash}");`;
+registry.entries.set(${key}, "${hash}");` : "");
           cached = { hash, contents };
           cache.set(path, cached);
         }
