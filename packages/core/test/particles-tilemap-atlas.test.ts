@@ -257,3 +257,30 @@ describe("partsandpatterns/render SpriteAtlas, Tilemap2D, and ParticleEmitter (#
     expect(backend.lastPacket!.sprites.length).toBe(0);
   });
 });
+
+it("shares a soft radial texture across untextured emitters and frames", () => {
+  const backend = new HeadlessRenderBackend();
+  const game = createGame().use(TransformFeature).use(AssetFeature)
+    .insertResource(RenderBackendResource, backend).use(RenderFeature);
+  game.start();
+  game.world.spawn(Camera3D(), Transform.fromXYZ(0, 0, 5));
+  for(const x of [-1, 1]) {
+    game.world.spawn(ParticleEmitter({ rate: 0, pendingBurst: 1 }), Transform.fromXYZ(x, 0, 0));
+  }
+  game.frame(0.01);
+  const sprites = backend.lastPacket!.sprites;
+  expect(sprites).toHaveLength(2);
+  const handle = sprites[0]!.textureHandle;
+  expect(sprites[1]!.textureHandle).toBe(handle);
+  const { pixels, width } = game.world.requireResource(AssetServer).ensureStore(Texture).get(handle)!;
+  const center = width / 2;
+  function alpha(x: number) {
+    return pixels[(center * width + x) * 4 + 3]!;
+  }
+  expect(alpha(0)).toBe(0);
+  expect(alpha(center / 2)).toBeGreaterThan(100);
+  expect(alpha(center / 2)).toBeLessThan(155);
+  expect(alpha(center)).toBeGreaterThan(250);
+  game.frame(0.01);
+  expect(backend.lastPacket!.sprites[0]!.textureHandle).toBe(handle);
+});
