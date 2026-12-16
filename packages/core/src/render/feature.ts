@@ -57,6 +57,7 @@ import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
 import { isTransparent, Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
 import { Mesh, Texture, type MeshData, type TextureData } from "./mesh.ts";
 import {
+  createParticleTexture,
   ParticleEmitter,
   ParticlePool,
   ParticleStats,
@@ -354,6 +355,7 @@ export class RenderFeature extends Feature {
     );
 
     // Particle simulation state & PostUpdate simulation system (after TransformPropagateSet)
+    let particleTexture: Handle<TextureData> | undefined;
     const particlePools = new Map<Entity, ParticlePool>();
     const activeParticleSnapshots = new Map<Entity, { readonly snapshot: ParticleEmitterSnapshot, readonly visible: boolean }>();
 
@@ -411,7 +413,7 @@ export class RenderFeature extends Feature {
               endColor: em.endColor.toColor(),
               colorOverLifetime: em.colorOverLifetime,
               sizeOverLifetime: em.sizeOverLifetime,
-              texture: em.texture,
+              texture: em.texture || (particleTexture ??= assets.add(Texture, createParticleTexture())),
               uvRect: new Vec4(em.uvRect.x, em.uvRect.y, em.uvRect.z, em.uvRect.w),
               seed: em.seed,
               worldMatrix: gt.matrix.toMat4(),

@@ -583,3 +583,17 @@ export class ParticlePool {
 export interface ParticleSimulationState {
   readonly pools: Map<Entity, ParticlePool>
 }
+
+/** White, straight-alpha mask so tint and opacity remain emitter-controlled. */
+export function createParticleTexture(): TextureData {
+  const size = 64;
+  const pixels = new Uint8Array(size * size * 4).fill(255);
+  for(let y = 0; y < size; y++) {
+    for(let x = 0; x < size; x++) {
+      const radius = Math.hypot(2 * x + 1 - size, 2 * y + 1 - size) / (size - 1);
+      const t = Math.max(0, 1 - radius);
+      pixels[(y * size + x) * 4 + 3] = Math.round(255 * t * t * (3 - 2 * t));
+    }
+  }
+  return { width: size, height: size, pixels };
+}
