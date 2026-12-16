@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { createGame } from "../src/app/index.ts";
 import { AssetFeature, Assets, AssetServer } from "../src/assets/index.ts";
-import { compileGameShader, shaderLayout } from "../src/cli/wgsl.ts";
+import { compileGameShader, shaderLayout, shaderTarget } from "../src/cli/wgsl.ts";
 import {
   Camera2D,
   ComputePass,
@@ -127,10 +127,31 @@ test.skipIf(!hasTools)("compiles shipped game fixtures and assigns distinct Meta
   expect(fs.uniformBytes).toBe(16);
   expect(fs.vertex).toBeDefined();
   for(const stage of [cs.code, fs.code, fs.vertex!]) {
-    expect(stage.spirv.slice(0, 4)).toEqual([3, 2, 35, 7]);
-    expect(stage.dxil.slice(0, 4)).toEqual([68, 88, 66, 67]);
-    const metal = Buffer.from(stage.msl).toString();
+    expect(stage.spirv!.slice(0, 4)).toEqual([3, 2, 35, 7]);
+    expect(stage.dxil!.slice(0, 4)).toEqual([68, 88, 66, 67]);
+    const metal = Buffer.from(stage.msl!).toString();
     const indices = [...metal.matchAll(/\[\[buffer\((\d+)\)\]\]/g)].map(m => Number(m[1])).sort();
     expect(indices).toEqual(stage === cs.code ? [0, 1, 2] : [0, 1]);
+  }
+});
+
+test("selects local shader formats for run and dev and keeps builds portable", () => {
+  expect(shaderTarget("run", "linux", "")).toBe("spirv");
+  expect(shaderTarget("dev", "darwin", "")).toBe("msl");
+  expect(shaderTarget("run", "win32", "")).toBe("dxil");
+  expect(shaderTarget("dev", "win32", "Vulkan")).toBe("spirv");
+  expect(shaderTarget("build", "linux", "vulkan")).toBe("all");
+});
+
+const hasVulkanTools = ["naga", "glslangValidator", "spirv-cross"].every(tool => Bun.which(tool));
+test.skipIf(!hasVulkanTools)("emits only SPIR-V and preserves reflection for local Vulkan shaders", () => {
+  for(const file of ["sunset.wgsl", "ridges.compute.wgsl"]) {
+    const source = compileGameShader(join(import.meta.dir, "fixtures/shaders/src", file), "spirv");
+    const shader: ShaderData = JSON.parse(source.slice("export default ".length, -1));
+    expect(Object.keys(shader.code)).toEqual(["spirv"]);
+    expect(shader.code.spirv!.slice(0, 4)).toEqual([3, 2, 35, 7]);
+    expect(shader.uniformBytes).toBe(16);
+    if(shader.kind === "graphics") expect(Object.keys(shader.vertex!)).toEqual(["spirv"]);
+    else expect(shader.threads).toEqual([32, 1, 1]);
   }
 });

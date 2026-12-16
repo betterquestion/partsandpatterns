@@ -4,7 +4,7 @@ import type { NativeHostGpuBinding } from "../platform/index.ts";
 import type { RenderNode } from "./graph.ts";
 import type { TextureData } from "./mesh.ts";
 
-type Bytecode = Record<"spirv" | "msl" | "dxil", readonly number[]>;
+type Bytecode = Partial<Record<"spirv" | "msl" | "dxil", readonly number[]>>;
 
 export interface ShaderData {
   readonly kind: "graphics" | "compute",
@@ -61,6 +61,11 @@ const empty = new Uint8Array();
 export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: ShaderData) {
   const format = gpu.shaderFormat?.();
   if(!format || !gpu.uploadShader) return false;
+  const code = shader.code[format];
+  const vertex = shader.vertex?.[format];
+  if(!code || (shader.kind === "graphics" && !vertex)) {
+    throw new Error(`Shader lacks ${format} code for the active GPU. Set SDL_GPU_DRIVER to match the runtime backend.`);
+  }
   const info = new Uint32Array([
     id,
     Number(shader.kind === "compute"),
@@ -72,7 +77,7 @@ export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: Shad
     ...shader.inputs,
     ...shader.outputs
   ]);
-  return gpu.uploadShader(info, new Uint8Array(shader.code[format]), shader.vertex ? new Uint8Array(shader.vertex[format]) : empty);
+  return gpu.uploadShader(info, new Uint8Array(code), vertex ? new Uint8Array(vertex) : empty);
 }
 
 /** Shared draw and dispatch layout. Native code copies all data before returning. */
