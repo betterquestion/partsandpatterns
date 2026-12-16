@@ -114,11 +114,11 @@ describe("partsandpatterns/assets", () => {
       return new Promise(r => setTimeout(r, 0));
     }
 
-    function setup() {
+    function setup(mode: "dev" | "release" | "test" = "test") {
       const Clip = defineAssetType<string>("Clip");
       const events: AssetEventData[] = [];
       const calls: Deferred[] = [];
-      const game = createGame({ mode: "test" })
+      const game = createGame({ mode })
         .use(AssetFeature)
         .addSystem(Update, system({ evts: read(AssetEvent) }, ({ evts }) => {
           for(const e of evts) events.push(e);
@@ -203,6 +203,26 @@ describe("partsandpatterns/assets", () => {
       server.processPending();
       expect(server.loadState(Clip, h2)).toBe("loaded");
       expect(store.get(h2)).toBe("theme-again");
+    });
+
+    it("reports each failed load once in dev while preserving failure events in every mode", async () => {
+      const original = console.error;
+      const logs: string[] = [];
+      try {
+        console.error = message => logs.push(message);
+        for(const mode of ["dev", "test", "release"] as const) {
+          const { Clip, calls, game, server, events } = setup(mode);
+          server.load(Clip, "sfx/jump.ogg");
+          calls[0]!.reject(new Error("disk busy"));
+          await settle();
+          game.frame(0.016);
+          game.frame(0.016);
+          expect(events.filter(event => event.kind === "failed")).toHaveLength(1);
+          expect(logs).toEqual(["[assets] Failed to load Clip sfx/jump.ogg: disk busy"]);
+        }
+      } finally {
+        console.error = original;
+      }
     });
 
     it("retries a failed load behind the same handle", async () => {

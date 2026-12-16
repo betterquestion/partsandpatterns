@@ -328,7 +328,7 @@ export class AssetServerImpl {
   private readonly pending: PendingCompletion[] = [];
   private readonly observedStores = new WeakSet<AssetStore<any>>();
 
-  constructor(world: World, fs: PlatformFilesystem) {
+  constructor(world: World, fs: PlatformFilesystem, private readonly logFailures = false) {
     this.world = world;
     this.fs = fs;
   }
@@ -500,6 +500,7 @@ export class AssetServerImpl {
 
       if(item.error) {
         tracked.state = "failed";
+        if(this.logFailures) console.error(`[assets] Failed to load ${tracked.type.name} ${tracked.path}: ${item.error.message}`);
         const waiters = tracked.waiters.splice(0, tracked.waiters.length);
         for(const w of waiters) w.reject(item.error);
         this.emitAssetEvent({
@@ -537,7 +538,7 @@ export class AssetFeature extends Feature {
       game.insertResource(PlatformResource, platform);
     }
 
-    const server = new AssetServerImpl(game.world, platform.fs);
+    const server = new AssetServerImpl(game.world, platform.fs, game.mode === "dev");
     server.registerLoader(TextAsset, (path, fs) => fs.readAssetText(path));
     server.registerLoader(JsonAsset, async (path, fs) => JSON.parse(await fs.readAssetText(path)) as unknown);
     server.registerLoader(BytesAsset, (path, fs) => fs.readAssetBytes(path));
