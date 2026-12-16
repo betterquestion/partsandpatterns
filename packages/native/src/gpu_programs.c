@@ -3,12 +3,13 @@
 #include <string.h>
 
 #define CAPACITY 256
+#define PIPELINE_STATES 64
 
 typedef struct {
   uint32_t id, textures, inputs, outputs, uniform_bytes, sizes[8];
   SDL_GPUShader *vertex, *fragment;
   SDL_GPUComputePipeline *compute;
-  SDL_GPUGraphicsPipeline *pipelines[3][32];
+  SDL_GPUGraphicsPipeline *pipelines[3][PIPELINE_STATES];
 } Program;
 
 typedef struct {
@@ -33,7 +34,7 @@ static Storage *buffer_for(uint32_t id) {
 static void release(Program *p) {
   SDL_GPUDevice *device = pp_gpu_device();
   for (unsigned i = 0; i < 3; i++) {
-    for (unsigned j = 0; j < 32; j++) {
+    for (unsigned j = 0; j < PIPELINE_STATES; j++) {
       if (p->pipelines[i][j]) SDL_ReleaseGPUGraphicsPipeline(device, p->pipelines[i][j]);
     }
   }
@@ -191,7 +192,7 @@ bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t
   Resources r = {0};
   if (!resolve(p, s, &r)) return false;
   if (model) {
-    if (s[7] >= 32) return false;
+    if (s[7] >= PIPELINE_STATES) return false;
     PPDraw *draw = calloc(1, sizeof(*draw) + len);
     if (!draw) return false;
     memcpy(draw->slots, s, count * sizeof(*s));

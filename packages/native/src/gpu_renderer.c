@@ -326,7 +326,8 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
   color_target.blend_state.enable_blend = alpha_blend;
   if (alpha_blend) {
     color_target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-    color_target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    color_target.blend_state.dst_color_blendfactor = (state & 32u)
+      ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
     color_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
     color_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
     color_target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
