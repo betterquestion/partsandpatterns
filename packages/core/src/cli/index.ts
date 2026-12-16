@@ -390,6 +390,7 @@ async function main(): Promise<void> {
     if(args.frames !== undefined && Number.isFinite(args.frames) && args.frames > 0) {
       hostArgs.push("--frames", String(args.frames));
     }
+    if(args.screenshot) hostArgs.push("--screenshot", args.screenshot);
     if(!args.vsync) {
       hostArgs.push("--no-vsync");
     }

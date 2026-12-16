@@ -56,6 +56,7 @@ describe("CLI argument and path helpers", () => {
       "--title",
       "--width",
       "--height",
+      "--screenshot",
       "--frames",
       "--max-fps",
       "--plugin"
@@ -64,6 +65,12 @@ describe("CLI argument and path helpers", () => {
       expect(() => parseArgs(["run", flag])).toThrow(CliUsageError);
       expect(() => parseArgs(["run", flag])).toThrow(`Missing value for ${flag}`);
     }
+  });
+
+  it("resolves screenshots from the invocation directory and rejects build capture", () => {
+    const result = parseArgs(["dev", "--root", "demo", "--screenshot", "frame test.png"]);
+    expect(result.help || result.args.screenshot).toBe(resolve("frame test.png"));
+    expect(() => parseArgs(["build", "--screenshot", "frame.png"])).toThrow(/run or dev/);
   });
 
   it("rejects non-numeric, negative, zero, and non-integer numeric CLI flags", () => {
@@ -541,3 +548,53 @@ export default createGame({ mode: "dev" }).addSystem(
     }
   }, 30000);
 });
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures the final window frame and reports write failures", () => {
+  const root = makeTempWorkspace("pp-capture-");
+  try {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/main.ts"), [
+      "import { createGame, DefaultFeatures, Startup, Update, system } from " + JSON.stringify(CORE_INDEX) + ";",
+      "import { Camera3D, camera3D } from " + JSON.stringify(join(REPO_ROOT, "packages/core/src/render/index.ts")) + ";",
+      "const game = createGame().use(DefaultFeatures);",
+      "let frame = 0, camera;",
+      "game.addSystem(Startup, system({}, () => { camera = game.world.spawn(camera3D()); }));",
+      "game.addSystem(Update, system({}, () => { game.world.get(camera, Camera3D).clearColor.set(++frame === 1 ? 1 : 0, 0, 1); }));",
+      "export default game;"
+    ].join("\n"));
+    function capture(frames: number, name: string) {
+      return spawnSync(process.execPath, [
+        CLI_ENTRY,
+        "run",
+        "--root",
+        root,
+        "--width",
+        "161",
+        "--height",
+        "97",
+        "--frames",
+        String(frames),
+        "--screenshot",
+        join(root, name)
+      ], { encoding: "utf8", timeout: 15000 });
+    }
+    function image(frames: number) {
+      const result = capture(frames, "frame.png");
+      expect(result.status, result.stderr).toBe(0);
+      const png = readFileSync(join(root, "frame.png"));
+      expect(png.subarray(1, 4).toString()).toBe("PNG");
+      expect(png.readUInt32BE(16)).toBe(161);
+      expect(png.readUInt32BE(20)).toBe(97);
+      return png;
+    }
+    const first = image(1);
+    const second = image(2);
+    expect(second).not.toEqual(first);
+    expect(image(3)).toEqual(second);
+    const failed = capture(1, "missing/frame.png");
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("Cannot save screenshot");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60000);

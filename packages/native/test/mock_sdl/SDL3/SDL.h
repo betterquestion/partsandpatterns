@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct SDL_Surface SDL_Surface;
 typedef struct SDL_Window { int id; } SDL_Window;
 typedef struct SDL_GPUDevice { int id; } SDL_GPUDevice;
 typedef struct SDL_GPUShader { int id; } SDL_GPUShader;

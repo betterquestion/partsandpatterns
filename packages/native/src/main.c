@@ -16,7 +16,7 @@ static void print_usage(void) {
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
   printf("partsandpatterns-host %s (ABI v%d, quickjs-ng, SDL %s)\n", PARTS_AND_PATTERNS_HOST_VERSION, PARTS_AND_PATTERNS_ABI_VERSION, sdl_ver);
   printf("Usage: partsandpatterns-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
-  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>]\n");
+  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--frames <n>] [--screenshot <path>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>]\n");
 }
 
 int main(int argc, char **argv) {
@@ -82,6 +82,10 @@ int main(int argc, char **argv) {
         parts_and_patterns_plugins_unload_all();
         return 1;
       }
+      continue;
+    }
+    if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
+      g_host.screenshot_path = argv[++i];
       continue;
     }
     if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {

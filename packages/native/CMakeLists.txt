@@ -249,6 +249,7 @@ add_library(host-services STATIC
   src/audio_mixer.c
   src/font_service.c
   src/gpu_renderer.c
+  src/gpu_capture.c
   src/gpu_programs.c
   src/gpu_uploads.c
   src/gltf_loader.c

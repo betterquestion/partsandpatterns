@@ -12,6 +12,7 @@ export interface CliArgs {
   readonly width?: number,
   readonly height?: number,
   readonly frames?: number,
+  readonly screenshot?: string,
   readonly vsync: boolean,
   readonly maxFps?: number,
   readonly plugins: string[],
@@ -44,6 +45,7 @@ export function formatHelpText(): string {
     "  --title <title>    Window title",
     "  --width <px>       Window width (default: 1280)",
     "  --height <px>      Window height (default: 720)",
+    "  --screenshot <path>  Save the final window frame as a PNG on exit (run or dev)",
     "  --frames <n>       Exit after N frames (useful for headless/CI runs)",
     "  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)",
     "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
@@ -91,6 +93,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
   let title: string | undefined;
   let width: number | undefined;
   let height: number | undefined;
+  let screenshot: string | undefined;
   let frames: number | undefined;
   let vsync = true;
   let maxFps: number | undefined;
@@ -138,6 +141,10 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
     } else if(arg === "--height") {
       height = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
       i++;
+    } else if(arg === "--screenshot") {
+      if(command === "build") throw new CliUsageError("--screenshot is available with run or dev");
+      screenshot = resolve(cwd, requireFlagValue(argv, i, arg));
+      i++;
     } else if(arg === "--frames") {
       frames = parsePositiveIntFlag(requireFlagValue(argv, i, arg), arg);
       i++;
@@ -174,6 +181,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       width,
       height,
       frames,
+      screenshot,
       vsync,
       maxFps,
       plugins,
