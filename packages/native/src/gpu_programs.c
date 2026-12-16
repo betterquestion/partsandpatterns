@@ -8,6 +8,7 @@
 typedef struct {
   uint32_t id, textures, inputs, outputs, uniform_bytes, sizes[8];
   uint32_t vertex_inputs, fragment_inputs, vertex_bytes, fragment_bytes;
+  bool vertex_frame, fragment_frame;
   SDL_GPUShader *vertex, *fragment;
   SDL_GPUComputePipeline *compute;
   SDL_GPUGraphicsPipeline *pipelines[3][PIPELINE_STATES];
@@ -83,7 +84,13 @@ bool pp_upload_program(const uint32_t *info, size_t count, const uint8_t *code, 
   const size_t base = 9 + info[3] + info[4];
   // Graphics shaders can append vertex uniform bytes, read count and sizes.
   if (count != base && (info[1] || count < base + 2 || info[base] > 4096 ||
-      info[base+1] > 4 || count != base + 2 + info[base+1])) return false;
+      info[base+1] > 4)) return false;
+  uint32_t frame_stages = 0;
+  if (count > base) {
+    const size_t end = base + 2 + info[base+1];
+    if (count == end + 1 && info[end] <= 3) frame_stages = info[end];
+    else if (count != end) return false;
+  }
   Program *slot = program_for(info[0]);
   if (!slot) slot = program_for(0);
   if (!slot) return false;
@@ -103,6 +110,8 @@ bool pp_upload_program(const uint32_t *info, size_t count, const uint8_t *code, 
     if (!p.compute) return false;
   } else {
     if (p.outputs || !valid_code(vs, vs_size)) return false;
+    p.vertex_frame = (frame_stages & 1) != 0;
+    p.fragment_frame = (frame_stages & 2) != 0;
     p.fragment_inputs = p.inputs;
     p.fragment_bytes = p.uniform_bytes;
     if (count > base) {
@@ -117,7 +126,7 @@ bool pp_upload_program(const uint32_t *info, size_t count, const uint8_t *code, 
     }
     SDL_GPUShaderCreateInfo si = {
       .format = format, .stage = SDL_GPU_SHADERSTAGE_VERTEX, .code = vs, .code_size = vs_size,
-      .entrypoint = dx ? "main" : "vs_main", .num_uniform_buffers = 2 + (p.vertex_bytes != 0),
+      .entrypoint = dx ? "main" : "vs_main", .num_uniform_buffers = 2 + (p.vertex_bytes != 0) + p.vertex_frame,
       .num_storage_buffers = p.vertex_inputs
     };
     p.vertex = SDL_CreateGPUShader(device, &si);
@@ -128,7 +137,7 @@ bool pp_upload_program(const uint32_t *info, size_t count, const uint8_t *code, 
     si.entrypoint = dx ? "main" : "fs_main";
     si.num_samplers = p.textures;
     si.num_storage_buffers = p.fragment_inputs;
-    si.num_uniform_buffers = p.fragment_bytes != 0;
+    si.num_uniform_buffers = (p.fragment_bytes != 0) + p.fragment_frame;
     p.fragment = SDL_CreateGPUShader(device, &si);
     if (!p.fragment) {
       release(&p);
@@ -237,7 +246,7 @@ bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t
   return SDL_SubmitGPUCommandBuffer(cmd);
 }
 
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model) {
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame) {
   const uint32_t *s = draw->slots;
   Program *p = program_for(s[0]);
   Resources r = {0};
@@ -249,6 +258,8 @@ bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDr
   SDL_PushGPUVertexUniformData(cmd, 0, vp, 64);
   SDL_PushGPUVertexUniformData(cmd, 1, model, 64);
   if (p->vertex_bytes) SDL_PushGPUVertexUniformData(cmd, 2, draw->data, p->vertex_bytes);
+  if (p->vertex_frame) SDL_PushGPUVertexUniformData(cmd, 2 + (p->vertex_bytes != 0), frame, 32);
+  if (p->fragment_frame) SDL_PushGPUFragmentUniformData(cmd, p->fragment_bytes != 0, frame, 32);
   if (p->vertex_inputs) SDL_BindGPUVertexStorageBuffers(pass, 0, r.input, p->vertex_inputs);
   if (p->fragment_bytes) SDL_PushGPUFragmentUniformData(cmd, 0, draw->data, p->fragment_bytes);
   if (p->textures) SDL_BindGPUFragmentSamplers(pass, 0, r.samplers, p->textures);

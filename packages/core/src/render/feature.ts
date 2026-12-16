@@ -543,6 +543,7 @@ export class RenderFeature extends Feature {
       system(
         {
           platform: PlatformResource,
+          time: Time,
           meshes: Assets(Mesh),
           materials: Assets(Material),
           textures: Assets(Texture),
@@ -565,6 +566,7 @@ export class RenderFeature extends Feature {
         },
         ({
           platform,
+          time,
           meshes,
           materials,
           textures,
@@ -1135,6 +1137,7 @@ export class RenderFeature extends Feature {
           }
 
           const packet: RenderFramePacket = {
+            elapsed: time.elapsed,
             cameras,
             cameraPasses,
             opaqueMeshes,

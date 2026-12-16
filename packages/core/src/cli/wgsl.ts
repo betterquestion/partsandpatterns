@@ -40,7 +40,7 @@ function checkSlots(items: Binding[], set: number, start = 0) {
   }
 }
 
-export function shaderLayout(stage: Stage, info: Reflection) {
+export function shaderLayout(stage: Stage, info: Reflection, frame = false) {
   const uniforms = info.ubos ?? [];
   const textures = info.textures ?? [];
   const reads = info.ssbos?.filter(b => b.readonly) ?? [];
@@ -62,7 +62,11 @@ export function shaderLayout(stage: Stage, info: Reflection) {
       if(input.type !== ["vec3", "vec3", "vec2"][input.location]) throw new Error("Expected mesh position, normal or UV input");
     }
   }
-  const material = stage === "vs" ? uniforms.slice(2) : uniforms;
+  const user = stage === "vs" ? uniforms.slice(2) : uniforms;
+  if(frame && (compute || user.at(-1)?.block_size !== 32)) {
+    throw new Error("Frame globals require a 32-byte graphics uniform at group 3 binding 1");
+  }
+  const material = frame ? user.slice(0, -1) : user;
   if(material.length > 1 || (material[0]?.block_size ?? 0) > 4096) {
     throw new Error("Expected at most one uniform block of up to 4096 bytes");
   }
@@ -90,10 +94,19 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
   const glsl = out + ({ vs: ".vert", fs: ".frag", cs: ".comp" })[stage];
   run("naga", path, glsl, ...args, "--profile", "core450");
   const lines = readFileSync(glsl, "utf8").split("\n");
+  const hasMaterial = lines.some(line => /\buniform\b/.test(line) &&
+    (/_group_3_binding_0_(vs|fs)/.test(line) || /_group_1_binding_2_vs/.test(line)));
+  let frame = false;
   const mapped = lines.map(line => {
     if(!/\b(uniform|buffer)\b/.test(line)) return line;
     const slot = /_group_(\d+)_binding_(\d+)_(vs|fs|cs)/.exec(line);
     if(!slot) throw new Error("Cannot map shader binding " + line);
+    // SDL uniform slots are contiguous even when this stage omits material data.
+    if(stage !== "cs" && slot[1] === "3" && slot[2] === "1" && /\buniform\b/.test(line)) {
+      frame = true;
+      const binding = (stage === "vs" ? 2 : 0) + Number(hasMaterial);
+      return `layout(set=${stage === "vs" ? 1 : 3}, binding=${binding}) ${line}`;
+    }
     // Let both stages reference the same WGSL material declaration.
     if(stage === "vs" && slot[1] === "3" && slot[2] === "0" && /\buniform\b/.test(line)) {
       return "layout(set=1, binding=2) " + line;
@@ -103,7 +116,7 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
   writeFileSync(glsl, mapped.join("\n"));
   run("glslangValidator", "-V", glsl, "--source-entrypoint", "main", "-e", entry, "-o", spv);
   const info: Reflection = JSON.parse(run("spirv-cross", spv, "--reflect"));
-  const layout = shaderLayout(stage, info);
+  const layout = shaderLayout(stage, info, frame);
   const code: Partial<Record<Exclude<ShaderTarget, "all">, Buffer>> = {};
   if(target === "all" || target === "spirv") code.spirv = readFileSync(spv);
   if(target === "all" || target === "msl") {
@@ -124,7 +137,7 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
     run("dxc", "-T", profile + "_6_0", "-E", "main", "-Fo", out + ".dxil", hlsl);
     code.dxil = readFileSync(out + ".dxil");
   }
-  return { layout, code };
+  return { layout, code, frame };
 }
 
 function compileShaderData(path: string, target: ShaderTarget) {
@@ -136,7 +149,9 @@ function compileShaderData(path: string, target: ShaderTarget) {
     if(vertex) {
       Object.assign(stage.layout, {
         vertexUniformBytes: vertex.layout.uniformBytes,
-        vertexInputs: vertex.layout.inputs
+        vertexInputs: vertex.layout.inputs,
+        vertexFrame: vertex.frame,
+        fragmentFrame: stage.frame
       });
     }
     const data = { kind: compute ? "compute" : "graphics", ...stage.layout, vertex: vertex?.code, code: stage.code };

@@ -21,8 +21,8 @@ void pp_present_capture(const FrameCapture *capture, SDL_GPUCommandBuffer *cmd, 
 }
 
 void pp_release_programs(void) {}
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model) {
-  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)msaa; (void)vp; (void)model;
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame) {
+  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
   return false;
 }
 

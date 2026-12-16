@@ -94,7 +94,19 @@ Use the returned material handle on `MeshMaterial`. For the complete [runnable s
 
 Both graphics stages can use the same `@group(3) @binding(0) var<uniform>` declaration. The compiler maps it to vertex uniform slot 2 and fragment slot 0. Each stage reads its own prefix of the same `CustomMaterial.inputs` list. For example, declare the first buffer at group 0 binding 0 in the vertex stage and group 2 binding 1 in a fragment stage with one texture. Supply enough bytes for the larger of the two layouts. See [vertex displacement from a compute buffer](../packages/core/test/fixtures/shaders/src/vertex-resources.wgsl).
 
-Start each group at binding zero and use consecutive slots. Place WGSL sampler declarations after the texture and buffer declarations in the same group. Each sampled texture has one sampler, selected by `"repeat"`, `"clamp"` or `"nearest"`. Each pass accepts up to four textures, four input buffers, four output buffers and one uniform block up to 4096 bytes. Match the uniform byte layout to WGSL, including alignment and padding. Use a nonempty multiple of four bytes for storage buffers. Size dynamic arrays for every invocation and guard the last workgroup if needed. Inputs and outputs must use distinct handles.
+For optional per-camera globals, declare this block in a graphics shader. Either stage can use it independently of the material uniform. The renderer supplies world-space camera position, scaled game time in seconds, the window or render target size in pixels, and reciprocal dimensions.
+
+```wgsl
+struct Frame {
+  cameraPos: vec3<f32>,
+  time: f32,
+  viewportSize: vec2<f32>,
+  inverseViewport: vec2<f32>,
+}
+@group(3) @binding(1) var<uniform> frame: Frame;
+```
+
+The reserved frame binding can be used without binding 0. For other resources, start each group at binding zero and use consecutive slots. Place WGSL sampler declarations after the texture and buffer declarations in the same group. Each sampled texture has one sampler, selected by `"repeat"`, `"clamp"` or `"nearest"`. Each pass accepts up to four textures, four input buffers, four output buffers and one uniform block up to 4096 bytes. Match the uniform byte layout to WGSL, including alignment and padding. Use a nonempty multiple of four bytes for storage buffers. Size dynamic arrays for every invocation and guard the last workgroup if needed. Inputs and outputs must use distinct handles.
 
 `ComputePass` runs before `SubmitFrame` by default. Use named `before` and `after` edges to order passes. Outputs remain on the GPU until re-upload or removal. The headless backend skips GPU execution. Custom materials support opaque or alpha blending, front/back/no culling and depth testing and writing. They control their own lighting and do not participate in the built-in shadow pass. Write linear color when rendering to an HDR attachment and display color when rendering directly to the window.
 
