@@ -5,6 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Plugin } from "esbuild";
 
+type ShaderTarget = "spirv" | "msl" | "dxil" | "all";
+
+export function shaderTarget(command: "dev" | "run" | "build", platform: NodeJS.Platform = process.platform, driver = process.env.SDL_GPU_DRIVER): ShaderTarget {
+  if(command === "build") return "all";
+  switch(driver?.toLowerCase()) {
+    case "vulkan": return "spirv";
+    case "metal": return "msl";
+    case "direct3d12": return "dxil";
+  }
+  if(platform === "darwin") return "msl";
+  if(platform === "win32") return "dxil";
+  return "spirv";
+}
+
 type Stage = "vs" | "fs" | "cs";
 type Binding = { name?: string, set: number, binding: number, block_size: number, readonly?: boolean, type: string };
 interface Reflection {
@@ -65,7 +79,7 @@ function run(tool: string, ...args: string[]) {
   return execFileSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
 }
 
-function compile(path: string, dir: string, stage: Stage) {
+function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) {
   const entry = stage + "_main";
   const out = join(dir, entry);
   const spv = out + ".spv";
@@ -88,28 +102,35 @@ function compile(path: string, dir: string, stage: Stage) {
   }
   const info: Reflection = JSON.parse(run("spirv-cross", spv, "--reflect"));
   const layout = shaderLayout(stage, info);
-  const metal = run("spirv-cross", spv, "--msl", "--msl-version", "20100", "--msl-decoration-binding");
-  // Metal numbers uniforms and storage in a single buffer namespace.
-  const msl = metal.replace(/((?:const )?device [^,\n]*?\[\[buffer\()(\d+)/g, (match, prefix: string, index: string) => {
-    const slot = info.ssbos?.find(b => b.name && prefix.includes("device " + b.name + "&"));
-    if(!slot) throw new Error("Cannot resolve Metal storage binding " + prefix);
-    const offset = slot.readonly ? -layout.textures : layout.inputs.length;
-    return prefix + (Number(index) + (info.ubos?.length ?? 0) + offset);
-  });
-  const hlsl = out + ".hlsl";
-  run("spirv-cross", spv, "--hlsl", "--shader-model", "60", "--output", hlsl);
-  const profile = stage === "fs" ? "ps" : stage;
-  run("dxc", "-T", profile + "_6_0", "-E", "main", "-Fo", out + ".dxil", hlsl);
-  const code = { spirv: readFileSync(spv), msl: Buffer.from(msl + "\0"), dxil: readFileSync(out + ".dxil") };
+  const code: Partial<Record<Exclude<ShaderTarget, "all">, Buffer>> = {};
+  if(target === "all" || target === "spirv") code.spirv = readFileSync(spv);
+  if(target === "all" || target === "msl") {
+    const metal = run("spirv-cross", spv, "--msl", "--msl-version", "20100", "--msl-decoration-binding");
+    // Metal numbers uniforms and storage in a single buffer namespace.
+    const msl = metal.replace(/((?:const )?device [^,\n]*?\[\[buffer\()(\d+)/g, (match, prefix: string, index: string) => {
+      const slot = info.ssbos?.find(b => b.name && prefix.includes("device " + b.name + "&"));
+      if(!slot) throw new Error("Cannot resolve Metal storage binding " + prefix);
+      const offset = slot.readonly ? -layout.textures : layout.inputs.length;
+      return prefix + (Number(index) + (info.ubos?.length ?? 0) + offset);
+    });
+    code.msl = Buffer.from(msl + "\0");
+  }
+  if(target === "all" || target === "dxil") {
+    const hlsl = out + ".hlsl";
+    run("spirv-cross", spv, "--hlsl", "--shader-model", "60", "--output", hlsl);
+    const profile = stage === "fs" ? "ps" : stage;
+    run("dxc", "-T", profile + "_6_0", "-E", "main", "-Fo", out + ".dxil", hlsl);
+    code.dxil = readFileSync(out + ".dxil");
+  }
   return { layout, code };
 }
 
-export function compileGameShader(path: string) {
+export function compileGameShader(path: string, target: ShaderTarget = "all") {
   const dir = mkdtempSync(join(tmpdir(), "partsandpatterns-shader-"));
   try {
     const compute = path.endsWith(".compute.wgsl");
-    const vertex = compute ? undefined : compile(path, dir, "vs");
-    const stage = compile(path, dir, compute ? "cs" : "fs");
+    const vertex = compute ? undefined : compile(path, dir, "vs", target);
+    const stage = compile(path, dir, compute ? "cs" : "fs", target);
     const data = { kind: compute ? "compute" : "graphics", ...stage.layout, vertex: vertex?.code, code: stage.code };
     return "export default " + JSON.stringify(data, (_, value) => value?.type === "Buffer" ? value.data : value) + ";";
   } finally {
@@ -117,19 +138,19 @@ export function compileGameShader(path: string) {
   }
 }
 
-export function shaderPlugin(dev = false): Plugin {
+export function shaderPlugin(dev: boolean, target: ShaderTarget): Plugin {
   const cache = new Map<string, { hash: string, contents: string }>();
   return {
     name: "partsandpatterns-wgsl",
     setup(build) {
       build.onLoad({ filter: /\.wgsl$/ }, ({ path }) => {
-        if(!dev) return { contents: compileGameShader(path), loader: "js" };
+        if(!dev) return { contents: compileGameShader(path, target), loader: "js" };
         const hash = createHash("sha256").update(readFileSync(path)).digest("hex");
         let cached = cache.get(path);
         if(cached?.hash !== hash) {
           // A system-only hot swap would leave the previous shader assets in the live world.
           const key = JSON.stringify("shader:" + path);
-          const contents = compileGameShader(path) + `
+          const contents = compileGameShader(path, target) + `
 const registry = globalThis.__partsandpatternsDevRegistry;
 const previous = registry.entries.get(${key});
 if(previous && previous !== "${hash}") registry.needsFullReset = true;

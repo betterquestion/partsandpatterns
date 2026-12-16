@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { shaderPlugin } from "./wgsl.ts";
+import { shaderPlugin, shaderTarget } from "./wgsl.ts";
 import { exportGame } from "./export-game.ts";
 import { StackTraces } from "./stack-traces.ts";
 import { assertNativeHostBuilt } from "../native/index.ts";
@@ -269,7 +269,7 @@ async function main(): Promise<void> {
 
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
-  const wgsl = shaderPlugin(args.watch);
+  const wgsl = shaderPlugin(args.watch, shaderTarget(args.command));
   const traces = new StackTraces(args.rootDir);
   const watchers: FSWatcher[] = [];
   let rebuildQueue: SerializedRebuildQueue | null = null;
