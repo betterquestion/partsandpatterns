@@ -63,7 +63,7 @@ All heavy resources (textures, meshes, materials, shaders, fonts, audio) are own
 | `Texture` | PNG, JPEG, WebP, AVIF | `SDL3_image` |
 | `Mesh` / `Scene` | glTF 2.0 / GLB | `cgltf` |
 | `Font` | TTF, OTF | `SDL3_ttf` |
-| `AudioClip` | WAV, OGG, MP3 | `SDL3_mixer` |
+| `AudioClip` | WAV, OGG Vorbis, MP3, FLAC | `SDL3_mixer` via `decode`. Older hosts exposing only `decodeWav` support WAV only. |
 | `Shader` | WGSL (precompiled in builds, live-compiled in dev) | `naga`, `glslangValidator`, `spirv-cross`, `dxc` |
 | `Text` / `Json` / `Bytes` | Any | `platform.fs` |
 

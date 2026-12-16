@@ -43,7 +43,7 @@ Stay inside the **SDL3 ecosystem** wherever an official satellite exists (simpli
 | Shader Cross-Compilation | `naga`, `glslangValidator`, `spirv-cross`, `dxc` (build-time) | WGSL → SPIR-V / MSL / DXIL / HLSL |
 | Image Decoding | **SDL3_image** | PNG, JPEG, WebP, AVIF |
 | Typography / Text Shaping | **SDL3_ttf** | FreeType + HarfBuzz (kerning, Unicode, RTL) |
-| Audio Mixing & Codecs | **SDL3_mixer** | WAV/OGG/MP3, tracks, buses, spatial effects |
+| Audio Mixing & Codecs | **SDL3_mixer** | WAV/OGG Vorbis/MP3/FLAC, tracks, buses, spatial effects |
 | HTTP / HTTPS (`fetch`) | **libcurl** (`curl_multi`) | Single-API async HTTP/TLS on desktop/mobile; thin C interface for console SDK swap |
 | 3D Models | **cgltf** | Header-only C glTF 2.0 / GLB parser |
 | 2D Physics (optional addon) | **Box2D v3** | C, multithreaded 2D rigidbodies & queries |
