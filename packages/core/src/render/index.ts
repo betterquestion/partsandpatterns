@@ -13,6 +13,7 @@ export {
   RenderTexture,
   Texture,
   type MeshData,
+  type MorphTarget,
   type TextureData
 } from "./mesh.ts";
 export {

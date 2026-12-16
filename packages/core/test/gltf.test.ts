@@ -546,7 +546,9 @@ hooks.onShutdown = () => {
         new Uint8Array(q0Idx.buffer),
         new Uint8Array(q1Pos.buffer),
         new Uint8Array(q1Idx.buffer),
-        redPng
+        redPng,
+        new Uint8Array([2]),
+        new Uint8Array(new Float32Array([0, -0.5, 0.25]).buffer)
       ]);
 
       // Authored 4x4 matrix for ChildMatrixNode: translation (0, 5, 0), scale (2, 2, 2)
@@ -592,14 +594,24 @@ hooks.onShutdown = () => {
           { buffer: 0, byteOffset: packed.offsets[2], byteLength: packed.lengths[2], target: 34963 },
           { buffer: 0, byteOffset: packed.offsets[3], byteLength: packed.lengths[3], target: 34962 },
           { buffer: 0, byteOffset: packed.offsets[4], byteLength: packed.lengths[4], target: 34963 },
-          { buffer: 0, byteOffset: packed.offsets[5], byteLength: packed.lengths[5] }
+          { buffer: 0, byteOffset: packed.offsets[5], byteLength: packed.lengths[5] },
+          { buffer: 0, byteOffset: packed.offsets[6], byteLength: packed.lengths[6] },
+          { buffer: 0, byteOffset: packed.offsets[7], byteLength: packed.lengths[7] }
         ],
         accessors: [
           { bufferView: 0, componentType: 5126, count: 4, type: "VEC3", min: [0, 0, 0], max: [2, 2, 0] },
           { bufferView: 1, componentType: 5126, count: 4, type: "VEC2" },
           { bufferView: 2, componentType: 5123, count: 6, type: "SCALAR" },
           { bufferView: 3, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 0, 1] },
-          { bufferView: 4, componentType: 5123, count: 3, type: "SCALAR" }
+          { bufferView: 4, componentType: 5123, count: 3, type: "SCALAR" },
+          {
+            componentType: 5126,
+            count: 4,
+            type: "VEC3",
+            min: [0, -0.5, 0],
+            max: [0, 0, 0.25],
+            sparse: { count: 1, indices: { bufferView: 6, componentType: 5121 }, values: { bufferView: 7 } }
+          }
         ],
         images: [
           { name: "EmbeddedRed", bufferView: 5, mimeType: "image/png" }
@@ -635,8 +647,8 @@ hooks.onShutdown = () => {
           {
             name: "MultiPrimMesh",
             primitives: [
-              { attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0 },
-              { attributes: { POSITION: 3 }, indices: 4, material: 1 }
+              { attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0, targets: [{ POSITION: 5 }] },
+              { attributes: { POSITION: 3 }, indices: 4, material: 1, targets: [{ NORMAL: 3, TANGENT: 3 }] }
             ]
           }
         ]
@@ -772,6 +784,12 @@ const game = createGame({ mode: "release" })
 
       output = {
         mergedVerts: merged.vertexCount,
+        positionDelta: Array.from(p0.morphTargets[0].positions),
+        sceneDelta: Array.from(meshes.get(embScene.meshes[0].primitives[0].mesh).morphTargets[0].positions),
+        mergedDelta: Array.from(merged.morphTargets[0].positions),
+        mergedNormals: Array.from(merged.morphTargets[0].normals),
+        tangentDelta: Array.from(p1.morphTargets[0].tangents),
+        noMorph: !meshes.get(extScene.meshes[0].primitives[0].mesh).morphTargets,
         mergedIndices: merged.indexCount,
         p0Verts: p0.vertexCount,
         p0Normal0: [p0.normals[0], p0.normals[1], p0.normals[2]],
@@ -823,6 +841,13 @@ hooks.onShutdown = () => {
       const data = JSON.parse(res.stdout);
 
       // Multi-primitive merged mesh (#Mesh0) and individual primitives (#Mesh0.0 / #Mesh0/Primitive1)
+      const delta = [0, 0, 0, 0, 0, 0, 0, -0.5, 0.25, 0, 0, 0];
+      expect(data.positionDelta).toEqual(delta);
+      expect(data.sceneDelta).toEqual(delta);
+      expect(data.mergedDelta).toEqual([...delta, ...new Float32Array(9)]);
+      expect(data.mergedNormals).toEqual([...new Float32Array(12), ...q1Pos]);
+      expect(data.tangentDelta).toEqual(Array.from(q1Pos));
+      expect(data.noMorph).toBe(true);
       expect(data.mergedVerts).toBe(7);
       expect(data.mergedIndices).toBe(9);
       expect(data.p0Verts).toBe(4);

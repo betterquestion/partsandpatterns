@@ -1,7 +1,15 @@
 import { defineAssetType } from "../assets/index.ts";
 import { Aabb3D, Vec3 } from "../math/index.ts";
 
+/** Relative XYZ deltas in vertex order, including three components for tangents. */
+export interface MorphTarget {
+  readonly positions?: Float32Array,
+  readonly normals?: Float32Array,
+  readonly tangents?: Float32Array
+}
+
 export interface MeshData {
+  readonly morphTargets?: readonly MorphTarget[],
   readonly positions: Float32Array,
   readonly normals: Float32Array,
   readonly uvs: Float32Array,

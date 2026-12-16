@@ -10,7 +10,7 @@ import {
   type World
 } from "../ecs/index.ts";
 import { Color } from "../math/index.ts";
-import { getNativeHostGlobal, type PlatformFilesystem } from "../platform/index.ts";
+import { getNativeHostGlobal, type NativeHostGltfParsedMesh, type PlatformFilesystem } from "../platform/index.ts";
 import { ChildOf, GlobalTransform, Transform, type TransformInstance } from "../transform/index.ts";
 import { CastShadows, Mesh3D, MeshMaterial, ReceiveShadows, Visibility } from "./components.ts";
 import { Material, StandardMaterial, type StandardMaterialData } from "./material.ts";
@@ -265,7 +265,12 @@ export async function loadGltfMeshAsset(path: string, fs: PlatformFilesystem): P
   }
   const externalBuffers = await loadExternalGltfBuffers(filePath, bytes, fs);
   const parsed = host.gltf.parseMesh(bytes, meshIndex, primitiveIndex, externalBuffers);
-  return createMeshData(parsed.positions, parsed.normals, parsed.uvs, parsed.indices, parsed.tangents);
+  return meshFromPrimitive(parsed);
+}
+
+function meshFromPrimitive(parsed: NativeHostGltfParsedMesh) {
+  const mesh = createMeshData(parsed.positions, parsed.normals, parsed.uvs, parsed.indices, parsed.tangents);
+  return parsed.morphTargets ? { ...mesh, morphTargets: parsed.morphTargets } : mesh;
 }
 
 export async function loadGltfSceneAsset(
@@ -355,13 +360,7 @@ export async function loadGltfSceneAsset(
     const primitives: GltfPrimitiveRef[] = [];
     for(let p = 0; p < srcMesh.primitives.length; p++) {
       const srcPrim = srcMesh.primitives[p]!;
-      const meshData = createMeshData(
-        srcPrim.positions,
-        srcPrim.normals,
-        srcPrim.uvs,
-        srcPrim.indices,
-        srcPrim.tangents
-      );
+      const meshData = meshFromPrimitive(srcPrim);
       const meshHandle = assets.add(Mesh, meshData);
       const matIdx = srcPrim.materialIndex ?? -1;
       const matHandle = matIdx >= 0 && matIdx < materialHandles.length ? materialHandles[matIdx] : undefined;
