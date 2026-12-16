@@ -41,6 +41,20 @@ test("validates reflected descriptor sets, storage ordering and workgroup sizes"
   expect(() => shaderLayout("cs", { entryPoints, ubos: [{ ...read, set: 2, block_size: 4097 }] })).toThrow(/4096/);
 });
 
+test("checks vertex material slots and rejects writes and oversized uniforms", () => {
+  const matrix = { binding: 0, set: 1, type: "mat4", block_size: 64 };
+  const material = { ...matrix, binding: 2, block_size: 16 };
+  const input = { ...matrix, set: 0, readonly: true };
+  const matrices = [matrix, { ...matrix, binding: 1 }];
+  const layout = { entryPoints: [{}], ubos: [...matrices, material], ssbos: [input] };
+  expect(shaderLayout("vs", layout).inputs).toEqual([64]);
+  expect(shaderLayout("vs", layout).uniformBytes).toBe(16);
+  expect(shaderLayout("vs", { ...layout, ubos: matrices }).uniformBytes).toBe(0);
+  expect(() => shaderLayout("vs", { ...layout, ssbos: [matrix] })).toThrow(/compute/);
+  expect(() => shaderLayout("vs", { ...layout, ssbos: [{ ...input, binding: 1 }] })).toThrow(/binding/);
+  expect(() => shaderLayout("vs", { ...layout, ubos: [...matrices, { ...material, block_size: 4097 }] })).toThrow(/4096/);
+});
+
 test("orders compute passes before draws, preserves uniform slices and releases shader assets", () => {
   const log: string[] = [];
   const backend = new NativeGpuRenderBackend({
@@ -119,6 +133,16 @@ test.skipIf(!hasTools)("compiles shipped game fixtures and assigns distinct Meta
     const source = compileGameShader(join(import.meta.dir, "fixtures/shaders/src", file));
     return JSON.parse(source.slice("export default ".length, -1));
   }
+  const displaced = compile("vertex-resources.wgsl");
+  expect(displaced.vertexUniformBytes).toBe(16);
+  expect(displaced.vertexInputs).toEqual([0]);
+  expect(displaced.uniformBytes).toBe(0);
+  expect(displaced.inputs).toEqual([]);
+  const vs = displaced.vertex!;
+  expect(vs.spirv!.slice(0, 4)).toEqual([3, 2, 35, 7]);
+  expect(vs.dxil!.slice(0, 4)).toEqual([68, 88, 66, 67]);
+  const metal = Buffer.from(vs.msl!).toString();
+  expect([...metal.matchAll(/\[\[buffer\((\d+)\)\]\]/g)].map(m => Number(m[1])).sort()).toEqual([0, 1, 2, 3]);
   const cs = compile("ridges.compute.wgsl");
   const fs = compile("sunset.wgsl");
   expect(cs.threads).toEqual([32, 1, 1]);

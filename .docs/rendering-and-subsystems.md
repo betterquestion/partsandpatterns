@@ -86,9 +86,11 @@ Use the returned material handle on `MeshMaterial`. For the complete [runnable s
 
 | Stage | Entry | WGSL contract |
 | --- | --- | --- |
-| Vertex | `vs_main` | Position, normal and UV at locations 0, 1 and 2. Use group 1 bindings 0 and 1 for view-projection and model matrices (`mat4x4<f32>`). |
+| Vertex | `vs_main` | Position, normal and UV at locations 0, 1 and 2. Use group 1 bindings 0 and 1 for view-projection and model matrices (`mat4x4<f32>`). Read the material uniform at group 3 binding 0 and read-only storage at group 0 starting at binding 0. |
 | Fragment | `fs_main` | Group 2 contains sampled 2D textures followed by read-only storage buffers. Group 3 binding 0 holds optional uniform data. Write a color at location 0. |
 | Compute | `cs_main` | Group 0 contains sampled 2D textures followed by read-only storage buffers. Group 1 contains read-write storage buffers. Group 2 binding 0 holds optional uniform data. |
+
+Both graphics stages can use the same `@group(3) @binding(0) var<uniform>` declaration. The compiler maps it to vertex uniform slot 2 and fragment slot 0. Each stage reads its own prefix of the same `CustomMaterial.inputs` list. For example, declare the first buffer at group 0 binding 0 in the vertex stage and group 2 binding 1 in a fragment stage with one texture. Supply enough bytes for the larger of the two layouts. See [vertex displacement from a compute buffer](../packages/core/test/fixtures/shaders/src/vertex-resources.wgsl).
 
 Start each group at binding zero and use consecutive slots. Place WGSL sampler declarations after the texture and buffer declarations in the same group. Each sampled texture has one sampler, selected by `"repeat"`, `"clamp"` or `"nearest"`. Each pass accepts up to four textures, four input buffers, four output buffers and one uniform block up to 4096 bytes. Match the uniform byte layout to WGSL, including alignment and padding. Use a nonempty multiple of four bytes for storage buffers. Size dynamic arrays for every invocation and guard the last workgroup if needed. Inputs and outputs must use distinct handles.
 

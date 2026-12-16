@@ -55,13 +55,15 @@ export function shaderLayout(stage: Stage, info: Reflection) {
   checkSlots(uniforms, compute ? 2 : group + 1);
   if(!compute && writes.length) throw new Error("Only compute shaders can write storage buffers");
   if(stage === "vs") {
-    if(textures.length || reads.length || uniforms.length !== 2 || uniforms.some(b => b.block_size !== 64)) {
+    if(textures.length || uniforms.length < 2 || uniforms[0]!.block_size !== 64 || uniforms[1]!.block_size !== 64) {
       throw new Error("Vertex stage expects view-projection and model matrices at group 1 bindings 0 and 1");
     }
     for(const input of info.inputs ?? []) {
       if(input.type !== ["vec3", "vec3", "vec2"][input.location]) throw new Error("Expected mesh position, normal or UV input");
     }
-  } else if(uniforms.length > 1 || (uniforms[0]?.block_size ?? 0) > 4096) {
+  }
+  const material = stage === "vs" ? uniforms.slice(2) : uniforms;
+  if(material.length > 1 || (material[0]?.block_size ?? 0) > 4096) {
     throw new Error("Expected at most one uniform block of up to 4096 bytes");
   }
   const threads = info.entryPoints[0]?.workgroup_size ?? [1, 1, 1];
@@ -70,7 +72,7 @@ export function shaderLayout(stage: Stage, info: Reflection) {
     textures: textures.length,
     inputs: reads.map(b => b.block_size),
     outputs: writes.map(b => b.block_size),
-    uniformBytes: uniforms[0]?.block_size ?? 0,
+    uniformBytes: material[0]?.block_size ?? 0,
     threads
   };
 }
@@ -84,22 +86,22 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
   const out = join(dir, entry);
   const spv = out + ".spv";
   const args = ["--entry-point", entry, "--keep-coordinate-space", "--compact"];
-  if(stage === "vs") {
-    run("naga", path, spv, ...args);
-  } else {
-    // SDL expects combined texture/sampler descriptors on Vulkan.
-    const glsl = out + (stage === "fs" ? ".frag" : ".comp");
-    run("naga", path, glsl, ...args, "--profile", "core450");
-    const lines = readFileSync(glsl, "utf8").split("\n");
-    const mapped = lines.map(line => {
-      if(!/\b(uniform|buffer)\b/.test(line)) return line;
-      const slot = /_group_(\d+)_binding_(\d+)_(fs|cs)/.exec(line);
-      if(!slot) throw new Error("Cannot map shader binding " + line);
-      return `layout(set=${slot[1]}, binding=${slot[2]}) ${line}`;
-    });
-    writeFileSync(glsl, mapped.join("\n"));
-    run("glslangValidator", "-V", glsl, "--source-entrypoint", "main", "-e", entry, "-o", spv);
-  }
+  // SDL uses per-stage uniform slots and combined texture/sampler descriptors.
+  const glsl = out + ({ vs: ".vert", fs: ".frag", cs: ".comp" })[stage];
+  run("naga", path, glsl, ...args, "--profile", "core450");
+  const lines = readFileSync(glsl, "utf8").split("\n");
+  const mapped = lines.map(line => {
+    if(!/\b(uniform|buffer)\b/.test(line)) return line;
+    const slot = /_group_(\d+)_binding_(\d+)_(vs|fs|cs)/.exec(line);
+    if(!slot) throw new Error("Cannot map shader binding " + line);
+    // Let both stages reference the same WGSL material declaration.
+    if(stage === "vs" && slot[1] === "3" && slot[2] === "0" && /\buniform\b/.test(line)) {
+      return "layout(set=1, binding=2) " + line;
+    }
+    return `layout(set=${slot[1]}, binding=${slot[2]}) ${line}`;
+  });
+  writeFileSync(glsl, mapped.join("\n"));
+  run("glslangValidator", "-V", glsl, "--source-entrypoint", "main", "-e", entry, "-o", spv);
   const info: Reflection = JSON.parse(run("spirv-cross", spv, "--reflect"));
   const layout = shaderLayout(stage, info);
   const code: Partial<Record<Exclude<ShaderTarget, "all">, Buffer>> = {};
@@ -131,6 +133,12 @@ export function compileGameShader(path: string, target: ShaderTarget = "all") {
     const compute = path.endsWith(".compute.wgsl");
     const vertex = compute ? undefined : compile(path, dir, "vs", target);
     const stage = compile(path, dir, compute ? "cs" : "fs", target);
+    if(vertex) {
+      Object.assign(stage.layout, {
+        vertexUniformBytes: vertex.layout.uniformBytes,
+        vertexInputs: vertex.layout.inputs
+      });
+    }
     const data = { kind: compute ? "compute" : "graphics", ...stage.layout, vertex: vertex?.code, code: stage.code };
     return "export default " + JSON.stringify(data, (_, value) => value?.type === "Buffer" ? value.data : value) + ";";
   } finally {

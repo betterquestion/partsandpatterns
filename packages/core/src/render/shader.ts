@@ -10,6 +10,8 @@ export interface ShaderData {
   readonly kind: "graphics" | "compute",
   readonly code: Bytecode,
   readonly vertex?: Bytecode,
+  readonly vertexUniformBytes?: number,
+  readonly vertexInputs?: readonly number[],
   readonly uniformBytes: number,
   readonly threads: readonly number[],
   readonly textures: number,
@@ -66,6 +68,10 @@ export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: Shad
   if(!code || (shader.kind === "graphics" && !vertex)) {
     throw new Error(`Shader lacks ${format} code for the active GPU. Set SDL_GPU_DRIVER to match the runtime backend.`);
   }
+  const vertexInputs = shader.vertexInputs ?? [];
+  const extra = shader.vertexUniformBytes || vertexInputs.length
+    ? [shader.vertexUniformBytes ?? 0, vertexInputs.length, ...vertexInputs]
+    : [];
   const info = new Uint32Array([
     id,
     Number(shader.kind === "compute"),
@@ -75,7 +81,8 @@ export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: Shad
     shader.uniformBytes,
     ...shader.threads,
     ...shader.inputs,
-    ...shader.outputs
+    ...shader.outputs,
+    ...extra
   ]);
   return gpu.uploadShader(info, new Uint8Array(code), vertex ? new Uint8Array(vertex) : empty);
 }
