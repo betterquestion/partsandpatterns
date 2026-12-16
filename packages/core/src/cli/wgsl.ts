@@ -91,6 +91,11 @@ function compile(path: string, dir: string, stage: Stage, target: ShaderTarget) 
   run("naga", path, glsl, ...args, "--profile", "core450");
   const lines = readFileSync(glsl, "utf8").split("\n");
   const mapped = lines.map(line => {
+    // Naga targets OpenGL. Vulkan includes the base instance in gl_InstanceIndex.
+    if(stage === "vs") {
+      if(line.trim() === "uniform uint naga_vs_first_instance;") return "";
+      line = line.replace(/\bgl_InstanceID\b/g, "gl_InstanceIndex").replace(/\bnaga_vs_first_instance\b/g, "0u");
+    }
     if(!/\b(uniform|buffer)\b/.test(line)) return line;
     const slot = /_group_(\d+)_binding_(\d+)_(vs|fs|cs)/.exec(line);
     if(!slot) throw new Error("Cannot map shader binding " + line);
