@@ -11,6 +11,8 @@ export interface ShaderData {
   readonly code: Bytecode,
   readonly vertex?: Bytecode,
   readonly vertexUniformBytes?: number,
+  readonly vertexFrame?: boolean,
+  readonly fragmentFrame?: boolean,
   readonly vertexInputs?: readonly number[],
   readonly uniformBytes: number,
   readonly threads: readonly number[],
@@ -69,9 +71,11 @@ export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: Shad
     throw new Error(`Shader lacks ${format} code for the active GPU. Set SDL_GPU_DRIVER to match the runtime backend.`);
   }
   const vertexInputs = shader.vertexInputs ?? [];
-  const extra = shader.vertexUniformBytes || vertexInputs.length
+  const frameStages = (shader.vertexFrame ? 1 : 0) | (shader.fragmentFrame ? 2 : 0);
+  const extra = shader.vertexUniformBytes || vertexInputs.length || frameStages
     ? [shader.vertexUniformBytes ?? 0, vertexInputs.length, ...vertexInputs]
     : [];
+  if(frameStages) extra.push(frameStages);
   const info = new Uint32Array([
     id,
     Number(shader.kind === "compute"),

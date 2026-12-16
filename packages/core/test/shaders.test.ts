@@ -55,6 +55,14 @@ test("checks vertex material slots and rejects writes and oversized uniforms", (
   expect(() => shaderLayout("vs", { ...layout, ubos: [...matrices, { ...material, block_size: 4097 }] })).toThrow(/4096/);
 });
 
+test("keeps optional frame data separate from material uniforms", () => {
+  const frame = { set: 3, binding: 0, type: "Frame", block_size: 32 };
+  const material = { ...frame, block_size: 16 };
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [frame] }, true).uniformBytes).toBe(0);
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [material, { ...frame, binding: 1 }] }, true).uniformBytes).toBe(16);
+  expect(() => shaderLayout("fs", { entryPoints: [{}], ubos: [material] }, true)).toThrow(/32-byte/);
+});
+
 test("orders compute passes before draws, preserves uniform slices and releases shader assets", () => {
   const log: string[] = [];
   const backend = new NativeGpuRenderBackend({
@@ -133,6 +141,13 @@ test.skipIf(!hasTools)("compiles shipped game fixtures and assigns distinct Meta
     const source = compileGameShader(join(import.meta.dir, "fixtures/shaders/src", file));
     return JSON.parse(source.slice("export default ".length, -1));
   }
+  const frame = compile("frame.wgsl");
+  expect(frame.vertexFrame).toBe(true);
+  expect(frame.fragmentFrame).toBe(true);
+  expect(frame.uniformBytes).toBe(0);
+  expect(frame.vertexUniformBytes).toBe(0);
+  expect(Buffer.from(frame.vertex!.msl!).toString()).toContain("[[buffer(2)]]");
+  expect(Buffer.from(frame.code.msl!).toString()).toContain("[[buffer(0)]]");
   const displaced = compile("vertex-resources.wgsl");
   expect(displaced.vertexUniformBytes).toBe(16);
   expect(displaced.vertexInputs).toEqual([0]);

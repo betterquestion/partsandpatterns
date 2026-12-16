@@ -23,4 +23,4 @@ void pp_delete_program(uint32_t id);
 void pp_delete_storage(uint32_t id);
 void pp_release_programs(void);
 bool pp_run_program(const uint32_t *slots, size_t count, const uint8_t *data, size_t len, const float *model);
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model);
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame);

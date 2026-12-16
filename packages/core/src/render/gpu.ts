@@ -119,6 +119,7 @@ export interface UiQuadBatch {
 }
 
 export interface RenderFramePacket {
+  readonly elapsed?: number,
   readonly cameras: ExtractedCamera[],
   readonly cameraPasses?: ExtractedCameraPass[],
   readonly opaqueMeshes: ExtractedMeshDraw[],
@@ -302,7 +303,7 @@ const scratchCameraPos = new Float32Array(4);
 // [144..175]: spot_dir_inner[8]   (xyz=dir, w=cos(innerAngle))
 // [176..207]: spot_color_outer[8] (rgb=color*(intensity/800), w=cos(outerAngle))
 // [208..227]: environment handle bits, intensity, skybox, MSAA and inverse view-projection
-// [228..239]: atlas counts and light indices, cascade splits, camera forward
+// [228..239]: atlas counts and light indices, cascade splits, camera forward.xyz and elapsed seconds
 // [240..399]: three directional, six point and one spot projection (packed consecutively)
 const scratchLights = new Float32Array(GPU_LIGHTS_FLOAT_COUNT);
 // Material packet (20 uniform floats followed by 4 raw handle words):
@@ -767,6 +768,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         scratchLights.set((cam.viewProjectionMatrix.invert() ?? Mat4.identity()).data, 212);
       }
       scratchLights[211] = cam.msaa ? 1 : 0;
+      scratchLights[239] = packet.elapsed ?? 0;
 
       let passBegun = false;
       if(!frameBegun) {

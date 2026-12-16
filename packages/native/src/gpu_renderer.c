@@ -19,7 +19,7 @@ typedef struct Instance { float model[16], tint[4], rect[4], skin[4]; } Instance
 enum {
   ENVIRONMENT_ID = 208, ENVIRONMENT_INTENSITY = 209, CAMERA_MSAA = 211,
   SHADOW_COUNT = 228, SHADOW_GRID = 229, POINT_SHADOW = 230, SPOT_SHADOW = 231,
-  CASCADE_ENDS = 232, SHADOW_MATRICES = 240
+  CASCADE_ENDS = 232, FRAME_TIME = 239, SHADOW_MATRICES = 240
 };
 
 #include "gpu_uploads.h"
@@ -43,6 +43,7 @@ typedef struct PendingCameraPass {
   bool clear_color_target;
   bool has_shadow_casters, msaa;
   float clear_color[4];
+  float frame[8]; // camera position.xyz, time, viewport.xy, inverse viewport.xy
   float vs_uniform[36]; // view_proj (16) + light_view_proj (16) + camera_pos (4)
   float fs_lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS];
   // [0]=bloom_intensity, [1]=bloom_threshold, [2]=exposure, [3]=saturation, [4]=tonemap_mode
@@ -1599,7 +1600,7 @@ static void render_camera_meshes(
 
     if (!env && d->material[9] < 0) continue;
     if (d->custom) {
-      if (!pp_bind_draw(cmd, pass, d->custom, hdr_target, cam->msaa, cam->vs_uniform, d->model)) continue;
+      if (!pp_bind_draw(cmd, pass, d->custom, hdr_target, cam->msaa, cam->vs_uniform, d->model, cam->frame)) continue;
       SDL_GPUBufferBinding vb = { .buffer = slot->vertex_buf }, ib = { .buffer = slot->index_buf };
       SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
       SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -1845,6 +1846,14 @@ void parts_and_patterns_gpu_end_frame(void) {
 
   for (uint32_t ci = 0; ci < g_gpu.camera_count; ci++) {
     PendingCameraPass *cam = &g_gpu.cameras[ci];
+    const float width = (float)(cam->target ? cam->target->width : swap_w);
+    const float height = (float)(cam->target ? cam->target->height : swap_h);
+    memcpy(cam->frame, cam->vs_uniform + 32, 3 * sizeof(float));
+    cam->frame[3] = cam->fs_lights[FRAME_TIME];
+    cam->frame[4] = width;
+    cam->frame[5] = height;
+    cam->frame[6] = 1.0f / width;
+    cam->frame[7] = 1.0f / height;
     bool is_first_cam = ci == first_window;
     bool is_last_cam = ci == last_window;
     if (is_first_cam) cam->clear_color_target = true;
