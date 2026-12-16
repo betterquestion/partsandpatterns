@@ -50,6 +50,10 @@ Both cameras and the `camera3D` bundle accept a texture handle. Leave it unset f
 
 Removing the texture releases both attachments. A camera with a stale or ordinary texture handle is skipped. Run `bun packages/core/src/cli/index.ts run --root packages/core/test/fixtures/targets --width 720 --height 520` and press Space to switch meshes. The thumbnail shows the 2D pattern used by the 3D camera, whose output appears on the large sprite.
 
+### Instanced custom materials
+
+Use `CustomMaterial({ shader, inputs: [transforms], instanceCount: 24 })` to draw a mesh 24 times in one submission. Read `@builtin(instance_index) i: u32` in the vertex stage and index the corresponding storage buffer with `i`. Provide data for every instance and keep the mesh bounds large enough for the full group. Each entity keeps its own bindings and model transform. The count defaults to one.
+
 ### WGSL Shader Pipeline
 Import a graphics shader from a `.wgsl` file or a compute shader from a `.compute.wgsl` file in the game source tree. Install Naga 31.0.1, `glslangValidator` and `spirv-cross` (for reflection) on the developer PATH. Direct3D and portable builds also need `dxc`. The CLI targets Vulkan on Linux, Metal on macOS and Direct3D 12 on Windows during run and dev. Set `SDL_GPU_DRIVER` to `vulkan`, `metal` or `direct3d12` to override the default. Builds ship SPIR-V, Metal source and DXIL with reflection metadata and select the format at runtime. Players need no shader tools. During development, editing an imported shader under `src/` triggers a world reset on successful recompilation. A failed compilation leaves the running game intact.
 

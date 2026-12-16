@@ -33,7 +33,9 @@ export interface CustomMaterialOptions extends ShaderBindings {
   readonly blend?: "opaque" | "alpha",
   readonly cull?: "none" | "back" | "front",
   readonly depthTest?: boolean,
-  readonly depthWrite?: boolean
+  readonly depthWrite?: boolean,
+  /** One indexed draw. Use @builtin(instance_index) to address vertex storage. */
+  readonly instanceCount?: number
 }
 
 export interface ComputePassOptions extends ShaderBindings {
@@ -97,6 +99,7 @@ export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOpt
   slots.set([binding.shader, textures.length, inputs.length, outputs.length]);
   if(compute) slots.set(binding.groups, 6);
   else {
+    slots[8] = binding.instanceCount ?? 1;
     slots[6] = mesh;
     const blend = binding.blend === "alpha";
     const cull = binding.cull === "none" ? 2 : binding.cull === "front" ? 4 : 0;

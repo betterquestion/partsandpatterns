@@ -1603,7 +1603,9 @@ static void render_camera_meshes(
       SDL_GPUBufferBinding vb = { .buffer = slot->vertex_buf }, ib = { .buffer = slot->index_buf };
       SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
       SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-      SDL_DrawGPUIndexedPrimitives(pass, slot->index_count, 1, 0, 0, 0);
+      // Older packets left the instance count slot zero.
+      uint32_t instances = d->custom->slots[8];
+      SDL_DrawGPUIndexedPrimitives(pass, slot->index_count, instances ? instances : 1, 0, 0, 0);
       last_pipe = NULL;
       SDL_PushGPUVertexUniformData(cmd, 0, cam->vs_uniform, sizeof(cam->vs_uniform));
       SDL_PushGPUFragmentUniformData(cmd, 0, cam->fs_lights, sizeof(cam->fs_lights));
