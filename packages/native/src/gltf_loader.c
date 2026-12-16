@@ -428,6 +428,42 @@ static bool generate_tangents(
   return true;
 }
 
+static bool allocate_targets(PartsAndPatternsParsedMesh *mesh, size_t count, size_t vertices) {
+  if (!count) return true;
+  // Bound the expanded size even for sparse targets with few stored values.
+  if (!vertices || count > MAX_GLTF_VERTICES / vertices) return false;
+  mesh->targets = checked_calloc(count, sizeof(*mesh->targets));
+  if (!mesh->targets) return false;
+  mesh->target_count = count;
+  return true;
+}
+
+static bool extract_targets(const cgltf_primitive *prim, PartsAndPatternsParsedMesh *mesh) {
+  if (!allocate_targets(mesh, prim->targets_count, mesh->vertex_count)) return false;
+  size_t floats = mesh->vertex_count * 3;
+  for (size_t i = 0; i < prim->targets_count; i++) {
+    const cgltf_morph_target *target = &prim->targets[i];
+    for (size_t j = 0; j < target->attributes_count; j++) {
+      const cgltf_attribute *attr = &target->attributes[j];
+      int channel;
+      switch (attr->type) {
+        case cgltf_attribute_type_position: channel = PP_MORPH_POSITION; break;
+        case cgltf_attribute_type_normal: channel = PP_MORPH_NORMAL; break;
+        case cgltf_attribute_type_tangent: channel = PP_MORPH_TANGENT; break;
+        default: continue;
+      }
+      const cgltf_accessor *acc = attr->data;
+      float **dst = &mesh->targets[i].deltas[channel];
+      if (*dst || !acc || acc->count != mesh->vertex_count || acc->type != cgltf_type_vec3) return false;
+      // The bundled cgltf walks sparse overrides with the base stride.
+      if (acc->is_sparse && acc->stride != cgltf_calc_size(acc->type, acc->component_type)) return false;
+      *dst = checked_calloc(floats, sizeof(float));
+      if (!*dst || cgltf_accessor_unpack_floats(acc, *dst, floats) != floats) return false;
+    }
+  }
+  return true;
+}
+
 static bool extract_primitive(
   const cgltf_data *data,
   const cgltf_primitive *prim,
@@ -632,6 +668,11 @@ static bool extract_primitive(
 
   out->vertex_count = vcount;
   out->index_count = icount;
+  if (!extract_targets(prim, out)) {
+    parts_and_patterns_parsed_mesh_free(out);
+    snprintf(err_buf, err_buf_size, "Invalid or oversized glTF morph target");
+    return false;
+  }
   if (prim->material && data->materials && prim->material >= data->materials &&
       (size_t)(prim->material - data->materials) < data->materials_count) {
     out->material_index = (int32_t)(prim->material - data->materials);
@@ -655,6 +696,10 @@ static bool merge_primitives(
   size_t total_v = 0;
   size_t total_i = 0;
   for (size_t p = 0; p < prim_count; p++) {
+    if (prims[p].target_count != prims[0].target_count) {
+      snprintf(err_buf, err_buf_size, "Inconsistent glTF morph target counts");
+      return false;
+    }
     if (!checked_add_size(total_v, prims[p].vertex_count, &total_v) ||
         !checked_add_size(total_i, prims[p].index_count, &total_i)) {
       snprintf(err_buf, err_buf_size, "Integer overflow merging glTF mesh primitives");
@@ -687,10 +732,29 @@ static bool merge_primitives(
     return false;
   }
 
+  if (!allocate_targets(out, prims[0].target_count, total_v)) {
+    parts_and_patterns_parsed_mesh_free(out);
+    snprintf(err_buf, err_buf_size, "Cannot allocate merged glTF morph targets");
+    return false;
+  }
   size_t v_off = 0;
   size_t i_off = 0;
   for (size_t p = 0; p < prim_count; p++) {
     const PartsAndPatternsParsedMesh *src = &prims[p];
+    for (size_t i = 0; i < src->target_count; i++) {
+      for (int c = 0; c < PP_MORPH_CHANNELS; c++) {
+        const float *delta = src->targets[i].deltas[c];
+        if (!delta) continue;
+        float **dst = &out->targets[i].deltas[c];
+        if (!*dst) *dst = checked_calloc(pos_floats, sizeof(float));
+        if (!*dst) {
+          parts_and_patterns_parsed_mesh_free(out);
+          snprintf(err_buf, err_buf_size, "Cannot allocate merged glTF morph deltas");
+          return false;
+        }
+        memcpy(*dst + v_off * 3, delta, src->vertex_count * 3 * sizeof(float));
+      }
+    }
     memcpy(&out->positions[v_off * 3], src->positions, src->vertex_count * 3 * sizeof(float));
     memcpy(&out->normals[v_off * 3], src->normals, src->vertex_count * 3 * sizeof(float));
     memcpy(&out->uvs[v_off * 2], src->uvs, src->vertex_count * 2 * sizeof(float));
@@ -1296,6 +1360,10 @@ fail:
 
 void parts_and_patterns_parsed_mesh_free(PartsAndPatternsParsedMesh *mesh) {
   if (!mesh) return;
+  for (size_t i = 0; i < mesh->target_count; i++) {
+    for (int c = 0; c < PP_MORPH_CHANNELS; c++) free(mesh->targets[i].deltas[c]);
+  }
+  free(mesh->targets);
   free(mesh->positions);
   free(mesh->normals);
   free(mesh->uvs);

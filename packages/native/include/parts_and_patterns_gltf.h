@@ -11,7 +11,15 @@ typedef struct PartsAndPatternsGltfExternalBuffer {
   size_t byte_len;
 } PartsAndPatternsGltfExternalBuffer;
 
+enum { PP_MORPH_POSITION, PP_MORPH_NORMAL, PP_MORPH_TANGENT, PP_MORPH_CHANNELS };
+
+typedef struct PartsAndPatternsMorphTarget {
+  float *deltas[PP_MORPH_CHANNELS];
+} PartsAndPatternsMorphTarget;
+
 typedef struct PartsAndPatternsParsedMesh {
+  PartsAndPatternsMorphTarget *targets;
+  size_t target_count;
   float *positions;
   float *normals;
   float *uvs;

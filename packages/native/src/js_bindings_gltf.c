@@ -120,8 +120,26 @@ static JSValue make_js_parsed_mesh(JSContext *ctx, const PartsAndPatternsParsedM
   JS_SetPropertyStr(ctx, obj, "uvs", uv);
   JS_SetPropertyStr(ctx, obj, "tangents", tan);
   JS_SetPropertyStr(ctx, obj, "indices", idx);
+  if (parsed->target_count) {
+    static const char *names[PP_MORPH_CHANNELS] = { "positions", "normals", "tangents" };
+    JSValue targets = JS_NewArray(ctx);
+    if (JS_IsException(targets) || JS_SetPropertyStr(ctx, obj, "morphTargets", targets) < 0) goto fail;
+    for (size_t i = 0; i < parsed->target_count; i++) {
+      JSValue target = JS_NewObject(ctx);
+      if (JS_IsException(target) || JS_SetPropertyUint32(ctx, targets, (uint32_t)i, target) < 0) goto fail;
+      for (int c = 0; c < PP_MORPH_CHANNELS; c++) {
+        const float *delta = parsed->targets[i].deltas[c];
+        if (!delta) continue;
+        JSValue values = make_typed_array_enum(ctx, JS_TYPED_ARRAY_FLOAT32, delta, parsed->vertex_count * 3 * sizeof(float));
+        if (JS_IsException(values) || JS_SetPropertyStr(ctx, target, names[c], values) < 0) goto fail;
+      }
+    }
+  }
   JS_SetPropertyStr(ctx, obj, "materialIndex", JS_NewInt32(ctx, parsed->material_index));
   return obj;
+fail:
+  JS_FreeValue(ctx, obj);
+  return JS_EXCEPTION;
 }
 
 static JSValue make_js_float_array(JSContext *ctx, const float *vals, size_t count) {
