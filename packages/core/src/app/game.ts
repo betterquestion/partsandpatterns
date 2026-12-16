@@ -357,7 +357,7 @@ export class Game {
   readonly commands: Commands;
   readonly fibers: FiberScheduler;
 
-  private readonly mode: "dev" | "test" | "release";
+  readonly mode: "dev" | "test" | "release";
   private readonly warnWriteAmbiguities: boolean;
   private readonly maxFrameDelta: number;
   private readonly onError: ErrorHandlerFn;
