@@ -1,5 +1,6 @@
 import { skinRadius } from "./skinning.ts";
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
+import { VisibilityPlan } from "./visibility.ts";
 import { MeshScratch } from "./culling.ts";
 import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
@@ -153,6 +154,7 @@ export class RenderFeature extends Feature {
 
     type EcsArchetype = ReturnType<World["_archetypes"]> extends IterableIterator<infer A> ? A : never;
     const scratchLoc: { arch: EcsArchetype | undefined, row: number } = { arch: undefined, row: -1 };
+    const visibility = new VisibilityPlan(game.world);
     const visVisited = new Set<Entity>();
 
     const spawnedSceneRoots = new Map<Entity, { handle: Handle<GltfSceneData>, children: readonly Entity[] }>();
@@ -253,6 +255,8 @@ export class RenderFeature extends Feature {
       system(
         { vis: query({ v: Visibility, iv: mut(InheritedVisibility) }) },
         ({ vis }) => {
+          const propagate = getNativeHostGlobal()?.propagateVisibility;
+          if(propagate) return visibility.run(propagate);
           for(const [entity, { v, iv }] of vis) {
             const mode = v.mode;
             if(mode === "hidden") {

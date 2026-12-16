@@ -67,6 +67,56 @@ done:
   return result;
 }
 
+// Modes are packed by the renderer: 0 inherits, 1 hides, 2 forces visible.
+// The nearest explicit ancestor wins. Bound the walk even for corrupt cycles.
+static JSValue propagate_visibility(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  if (argc < 7) return JS_ThrowTypeError(ctx, "Expected visibility columns and hierarchy");
+  uint32_t offset, count, now;
+  if (JS_ToUint32(ctx, &offset, argv[2]) || JS_ToUint32(ctx, &count, argv[3]) ||
+      JS_ToUint32(ctx, &now, argv[6])) return JS_EXCEPTION;
+  JSValue refs[4], result = JS_EXCEPTION;
+  const void *data[4];
+  size_t sizes[4], held = 0;
+  for (; held < 4; ++held) {
+    JSValueConst arg = argv[held < 2 ? held : held + 2];
+    if (held % 2) data[held] = get_u32_view(ctx, arg, &refs[held], &sizes[held]);
+    else data[held] = get_u8_view(ctx, arg, &refs[held], &sizes[held]);
+    if (!data[held]) goto done;
+  }
+  if (sizes[0] != sizes[1] || offset > sizes[0] || count > sizes[0] - offset ||
+      count > sizes[2] || count > sizes[3]) {
+    result = JS_ThrowRangeError(ctx, "Invalid visibility column lengths");
+    goto done;
+  }
+  const uint8_t *modes = data[0];
+  const uint32_t *parents = data[1];
+  uint8_t *visible = (uint8_t *)data[2];
+  uint32_t *ticks = (uint32_t *)data[3];
+  for (size_t row = 0; row < count; ++row) {
+    size_t index = offset + row;
+    for (size_t depth = 0; !modes[index] && depth < 4096; ++depth) {
+      const uint32_t parent = parents[index];
+      if (parent == UINT32_MAX) break;
+      if (parent >= sizes[0]) {
+        result = JS_ThrowRangeError(ctx, "Invalid visibility parent");
+        goto done;
+      }
+      index = parent;
+    }
+    const uint8_t value = modes[index] != 1;
+    if (visible[row] != value) {
+      visible[row] = value;
+      ticks[row] = now;
+    }
+  }
+  result = JS_UNDEFINED;
+done:
+  while (held) JS_FreeValue(ctx, refs[--held]);
+  return result;
+}
+
 void install_culling_bindings(JSContext *ctx, JSValue host_obj) {
+  JS_SetPropertyStr(ctx, host_obj, "propagateVisibility", JS_NewCFunction(ctx, propagate_visibility, "propagateVisibility", 7));
   JS_SetPropertyStr(ctx, host_obj, "extractMeshes", JS_NewCFunction(ctx, extract_meshes, "extractMeshes", 8));
 }
