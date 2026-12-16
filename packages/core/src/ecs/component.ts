@@ -20,10 +20,10 @@ export type ComponentView<S extends ComponentSchema> = {
   [K in keyof S]: S[K] extends FieldDescriptor<infer V, any> ? V : never
 };
 
-export type ReadonlyComponentView<S extends ComponentSchema> = {
+export type ReadonlyComponentView<S extends ComponentSchema, W = ComponentView<S>> = {
   readonly [K in keyof S]: S[K] extends FieldDescriptor<infer V, any> ? ReadonlyFieldValue<V> : never
 } & {
-  readonly [MUTABLE_TYPE]?: ComponentView<S>
+  readonly [MUTABLE_TYPE]?: W
 };
 
 export type ComponentInit<S extends ComponentSchema> = {
@@ -40,6 +40,7 @@ export interface StructComponentDef<S extends ComponentSchema = ComponentSchema>
   readonly id: number,
   readonly name: string,
   readonly schema: S,
+  readonly mutableViewMethods?: object,
   readonly fieldNames: readonly string[],
   readonly requires: ReadonlyArray<() => ComponentInput>
 }
@@ -109,14 +110,14 @@ export function flattenSpawnables(items: readonly Spawnable[], out: ComponentInp
 
 export type ViewOf<C> =
   C extends StructComponentDef<infer S>
-    ? ComponentView<S>
+    ? ComponentView<S> & (C extends { mutableViewMethods: infer M } ? M : unknown)
     : C extends TagComponentDef
       ? true
       : never;
 
 export type ReadonlyViewOf<C> =
   C extends StructComponentDef<infer S>
-    ? ReadonlyComponentView<S>
+    ? ReadonlyComponentView<S, ViewOf<C>>
     : C extends TagComponentDef
       ? true
       : never;
@@ -214,13 +215,13 @@ export interface BoundCursorView {
 }
 
 /** Creates a single reusable zero-allocation cursor view object for a StructComponentDef. */
-export function createCursorView(def: StructComponentDef<any>): BoundCursorView {
+export function createCursorView(def: StructComponentDef<any>, mutable: boolean): BoundCursorView {
   let currentCols: Record<string, ColumnStorage> = {};
   let currentRow = 0;
   let currentOnWrite: WriteHook | null = null;
   let currentReadOnly = false;
 
-  const view: Record<string, unknown> = {};
+  const view: Record<string, unknown> = mutable && def.mutableViewMethods ? Object.create(def.mutableViewMethods) : {};
   const compositeBinders: Array<(cols: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null, readOnly: boolean) => void> = [];
 
   for(const fieldName of def.fieldNames) {
@@ -353,7 +354,7 @@ export function createEntityCursorView(
   def: StructComponentDef<any>,
   lookup: () => EntityComponentLookup | undefined
 ): Record<string, unknown> {
-  const view: Record<string, unknown> = {};
+  const view: Record<string, unknown> = def.mutableViewMethods ? Object.create(def.mutableViewMethods) : {};
 
   function requireLocation(): EntityComponentLookup {
     const loc = lookup();

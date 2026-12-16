@@ -63,6 +63,11 @@ function makeTransformInstance(init?: ComponentInit<TransformSchema>): Transform
 }
 
 export const Transform = Object.assign(BaseTransform, {
+  mutableViewMethods: {
+    lookAt(this: Mutable<typeof BaseTransform>, target: Vec3Like, up?: Vec3Like) {
+      Transform.lookAt(this, target, up);
+    }
+  },
   fromXYZ(x: number, y: number, z: number): TransformInstance {
     return makeTransformInstance({ position: [x, y, z] });
   },
@@ -70,10 +75,10 @@ export const Transform = Object.assign(BaseTransform, {
     const rot = Quat.lookRotation([x, y, z], up);
     return makeTransformInstance({ rotation: rot });
   },
-  translate(t: Mutable<Transform>, dx: number, dy: number, dz: number): void {
+  translate(t: Mutable<typeof BaseTransform>, dx: number, dy: number, dz: number): void {
     t.position.add(dx, dy, dz);
   },
-  lookAt(t: Mutable<Transform>, target: Vec3Like, up: Vec3Like = [0, 1, 0]): void {
+  lookAt(t: Mutable<typeof BaseTransform>, target: Vec3Like, up: Vec3Like = [0, 1, 0]): void {
     const tx = Array.isArray(target) ? target[0] : (target as { x: number }).x;
     const ty = Array.isArray(target) ? target[1] : (target as { y: number }).y;
     const tz = Array.isArray(target) ? target[2] : (target as { z: number }).z;
@@ -84,7 +89,7 @@ export const Transform = Object.assign(BaseTransform, {
     t.rotation.copy(rot);
   }
 });
-export type Transform = ReadonlyViewOf<typeof BaseTransform>;
+export type Transform = ReadonlyViewOf<typeof Transform>;
 
 export interface TransformPropagationStats {
   lastUpdatedCount: number,

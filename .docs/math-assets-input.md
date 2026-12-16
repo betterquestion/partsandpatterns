@@ -22,7 +22,7 @@ A dedicated, zero-dependency math module supporting both ergonomic construction 
 
 ### Components
 - **`ChildOf`** (`Component.Relation("ChildOf", { onTargetDespawn: "cascade" })`): Standard parent-child hierarchy relation.
-- **`Transform`**: Local `position: vec3()`, `rotation: quat()`, `scale: vec3(1, 1, 1)` stored in SoA `Float32Array` columns with ergonomic view helpers (`t.translate(dx, dy, dz)`, `t.lookAt(target)`, `Transform.fromXYZ(x, y, z)`). Declares `requires: [() => GlobalTransform()]`.
+- **`Transform`**: Local `position: vec3()`, `rotation: quat()`, `scale: vec3(1, 1, 1)` stored in SoA `Float32Array` columns with ergonomic view helpers (`Transform.translate(t, dx, dy, dz)`, `t.lookAt(target, up?)`, `Transform.fromXYZ(x, y, z)`). Declares `requires: [() => GlobalTransform()]`.
 - **`GlobalTransform`**: Computed world-space `Mat4` (16 floats in SoA storage), read-only for gameplay systems and consumed by rendering, audio, and physics.
 
 ### Propagation System (`TransformFeature`)
