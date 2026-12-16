@@ -6,6 +6,19 @@
 #include <string.h>
 
 #include "../src/gpu_renderer.c"
+SDL_GPUTexture *pp_capture_target(FrameCapture *capture, SDL_GPUDevice *device,
+                                  SDL_GPUTextureFormat format, uint32_t width, uint32_t height) {
+  (void)capture; (void)device; (void)format; (void)width; (void)height;
+  abort();
+}
+SDL_Surface *pp_read_capture(const FrameCapture *capture, SDL_GPUDevice *device) {
+  (void)capture; (void)device;
+  abort();
+}
+void pp_present_capture(const FrameCapture *capture, SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *present) {
+  (void)capture; (void)cmd; (void)present;
+  abort();
+}
 
 void pp_release_programs(void) {}
 bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model) {

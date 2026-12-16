@@ -43,6 +43,7 @@ typedef struct OpenGamepadSlot {
 } OpenGamepadSlot;
 
 typedef struct HostState {
+  const char *screenshot_path;
   char asset_root[1024];
   char save_root[1024];
   char reload_bundle[1024];

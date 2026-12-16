@@ -20,6 +20,8 @@
 
 bool parts_and_patterns_gpu_init(SDL_Window *window);
 void parts_and_patterns_gpu_set_vsync(bool enabled);
+void parts_and_patterns_gpu_enable_capture(void);
+SDL_Surface *parts_and_patterns_gpu_read_capture(void);
 void parts_and_patterns_gpu_shutdown(void);
 bool parts_and_patterns_gpu_is_available(void);
 

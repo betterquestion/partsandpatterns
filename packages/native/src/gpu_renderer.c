@@ -1,6 +1,7 @@
 #include "parts_and_patterns_gpu.h"
 #include "shaders_embed.h"
 #include "gpu_profile.h"
+#include "gpu_capture.h"
 #include "gpu_programs.h"
 
 #include <stdio.h>
@@ -60,6 +61,7 @@ typedef struct PendingUiBatch {
 typedef struct GpuState {
   SDL_Window *window;
   SDL_GPUDevice *device;
+  FrameCapture capture;
   bool batching;
   // Swapchain-targeting PBR pipelines
   SDL_GPUGraphicsPipeline *pbr_pipeline;          // opaque, cull back
@@ -966,7 +968,14 @@ void parts_and_patterns_gpu_set_vsync(bool enabled) {
   SDL_SetGPUSwapchainParameters(g_gpu.device, g_gpu.window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
 }
 
+void parts_and_patterns_gpu_enable_capture(void) { g_gpu.capture.enabled = true; }
+
+SDL_Surface *parts_and_patterns_gpu_read_capture(void) {
+  return pp_read_capture(&g_gpu.capture, g_gpu.device);
+}
+
 void parts_and_patterns_gpu_shutdown(void) {
+  if (g_gpu.capture.texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.capture.texture);
   clear_custom_draws();
   free(g_gpu.joint_data);
   g_gpu.joint_data = NULL;
@@ -1761,6 +1770,15 @@ void parts_and_patterns_gpu_end_frame(void) {
     SDL_CancelGPUCommandBuffer(cmd);
     goto reset_frame;
   }
+  SDL_GPUTexture *present = swap_tex;
+  if (swap_tex && g_gpu.capture.enabled) {
+    swap_tex = pp_capture_target(&g_gpu.capture, g_gpu.device,
+      SDL_GetGPUSwapchainTextureFormat(g_gpu.device, g_gpu.window), swap_w, swap_h);
+    if (!swap_tex) {
+      SDL_SubmitGPUCommandBuffer(cmd);
+      goto reset_frame;
+    }
+  }
   pp_profile_begin(g_gpu.device, cmd);
 
   // Upload dynamic gizmo + UI overlay vertices BEFORE starting render passes (reusing persistent transfer buffers)
@@ -2085,6 +2103,7 @@ void parts_and_patterns_gpu_end_frame(void) {
     }
   }
 
+  if (present && present != swap_tex) pp_present_capture(&g_gpu.capture, cmd, present);
   pp_profile_submit(cmd);
 
 reset_frame:

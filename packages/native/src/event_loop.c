@@ -236,6 +236,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
   if (parts_and_patterns_gpu_init(g_host.window) && !vsync) {
     parts_and_patterns_gpu_set_vsync(false);
   }
+  if (g_host.screenshot_path) parts_and_patterns_gpu_enable_capture();
   // Initialize SDL3 audio playback device (works under both real audio drivers and SDL_AUDIODRIVER=dummy)
   parts_and_patterns_audio_init();
   parts_and_patterns_font_init();
@@ -353,6 +354,15 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
     }
     JS_FreeValue(ctx, on_shutdown);
     JS_FreeValue(ctx, app_obj);
+  }
+
+  if (exit_code == 0 && g_host.screenshot_path) {
+    SDL_Surface *frame = parts_and_patterns_gpu_read_capture();
+    if (!frame || !IMG_SavePNG(frame, g_host.screenshot_path)) {
+      fprintf(stderr, "Cannot save screenshot '%s': %s\n", g_host.screenshot_path, SDL_GetError());
+      exit_code = 1;
+    }
+    SDL_DestroySurface(frame);
   }
 
   JS_FreeValue(ctx, global);

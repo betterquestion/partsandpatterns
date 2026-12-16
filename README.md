@@ -287,6 +287,8 @@ export default createGame()
 
 `partsandpatterns run` and `dev` translate QuickJS stack frames on stderr back to TypeScript locations. Unmapped frames keep their generated locations.
 
+Use `partsandpatterns run --frames 60 --screenshot frame.png` to save the last rendered window frame as a PNG. The path is relative to the directory where you invoke the CLI. Both `run` and `dev` support capture on normal exit, including without a frame limit. Capture requires a working GPU backend and a window camera. Missing frames and write failures return a nonzero exit code.
+
 Run `partsandpatterns run --profile --frames 300` in a game project to save the last 120 frames on normal shutdown. Open `.partsandpatterns-save/profile.trace.json` in Perfetto. A configured save directory overrides that location. The file is replaced on the next capture. A full hot-reload reset starts a fresh history.
 
 For programmatic capture, import `Profiler` from `partsandpatterns/diagnostics`, create `const profiler = new Profiler({ history: 240 })` and call `game.use(profiler)` before startup. Read `profiler.latest`, `profiler.snapshot()` or `profiler.toTrace()`. Profiling is off by default. Frames record elapsed CPU wall time inside Game.frame, including waits. Schedules include systems and command flushing. Render nodes measure CPU submission. Nested spans overlap, so avoid summing them. Each frame keeps up to 2,048 spans by default and reports dropped spans.
