@@ -625,7 +625,8 @@ static void unpack_lights_uniform(
 ) {
   memset(out_lights, 0, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS * sizeof(float));
   if (lights_float_count >= 208) {
-    size_t count = lights_float_count >= PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS ? PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS : 208;
+    size_t count = lights_float_count >= PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS ? PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS
+      : lights_float_count >= 400 ? 400 : 208;
     memcpy(out_lights, lights, count * sizeof(float));
     // Ensure camera_pos matches camera_pos_4
     memcpy(out_lights, camera_pos_4, 4 * sizeof(float));
