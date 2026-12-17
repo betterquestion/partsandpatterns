@@ -127,6 +127,7 @@ typedef struct GpuState {
   SDL_GPUShaderFormat shader_format;
   SDL_GPUTexture *shadow_depth_tex;
   SDL_GPUTexture *hdr_color_tex;
+  bool fp16;
   SDL_GPUTexture *fsr_input, *fsr_output;
   uint32_t fsr_w, fsr_h, fsr_out_w, fsr_out_h;
   SDL_GPUTexture *ms_color, *ms_depth;
@@ -896,6 +897,7 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   SDL_GPUShader *post_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
   SDL_GPUShader *post_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_POST_FS, 1, 2);
   if (post_vs && post_fs) {
+    g_gpu.fp16 = fp16;
     if (fp16) {
       ShaderVariants variant = PP_EASU_FS;
       variant.spv = PP_EASU_FP16_SPV;
@@ -2050,7 +2052,13 @@ static bool render_motion(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *ca
 
 static SDL_GPUGraphicsPipeline *create_taa_composite_pipeline(void) {
   SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
-  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_COMPOSITE_FS, 1, 5);
+  ShaderVariants fs_var = PP_TAA_COMPOSITE_FS;
+  if (g_gpu.fp16) {
+    fs_var.spv = PP_TAA_COMPOSITE_FP16_SPV;
+    fs_var.spv_len = sizeof(PP_TAA_COMPOSITE_FP16_SPV);
+  }
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
+  if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_COMPOSITE_FS, 1, 5);
   SDL_GPUGraphicsPipeline *pipe = NULL;
   if (vs && fs) {
     SDL_GPUColorTargetDescription targets[2];
@@ -2085,7 +2093,13 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
   }
   if (!fuse && !g_gpu.taa_pipeline) {
     SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
-    SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_FS, 1, 5);
+    ShaderVariants fs_var = PP_TAA_FS;
+    if (g_gpu.fp16) {
+      fs_var.spv = PP_TAA_FP16_SPV;
+      fs_var.spv_len = sizeof(PP_TAA_FP16_SPV);
+    }
+    SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
+    if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_FS, 1, 5);
     if (vs && fs) g_gpu.taa_pipeline = create_post_pipeline_variant(vs, fs, g_gpu.hdr_format, false);
     if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
     if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);

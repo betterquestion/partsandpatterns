@@ -1,6 +1,8 @@
 // History is unsharpened linear scene RGB with reversed device depth in alpha.
 // Static surfaces reproject from depth + camera matrices; dynamic meshes write
 // screen-space velocity into the optional velocity buffer.
+alias F = f32;
+
 struct TaaUniforms {
   reproject: mat4x4<f32>,
   // x = history_weight (<= 0 on reset), y = sharpness, z = has_mask, w = camera_stationary
@@ -21,7 +23,7 @@ struct TaaUniforms {
 
 struct TaaResult {
   history: vec4<f32>,
-  display: vec3<f32>,
+  display: vec3<F>,
 };
 
 struct CompositeOutput {
@@ -29,48 +31,44 @@ struct CompositeOutput {
   @location(1) swapchain: vec4<f32>,
 };
 
-fn luma_rgb(c: vec3<f32>) -> f32 {
-  return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+fn to_ycocg_weighted(c: vec3<F>) -> vec3<F> {
+  let co = c.r - c.b;
+  let t = c.b + co * F(0.5);
+  let cg = c.g - t;
+  let y = t + cg * F(0.5);
+  let w = F(1.0) / (F(1.0) + max(y, F(0.0)));
+  return vec3<F>(y, co, cg) * w;
 }
 
-fn to_ycocg_weighted(c: vec3<f32>) -> vec3<f32> {
-  let w = 1.0 / (1.0 + max(luma_rgb(c), 0.0));
-  let wc = c * w;
-  let co = wc.r - wc.b;
-  let t = wc.b + co * 0.5;
-  let cg = wc.g - t;
-  return vec3<f32>(t + cg * 0.5, co, cg);
+fn from_ycocg_weighted(c: vec3<F>) -> vec3<F> {
+  let u = c / max(F(1.0) - max(c.x, F(0.0)), F(1e-3));
+  let t = u.x - u.z * F(0.5);
+  let g = u.z + t;
+  let b = t - u.y * F(0.5);
+  return max(vec3<F>(b + u.y, g, b), vec3<F>(F(0.0)));
 }
 
-fn from_ycocg_weighted(c: vec3<f32>) -> vec3<f32> {
-  let t = c.x - c.z * 0.5;
-  let g = c.z + t;
-  let b = t - c.y * 0.5;
-  let rgb = vec3<f32>(b + c.y, g, b);
-  return max(rgb / max(1.0 - max(luma_rgb(rgb), 0.0), 1e-4), vec3<f32>(0.0));
-}
-
-fn clip_aabb(ext: vec3<f32>, center: vec3<f32>, sample: vec3<f32>) -> vec3<f32> {
+fn clip_aabb(ext: vec3<F>, center: vec3<F>, sample: vec3<F>) -> vec3<F> {
   let offset = sample - center;
-  let units = abs(offset / max(ext, vec3<f32>(1e-5)));
+  let units = abs(offset / max(ext, vec3<F>(F(1e-4))));
   let max_unit = max(units.x, max(units.y, units.z));
-  return select(sample, center + offset / max_unit, max_unit > 1.0);
+  return select(sample, center + offset / max_unit, max_unit > F(1.0));
 }
 
-fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+fn aces_tonemap(x: vec3<F>) -> vec3<F> {
+  return clamp((x * (F(2.51) * x + F(0.03))) / (x * (F(2.43) * x + F(0.59)) + F(0.14)), vec3<F>(F(0.0)), vec3<F>(F(1.0)));
 }
 
 fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   let p = vec2<i32>(pos.xy);
   let size = vec2<i32>(textureDimensions(scene));
   let hi_p = size - vec2<i32>(1);
-  let now = max(textureLoad(scene, p, 0).rgb, vec3<f32>(0.0));
+  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
   let raw_d = textureLoad(depth, p, 0).r;
   let z = 1.0 - raw_d;
 
   if (taa.settings.x <= 0.0) {
-    return TaaResult(vec4<f32>(now, z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
   }
 
   let vel_mode = taa.motion.x;
@@ -116,59 +114,58 @@ fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
 
   let prev_uv = uv + vel_uv;
   if (!valid || any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
-    return TaaResult(vec4<f32>(now, z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
   }
 
   let old = textureSampleLevel(history, linear_filter, prev_uv, 0.0);
 
   let tol = max(0.002, expected_z * 0.04);
   if (old.a > expected_z + tol) {
-    return TaaResult(vec4<f32>(now, z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
   }
   if (!cam_still && !has_obj_vel && abs(old.a - expected_z) > tol) {
-    return TaaResult(vec4<f32>(now, z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
   }
 
-  // 5-tap cross variance clipping in tone-weighted YCoCg (minimal live registers).
+  // 5-tap cross variance clipping in tone-weighted YCoCg, shifted by y0 to avoid
+  // FP16 catastrophic cancellation when computing variance.
   let y0 = to_ycocg_weighted(now);
-  var m1 = y0;
-  var m2 = y0 * y0;
+  let d1 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
+  var dm = d1;
+  var m2 = d1 * d1;
+  let d2 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
+  dm += d2; m2 += d2 * d2;
+  let d3 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb), vec3<F>(F(0.0)))) - y0;
+  dm += d3; m2 += d3 * d3;
+  let d4 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).rgb), vec3<F>(F(0.0)))) - y0;
+  dm += d4; m2 += d4 * d4;
 
-  let c1 = to_ycocg_weighted(max(textureLoad(scene, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb, vec3<f32>(0.0)));
-  m1 += c1; m2 += c1 * c1;
-  let c2 = to_ycocg_weighted(max(textureLoad(scene, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).rgb, vec3<f32>(0.0)));
-  m1 += c2; m2 += c2 * c2;
-  let c3 = to_ycocg_weighted(max(textureLoad(scene, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb, vec3<f32>(0.0)));
-  m1 += c3; m2 += c3 * c3;
-  let c4 = to_ycocg_weighted(max(textureLoad(scene, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).rgb, vec3<f32>(0.0)));
-  m1 += c4; m2 += c4 * c4;
+  dm *= F(0.2);
+  let m1 = y0 + dm;
+  let sigma = sqrt(max(m2 * F(0.2) - dm * dm, vec3<F>(F(0.0))));
 
-  m1 *= 0.2;
-  m2 *= 0.2;
-  let sigma = sqrt(max(m2 - m1 * m1, vec3<f32>(0.0)));
-
-  let speed = length(vel_uv * vec2<f32>(size));
-  let gamma = mix(1.25, 0.85, clamp(speed / 8.0, 0.0, 1.0));
+  let speed = F(length(vel_uv * vec2<f32>(size)));
+  let gamma = mix(F(1.25), F(0.85), clamp(speed * F(0.125), F(0.0), F(1.0)));
   let ext = sigma * gamma;
 
-  let old_y = to_ycocg_weighted(max(old.rgb, vec3<f32>(0.0)));
+  let old_y = to_ycocg_weighted(max(vec3<F>(old.rgb), vec3<F>(F(0.0))));
   let clipped_y = clip_aabb(ext, m1, old_y);
 
-  var weight = taa.settings.x;
+  var weight = F(taa.settings.x);
   if (taa.settings.z > 0.5) {
-    weight *= 1.0 - clamp(textureLoad(mask, p, 0).a, 0.0, 1.0);
+    weight *= F(1.0) - clamp(F(textureLoad(mask, p, 0).a), F(0.0), F(1.0));
   }
-  weight *= mix(1.0, 0.72, clamp(speed / 12.0, 0.0, 1.0));
+  weight *= mix(F(1.0), F(0.72), clamp(speed * F(0.083333), F(0.0), F(1.0)));
 
   let resolved_y = mix(y0, clipped_y, weight);
   let resolved = from_ycocg_weighted(resolved_y);
 
   var display = resolved;
   if (taa.settings.y > 0.0) {
-    let sharp_y = clamp(resolved_y + (y0 - m1) * (taa.settings.y * weight), m1 - ext, m1 + ext);
+    let sharp_y = clamp(resolved_y + (y0 - m1) * (F(taa.settings.y) * weight), m1 - ext, m1 + ext);
     display = from_ycocg_weighted(sharp_y);
   }
-  return TaaResult(vec4<f32>(resolved, z), display);
+  return TaaResult(vec4<f32>(vec3<f32>(resolved), z), display);
 }
 
 @fragment
@@ -179,23 +176,23 @@ fn fs_main(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> @lo
 @fragment
 fn fs_composite(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> CompositeOutput {
   let res = resolve_taa_core(pos, uv);
-  let exposure = max(taa.grading.x, 0.0);
-  let saturation = max(taa.grading.y, 0.0);
+  let exposure = max(F(taa.grading.x), F(0.0));
+  let saturation = max(F(taa.grading.y), F(0.0));
   let tonemap_mode = taa.grading.z;
 
-  var color = max(res.display, vec3<f32>(0.0)) * exposure;
-  let luma = luma_rgb(color);
-  color = max(mix(vec3<f32>(luma), color, saturation), vec3<f32>(0.0));
+  var color = max(res.display, vec3<F>(F(0.0))) * exposure;
+  let luma = dot(color, vec3<F>(F(0.2126), F(0.7152), F(0.0722)));
+  color = max(mix(vec3<F>(luma), color, saturation), vec3<F>(F(0.0)));
 
   var mapped = color;
   if (tonemap_mode > 1.5) {
     mapped = aces_tonemap(color);
   } else if (tonemap_mode > 0.5) {
-    mapped = color / (color + vec3<f32>(1.0));
+    mapped = color / (color + vec3<F>(F(1.0)));
   } else {
-    mapped = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    mapped = clamp(color, vec3<F>(F(0.0)), vec3<F>(F(1.0)));
   }
 
-  let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  let srgb = pow(max(vec3<f32>(mapped), vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   return CompositeOutput(res.history, vec4<f32>(srgb, 1.0));
 }

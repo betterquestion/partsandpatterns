@@ -90,6 +90,34 @@ function compileHalfEasu() {
   headerParts.push(bytesToCArray("PP_EASU_FP16_SPV", readFileSync(prefix + ".spv")).trimEnd());
 }
 
+function compileHalfTaa(entry: string, symbol: string) {
+  const prefix = join(distShadersDir, `taa.${entry}.fp16`);
+  const source = readFileSync(join(shadersDir, "taa.wgsl"), "utf8");
+  const half = source.replace("alias F = f32;", "alias F = f16;");
+  if(half === source) throw new Error("Missing TAA precision alias");
+  writeFileSync(prefix + ".wgsl", "enable f16;\n" + half);
+  run(findNaga(), prefix + ".wgsl", prefix + ".raw.spv", "--entry-point", entry, "--keep-coordinate-space", "-g");
+  const frag = prefix + ".frag";
+  run("spirv-cross", prefix + ".raw.spv", "--version", "450", "--output", frag);
+  const bindings: Record<string, number> = { scene: 0, history: 1, velocity: 2, depth: 3, mask: 4 };
+  let mapped = 0;
+  let glsl = readFileSync(frag, "utf8")
+    .replace(/#if defined\(GL_AMD_gpu_shader_half_float\)[\s\S]*?#endif/, "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
+    .replace("layout(binding = 0, std140) uniform", "layout(set=3, binding=0, std140) uniform");
+  glsl = glsl.split("\n").map(line => {
+    const tex = /^uniform sampler2D SPIRV_Cross_Combined(scene|history|velocity|depth|mask)/.exec(line);
+    if(tex) {
+      mapped++;
+      return `layout(set=2, binding=${bindings[tex[1]!]}) ${line}`;
+    }
+    return line;
+  }).join("\n");
+  if(mapped !== 5) throw new Error(`Expected 5 TAA samplers in ${entry}, mapped ${mapped}`);
+  writeFileSync(frag, glsl);
+  run("glslangValidator", "-V", frag, "--source-entrypoint", "main", "-e", entry, "-o", prefix + ".spv");
+  headerParts.push(bytesToCArray(symbol, readFileSync(prefix + ".spv")).trimEnd());
+}
+
 function bytesToCArray(name: string, bytes: Uint8Array): string {
   const hex: string[] = [];
   for(let i = 0; i < bytes.length; i++) {
@@ -137,5 +165,7 @@ for(const name of targets) {
 }
 compileStage("taa", "fs", "fs_composite", "PP_TAA_COMPOSITE_FS");
 compileHalfEasu();
+compileHalfTaa("fs_main", "PP_TAA_FP16_SPV");
+compileHalfTaa("fs_composite", "PP_TAA_COMPOSITE_FP16_SPV");
 const body = headerParts.join("\n") + "\n";
 writeIfChanged(embedHeaderPath, `/* ${fingerprint} ${Bun.SHA256.hash(body, "hex")} */\n` + body);
