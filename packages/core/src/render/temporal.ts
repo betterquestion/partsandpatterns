@@ -7,12 +7,13 @@ interface Sample {
   readonly rasterViewProjection: Mat4,
   readonly jitterX: number,
   readonly jitterY: number,
+  readonly elapsed: number,
   readonly exposure: number,
   readonly index: number
 }
 
 export interface TemporalFrame {
-  readonly debugView: "off" | "depth" | "motion",
+  readonly debugView: "off" | "depth" | "motion" | "reactive",
   readonly width: number,
   readonly height: number,
   readonly outputWidth: number,
@@ -20,12 +21,21 @@ export interface TemporalFrame {
   readonly current: Sample,
   readonly previous?: Sample,
   previousModel(draw: ExtractedMeshDraw): Mat4 | undefined,
+  previousUniforms(draw: ExtractedMeshDraw): Uint8Array | undefined,
   previousSkin(draw: ExtractedMeshDraw): Float32Array | undefined
 }
 
 interface History {
   sample: Sample,
-  models: Map<Entity, { mesh: number, matrix: Mat4, skin?: Float32Array }>,
+  models: Map<Entity, {
+    mesh: number,
+    matrix: Mat4,
+    skin?: Float32Array,
+    shader?: number,
+    instances: number,
+    motion?: number | "rigid" | "off",
+    uniforms?: Uint8Array
+  }>,
   target: number | undefined,
   outputWidth: number,
   outputHeight: number,
@@ -67,7 +77,8 @@ export class TemporalHistory {
     outputWidth: number,
     outputHeight: number,
     opaque: ExtractedMeshDraw[],
-    transparent: ExtractedMeshDraw[]
+    transparent: ExtractedMeshDraw[],
+    elapsed: number
   ): TemporalFrame {
     const scale = !cam.target && cam.renderScale && cam.renderScale > 0 && cam.renderScale <= 1 ? cam.renderScale : 1;
     const width = Math.max(1, Math.round(outputWidth * scale));
@@ -86,6 +97,7 @@ export class TemporalHistory {
     const viewProjection = cam.viewProjectionMatrix;
     const current = {
       index,
+      elapsed,
       jitterX,
       jitterY,
       viewProjection,
@@ -98,7 +110,15 @@ export class TemporalHistory {
     for(const draws of [opaque, transparent]) {
       for(const draw of draws) {
         if(draw.entity === undefined) continue;
+        const custom = draw.material.custom;
+        const data = custom?.uniforms;
         models.set(draw.entity, {
+          shader: custom?.shader,
+          motion: typeof custom?.motion === "object" ? custom.motion.shader : custom?.motion,
+          instances: custom?.instanceCount ?? 1,
+          uniforms: typeof custom?.motion === "object" && data
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+            : undefined,
           mesh: draw.meshHandle,
           matrix: draw.modelMatrix.clone(),
           // Animation updates the same palette in place before the next extraction.
@@ -109,6 +129,9 @@ export class TemporalHistory {
     function previousDraw(draw: ExtractedMeshDraw) {
       const model = draw.entity === undefined ? undefined : prior?.models.get(draw.entity);
       if(model?.mesh !== draw.meshHandle || model.skin?.length !== draw.skinMatrices?.length) return undefined;
+      const custom = draw.material.custom;
+      const motion = typeof custom?.motion === "object" ? custom.motion.shader : custom?.motion;
+      if(model.motion !== motion || model.shader !== custom?.shader || model.instances !== (custom?.instanceCount ?? 1)) return undefined;
       return model;
     }
     this.pending.set(entity, {
@@ -134,6 +157,9 @@ export class TemporalHistory {
       previousModel(draw) {
         return previousDraw(draw)?.matrix;
       },
+      previousUniforms(draw) {
+        return previousDraw(draw)?.uniforms;
+      },
       previousSkin(draw) {
         return previousDraw(draw)?.skin;
       }
@@ -145,4 +171,27 @@ export class TemporalHistory {
     if(!submitted) this.pending.clear();
     [this.frames, this.pending] = [this.pending, this.frames];
   }
+}
+
+// WGSL material block for a companion vertex shader. Each material snapshot
+// starts on a vec4 boundary, including when the source is a typed array slice.
+export function motionUniforms(frame: TemporalFrame, draw: ExtractedMeshDraw, previousModel: Mat4) {
+  if(!frame.previous) return undefined;
+  const current = draw.material.custom?.uniforms;
+  const previous = frame.previousUniforms(draw);
+  const length = current?.byteLength ?? 0;
+  if(length !== (previous?.byteLength ?? 0)) return undefined;
+  const stride = Math.ceil(length / 16) * 16;
+  if(208 + stride * 2 > 4096) throw new RangeError("Custom motion uniforms exceed 4096 bytes");
+  const bytes = new Uint8Array(208 + stride * 2);
+  const floats = new Float32Array(bytes.buffer);
+  floats.set(frame.current.viewProjection.data);
+  floats.set(frame.previous.viewProjection.data, 16);
+  floats.set(previousModel.data, 32);
+  floats.set([frame.current.elapsed, frame.previous.elapsed, frame.width, frame.height], 48);
+  if(current && previous) {
+    bytes.set(new Uint8Array(current.buffer, current.byteOffset, length), 208);
+    bytes.set(previous, 208 + stride);
+  }
+  return bytes;
 }

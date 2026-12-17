@@ -1067,7 +1067,7 @@ export class RenderFeature extends Feature {
                   cam.entity!, cam, sampling,
                   target?.width ?? platform.presentation.pixelWidth,
                   target?.height ?? platform.presentation.pixelHeight,
-                  passOpaque, passTransparent
+                  passOpaque, passTransparent, time.elapsed
                 ) : undefined,
                 camera: cam,
                 opaqueMeshes: passOpaque,

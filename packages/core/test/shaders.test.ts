@@ -100,6 +100,9 @@ test("orders compute passes before draws, preserves uniform slices and releases 
   const desc = { code, threads: [8, 1, 1], uniformBytes: 4, textures: 0, inputs: [], outputs: [16] };
   const shader = assets.add(Shader, { ...desc, kind: "compute" });
   const fragment = assets.add(Shader, { ...desc, kind: "graphics", vertex: code, inputs: [16], textures: 1, outputs: [], uniformBytes: 0 });
+  expect(() => CustomMaterial({ shader: fragment, blend: "alpha", motion: "rigid" })).toThrow(/opaque/);
+  expect(() => CustomMaterial({ shader: fragment, depthWrite: false, motion: { shader: fragment } })).toThrow(/depth/);
+  expect(() => CustomMaterial({ shader: fragment, instanceCount: 2, motion: "rigid" })).toThrow(/instances/);
   const a = assets.add(StorageBuffer, new Uint8Array(16));
   const b = assets.add(StorageBuffer, new Uint8Array(16));
   const texture = assets.add(Texture, { width: 1, height: 1, pixels: new Uint8Array(4) });

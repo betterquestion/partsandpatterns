@@ -49,9 +49,17 @@ static JSValue program(JSContext *ctx, JSValueConst self, int argc, JSValueConst
       if (vs) result = JS_NewBool(ctx, pp_upload_program(info, count, data, len, vs, extra));
     } else if (op == DRAW) {
       const float *model = get_f32_view(ctx, argv[2], &c, &extra);
-      if (model) result = JS_NewBool(ctx, extra == 16 && pp_run_program(info, count, data, len, model));
+      if (model) {
+        JSValue ref = JS_UNDEFINED;
+        size_t length = 0;
+        bool rigid = argc > 3 && !JS_IsUndefined(argv[3]);
+        const float *previous = rigid ? get_f32_view(ctx, argv[3], &ref, &length) : NULL;
+        if (!rigid || previous) result = JS_NewBool(ctx, extra == 16 && (!rigid || length == 16) &&
+            pp_run_program(info, count, data, len, model, previous));
+        JS_FreeValue(ctx, ref);
+      }
     } else {
-      result = JS_NewBool(ctx, pp_run_program(info, count, data, len, NULL));
+      result = JS_NewBool(ctx, pp_run_program(info, count, data, len, NULL, NULL));
     }
   }
   JS_FreeValue(ctx, c);

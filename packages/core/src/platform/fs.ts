@@ -306,7 +306,7 @@ export interface NativeHostGpuBinding {
   uploadStorage?(id: number, data: Uint8Array): boolean,
   deleteShader?(id: number): void,
   deleteStorage?(id: number): void,
-  drawCustom?(bindings: Uint32Array, uniforms: Uint8Array, model: Float32Array): boolean,
+  drawCustom?(bindings: Uint32Array, uniforms: Uint8Array, model: Float32Array, previous?: Float32Array): boolean,
   dispatchCompute?(bindings: Uint32Array, uniforms: Uint8Array): boolean,
   beginUploads?(): boolean,
   endUploads?(commit: boolean): boolean,
@@ -340,7 +340,7 @@ export interface NativeHostGpuBinding {
     cameraPos: Float32Array,
     lights: Float32Array
   ): boolean,
-  setTemporalView?(motion: boolean, matrices: Float32Array): void,
+  setTemporalView?(motion: boolean, matrices: Float32Array, reactive?: boolean): void,
   setPostFx?(
     bloomIntensity: number,
     bloomThreshold: number,

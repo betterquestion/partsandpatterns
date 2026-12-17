@@ -255,16 +255,44 @@ Use `pass.temporal.previousModel(draw)` for the previous model transform and `pa
 
 Increment `world.get(camera, TemporalSampling)!.reset` on a camera cut. A missing previous sample also signals a first frame, skipped camera, failed submission, target or size change, projection type switch, or sampling configuration change. Continuous camera motion and exposure changes preserve history. A custom backend can return `false` from `renderFrame` to discard the frame.
 
-#### Inspecting depth and motion
+#### Inspecting depth, motion and reactive coverage
 
-Set `TemporalSampling({ debugView: "depth" })` or `TemporalSampling({ debugView: "motion", jitterScale: 1 })` on a 3D window camera. Change `world.get(camera, TemporalSampling)!.debugView` to `"off"` to restore the scene. This is the default. Texture-target cameras continue to render normally.
+Set `TemporalSampling({ debugView: "depth" })`, `TemporalSampling({ debugView: "motion", jitterScale: 1 })` or `TemporalSampling({ debugView: "reactive" })` on a 3D window camera. Change `world.get(camera, TemporalSampling)!.debugView` to `"off"` to restore the scene. This is the default. Texture-target cameras continue to render normally.
 
 - **Depth** samples the stored hardware depth at internal resolution. Near surfaces are bright. The diagnostic expands the far end of the perspective depth range for visibility.
 - **Motion** draws visible opaque rigid and skinned meshes against that depth with an equality test. Gray means stationary. Red and green encode horizontal and vertical offsets from the current pixel to its previous location, with positive directions right and down. The display saturates at ±16 internal pixels. Black indicates no valid correspondence, including the first sampled frame and camera cuts. A static scene should stay gray even when jitter changes.
 - The underlying RGBA16F texture stores signed UV displacement, previous projected depth and a validity flag. Add the displacement to the current stable UV to find the previous stable UV. Check image bounds before reading history. The shader excludes projection jitter from displacement. It has no previous depth image to test for disocclusion yet.
-- The motion pass draws each eligible mesh separately. It excludes custom shaders, sprites, sky, tile chunks and transparent draws. Transparent objects can show motion from opaque surfaces behind them. The views use single-sample depth and bypass bloom, grading, FXAA, FSR and gizmos. UI stays at output resolution. The renderer releases the extra textures after a submitted frame no longer needs them. A failed diagnostic allocation falls back to scene color.
+- **Reactive** shows the per-pixel weight for reducing history reuse. Black means zero and white means one. The renderer replays alpha-blended and additive draws over transparent black against scene depth, including custom materials, 3D camera sprites and particles. The mask is the alpha channel of that separate HDR target. Two visible 50% layers produce 75% coverage. Fully occluded or zero-alpha fragments contribute nothing. Add `reactive: true` to a standard or custom opaque material for animated surface effects. A custom shader controls its coverage through output alpha.
+- The motion pass draws each eligible mesh separately. Transparent layers keep the underlying opaque velocity. The motion visualization darkens it by the reactive coverage without modifying the stored vector. The eventual temporal resolver must read both textures. Sprites, sky and tile chunks have no individual vectors. The views use single-sample depth and bypass bloom, grading, FXAA, FSR and gizmos. UI stays at output resolution. The renderer releases the extra textures after a submitted frame no longer needs them. A failed diagnostic allocation falls back to scene color.
 
 The Vulkan test in `packages/core/test/cli.test.ts` compares frames with identical final poses and different previous camera, model and joint transforms. The two-joint fixture at `packages/core/test/fixtures/motion` shows uniform motion at frames 4 and 12, a bend at frames 13 and 14, and a stationary mesh at frame 16. Run it on a Vulkan desktop with `PP_TEST_VULKAN=1 bun test packages/core/test/cli.test.ts -t "captures rigid motion"`.
+
+#### Custom material motion
+
+Custom materials default to `motion: "off"`. Choose `motion: "rigid"` for one opaque depth-writing mesh whose vertex shader applies only the model and camera transforms. For vertex deformation or procedural instances, supply a companion graphics shader. Both paths require depth testing and depth writes. The renderer tests against the scene depth and leaves velocity invalid when history is missing.
+
+```ts
+const surface = CustomMaterial({
+  shader: surfaceShader,
+  uniforms: displacement,
+  motion: { shader: velocityShader }
+});
+```
+
+Use the [surface shader](../packages/core/test/fixtures/custom-motion/src/surface.wgsl) and [companion shader](../packages/core/test/fixtures/custom-motion/src/velocity.wgsl) together. The companion receives the same jittered view-projection and model bindings as the color pass. Match its raster position exactly. The material block at group 3 binding 0 contains the following fields in order.
+
+| Byte offset | Data |
+| --- | --- |
+| 0 | Current stable view-projection matrix |
+| 64 | Previous stable view-projection matrix |
+| 128 | Previous model matrix |
+| 192 | Four floats holding current time, previous time in seconds, internal width and height |
+| 208 | Current material uniform bytes |
+| 208 + stride | Previous material uniform bytes |
+
+The stride rounds the source uniform size up to 16 bytes. Each snapshot can occupy up to 1,936 bytes within the 4,096-byte block. The renderer snapshots typed array slices before the next update. Changing the shader handles, instance count or uniform size invalidates the match. Supply textures and storage buffers explicitly in `motion.textures` and `motion.inputs`. The renderer does not snapshot those resources or remap reordered instances. Keep instance identity stable or reset history.
+
+Interpolate both stable clip positions, divide each by its own W in the fragment stage and output the previous UV minus the current UV, previous projected depth and validity. The [test scene](../packages/core/test/fixtures/custom-motion/src/main.ts) compares rigid motion at frame 4 with shader displacement at frame 8. Frames 10 through 24 exercise occlusion, overlap, additive blending and explicit masks. Run `PP_TEST_VULKAN=1 bun test packages/core/test/cli.test.ts -t "captures custom motion"` with the shader tools on the path.
 
 #### Future reconstruction providers
 

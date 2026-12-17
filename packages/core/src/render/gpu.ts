@@ -1,4 +1,5 @@
 import { cascadeSplits, localShadowViews } from "./shadows.ts";
+import { motionUniforms } from "./temporal.ts";
 import { bindShader, uploadShader, type ShaderData, type ComputePassOptions } from "./shader.ts";
 import { RenderGraph } from "./graph.ts";
 export { RenderGraph, type RenderNode } from "./graph.ts";
@@ -296,6 +297,7 @@ export const GPU_DRAW_FLAG_DOUBLE_SIDED = 1 << 0;
 export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
 export const GPU_DRAW_FLAG_ADDITIVE = 1 << 3;
+const GPU_DRAW_FLAG_REACTIVE = 1 << 4;
 
 export const GPU_LIGHTS_FLOAT_COUNT = 408;
 export const GPU_MATERIAL_FLOAT_COUNT = 24;
@@ -632,11 +634,27 @@ export class NativeGpuRenderBackend implements RenderBackend {
     const drawnOpaqueInPass = new Set<ExtractedMeshDraw>();
     const gpu = this.gpu;
     const meshTris = this.meshTris;
-    function drawCustom(draw: ExtractedMeshDraw) {
-      if(bindShader(gpu, draw.material.custom!, draw.meshHandle, draw.modelMatrix.data)) {
-        draws++;
-        tris += (meshTris.get(draw.meshHandle) ?? 0) * (draw.material.custom!.instanceCount ?? 1);
-      }
+    function drawCustom(draw: ExtractedMeshDraw, temporal?: ExtractedCameraPass["temporal"]) {
+      const custom = draw.material.custom!;
+      const previous = temporal?.previousModel(draw);
+      const rigid = custom.motion === "rigid" ? previous?.data : undefined;
+      if(!bindShader(gpu, custom, draw.meshHandle, draw.modelMatrix.data, rigid)) return;
+      draws++;
+      tris += (meshTris.get(draw.meshHandle) ?? 0) * (custom.instanceCount ?? 1);
+
+      if(!previous || !temporal || typeof custom.motion !== "object") return;
+      const uniforms = motionUniforms(temporal, draw, previous);
+      if(!uniforms) return;
+      const binding = {
+        ...custom.motion,
+        uniforms,
+        instanceCount: custom.instanceCount,
+        cull: custom.cull,
+        depthWrite: false
+      };
+      // The color draw is already queued. Missing companion resources leave
+      // invalid velocity for this surface without dropping its scene color.
+      bindShader(gpu, binding, draw.meshHandle, draw.modelMatrix.data, undefined, true);
     }
 
     for(let ci = 0; ci < passes.length; ci++) {
@@ -835,11 +853,11 @@ export class NativeGpuRenderBackend implements RenderBackend {
       accepted++;
       const temporal = !cam.target && this.gpu.setTemporalView ? pass.temporal : undefined;
       const motion = temporal?.debugView === "motion";
-      if(temporal && (motion || temporal.debugView === "depth")) {
+      if(temporal && temporal.debugView !== "off") {
         const matrices = new Float32Array(32);
         matrices.set(temporal.current.viewProjection.data);
         if(temporal.previous) matrices.set(temporal.previous.viewProjection.data, 16);
-        this.gpu.setTemporalView!(motion, matrices);
+        this.gpu.setTemporalView!(motion, matrices, temporal.debugView === "reactive");
       }
       this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
@@ -856,11 +874,12 @@ export class NativeGpuRenderBackend implements RenderBackend {
         const d = pass.opaqueMeshes[i]!;
         drawnOpaqueInPass.add(d);
         if(d.material.custom) {
-          drawCustom(d);
+          drawCustom(d, motion ? temporal : undefined);
           continue;
         }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial, d.tint);
-        const drawFlags = d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0;
+        const drawFlags = (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0) |
+          (d.material.reactive && (motion || temporal?.debugView === "reactive") ? GPU_DRAW_FLAG_REACTIVE : 0);
         this.gpu.drawMesh(
           d.meshHandle,
           d.modelMatrix.data,

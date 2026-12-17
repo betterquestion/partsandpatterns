@@ -21,8 +21,8 @@ void pp_present_capture(const FrameCapture *capture, SDL_GPUCommandBuffer *cmd, 
 }
 
 void pp_release_programs(void) {}
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame) {
-  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, bool replay, const float *vp, const float *model, const float *frame) {
+  (void)cmd; (void)pass; (void)draw; (void)replay; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
   return false;
 }
 
@@ -791,6 +791,25 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
       assert(!g_gpu.velocity && !g_gpu.motion_draws && g_mock.render_pass_count == 2);
     }
   }
+  // A reactive pass replays only transparent draws, preserves the normal
+  // instance savings and releases its target when no camera needs it.
+  for (int frame = 0; frame < 3; frame++) {
+    assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+    if (frame == 0) parts_and_patterns_gpu_set_reactive_view();
+    if (frame == 1) parts_and_patterns_gpu_set_temporal_view(true, stable);
+    parts_and_patterns_gpu_set_render_scale(0.5f, false);
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+    for (int i = 0; i < 2; i++) {
+      parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND);
+    }
+    reset_frame_counters();
+    assert(parts_and_patterns_gpu_end_frame());
+    assert(parts_and_patterns_gpu_saved_draws() == 1);
+    assert(g_mock.draw_indexed_calls == (frame == 2 ? 2 : 3));
+    assert((g_gpu.velocity != NULL) == (frame == 1));
+    if (frame == 2) assert(!g_gpu.reactive);
+    else assert(g_gpu.reactive && g_gpu.reactive->w == 320 && g_gpu.reactive->h == 240);
+  }
   // Verify the full atlas and resolve path with a single caster.
   lights208[211] = 1;
   lights208[228] = 10;
@@ -938,10 +957,10 @@ static void test_render_targets(SDL_Window *win) {
   custom->slots[1] = 2;
   custom->slots[6] = 15;
   custom->slots[10] = 1;
-  assert(!pp_queue_draw(custom, data));
+  assert(!pp_queue_draw(custom, data, NULL));
   assert(g_gpu.draw_count == 0);
   custom->slots[10] = 2;
-  assert(pp_queue_draw(custom, data));
+  assert(pp_queue_draw(custom, data, NULL));
   assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
   assert(parts_and_patterns_gpu_set_camera_target(1));
   assert(g_gpu.cameras[0].clear_color_target && !g_gpu.cameras[1].clear_color_target);

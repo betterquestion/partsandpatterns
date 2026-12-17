@@ -13,6 +13,7 @@
 #define PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND  (1u << 1)
 #define PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY  (1u << 2)
 #define PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE     (1u << 3)
+#define PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE     (1u << 4)
 
 #define PARTS_AND_PATTERNS_TONEMAP_NONE     0u
 #define PARTS_AND_PATTERNS_TONEMAP_REINHARD 1u
@@ -90,6 +91,7 @@ bool parts_and_patterns_gpu_begin_camera(
   size_t lights_float_count
 );
 
+void parts_and_patterns_gpu_set_reactive_view(void);
 void parts_and_patterns_gpu_set_temporal_view(bool motion, const float *matrices);
 void parts_and_patterns_gpu_draw_motion_mesh(uint32_t id, const float *model, const float *material,
   size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *previous);

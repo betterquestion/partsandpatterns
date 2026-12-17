@@ -176,7 +176,10 @@ static JSValue js_gpu_set_temporal_view(JSContext *ctx, JSValueConst self, int a
   JSValue ref = JS_UNDEFINED;
   size_t length = 0;
   const float *data = get_f32_view(ctx, argv[1], &ref, &length);
-  if (data && length >= 32) parts_and_patterns_gpu_set_temporal_view(JS_ToBool(ctx, argv[0]) > 0, data);
+  if (data && length >= 32) {
+    if (argc > 2 && JS_ToBool(ctx, argv[2]) > 0) parts_and_patterns_gpu_set_reactive_view();
+    else parts_and_patterns_gpu_set_temporal_view(JS_ToBool(ctx, argv[0]) > 0, data);
+  }
   JS_FreeValue(ctx, ref);
   return data ? JS_UNDEFINED : JS_EXCEPTION;
 }
