@@ -112,7 +112,7 @@ function bytesToCArray(name: string, bytes: Uint8Array): string {
 mkdirSync(distShadersDir, { recursive: true });
 mkdirSync(join(nativeDir, "generated"), { recursive: true });
 
-const targets = ["pbr", "motion", "inspect", "gizmo", "shadow", "ui", "post", "easu", "rcas"];
+const targets = ["pbr", "motion", "taa", "inspect", "gizmo", "shadow", "ui", "post", "easu", "rcas"];
 const sources = [import.meta.path, ...targets.map(name => join(shadersDir, name + ".wgsl"))];
 const digest = new Bun.CryptoHasher("sha256");
 for(const file of sources) digest.update(readFileSync(file));
@@ -134,7 +134,7 @@ const headerParts = [
   "typedef struct { const uint8_t *spv; size_t spv_len; const uint8_t *msl; size_t msl_len; const uint8_t *dxil; size_t dxil_len; const char *entry; } ShaderVariants;"
 ];
 for(const name of targets) {
-  if(name !== "inspect" && name !== "easu" && name !== "rcas") compileStage(name, "vs");
+  if(name !== "taa" && name !== "inspect" && name !== "easu" && name !== "rcas") compileStage(name, "vs");
   compileStage(name, "fs");
 }
 compileHalfEasu();

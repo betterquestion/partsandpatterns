@@ -673,3 +673,13 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures custom motion and visibl
     expect(capture(26).equals(still)).toBe(false); // Glass attenuates background motion confidence.
   });
 }, 60000);
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("resolves TAA history and restarts after a cut or removal", () => {
+  motionCaptures("taa", capture => {
+    const first = capture(1);
+    expect(capture(5).equals(first)).toBe(false);
+    expect(capture(7).equals(first)).toBe(true);
+    expect(capture(9).equals(first)).toBe(false);
+    expect(capture(10).equals(first)).toBe(true);
+  });
+}, 60000);

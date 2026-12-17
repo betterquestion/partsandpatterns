@@ -227,6 +227,15 @@ export const ColorGrading = Component.Struct(
   }
 );
 
+/** Temporal AA on the primary window camera. Increment reset on cuts. */
+export const TAA = Component.Struct("TAA", {
+  jitterScale: f32(1),
+  sequenceLength: i32(8),
+  historyWeight: f32(0.875),
+  sharpness: f32(0),
+  reset: i32(0)
+});
+
 export const Fxaa = Component.Tag("Fxaa");
 
 /** Opt into transform history. Increment reset on a camera cut. Jitter alone does not resolve aliases. */

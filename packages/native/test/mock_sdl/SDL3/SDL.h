@@ -120,7 +120,8 @@ typedef enum SDL_GPUCompareOp {
 
 typedef enum SDL_GPULoadOp {
   SDL_GPU_LOADOP_LOAD = 0,
-  SDL_GPU_LOADOP_CLEAR = 1
+  SDL_GPU_LOADOP_CLEAR = 1,
+  SDL_GPU_LOADOP_DONT_CARE = 2
 } SDL_GPULoadOp;
 
 typedef enum SDL_GPUStoreOp {

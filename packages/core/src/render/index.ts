@@ -44,6 +44,7 @@ export {
   SpotLight,
   Sprite,
   Fxaa,
+  TAA,
   TemporalSampling,
   Tonemapping,
   Visibility,

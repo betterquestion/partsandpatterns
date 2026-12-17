@@ -119,6 +119,7 @@ export interface ExtractedSpotLight {
 }
 
 export interface ExtractedCameraPass {
+  readonly taa?: { historyWeight: number, sharpness: number },
   readonly temporal?: import("./temporal.ts").TemporalFrame,
   readonly camera: ExtractedCamera,
   readonly opaqueMeshes: ExtractedMeshDraw[],
@@ -852,14 +853,20 @@ export class NativeGpuRenderBackend implements RenderBackend {
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
       accepted++;
       const temporal = !cam.target && this.gpu.setTemporalView ? pass.temporal : undefined;
-      const motion = temporal?.debugView === "motion";
-      if(temporal && temporal.debugView !== "off") {
-        const matrices = new Float32Array(32);
+      const motion = temporal && (!!pass.taa || temporal.debugView === "motion");
+      if(temporal && (pass.taa || temporal.debugView !== "off")) {
+        const matrices = new Float32Array(pass.taa ? 36 : 32);
         matrices.set(temporal.current.viewProjection.data);
         if(temporal.previous) matrices.set(temporal.previous.viewProjection.data, 16);
-        this.gpu.setTemporalView!(motion, matrices, temporal.debugView === "reactive");
+        if(pass.taa) {
+          new Uint32Array(matrices.buffer)[32] = cam.entity!;
+          matrices[33] = temporal.previous ? 1 : 0;
+          matrices[34] = pass.taa.historyWeight;
+          matrices[35] = pass.taa.sharpness;
+        }
+        this.gpu.setTemporalView!(!!motion, matrices, temporal.debugView === "reactive");
       }
-      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
+      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, pass.taa ? false : cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
       if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
         scratchMaterial.fill(0);

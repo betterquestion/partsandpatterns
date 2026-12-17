@@ -91,6 +91,7 @@ bool parts_and_patterns_gpu_begin_camera(
   size_t lights_float_count
 );
 
+void parts_and_patterns_gpu_set_taa(const float *data);
 void parts_and_patterns_gpu_set_reactive_view(void);
 void parts_and_patterns_gpu_set_temporal_view(bool motion, const float *matrices);
 void parts_and_patterns_gpu_draw_motion_mesh(uint32_t id, const float *model, const float *material,

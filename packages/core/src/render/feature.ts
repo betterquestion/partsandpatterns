@@ -30,6 +30,7 @@ import {
   SpotLight,
   Sprite,
   Fxaa,
+  TAA,
   TemporalSampling,
   Tonemapping,
   Visibility,
@@ -960,6 +961,7 @@ export class RenderFeature extends Feature {
 
           // 5. Build independent per-camera passes with per-camera frustum culling, RenderLayers, and sorting
           const cameraPasses: ExtractedCameraPass[] = [];
+          const primary = cameras.find(camera => !camera.target);
           const opaqueMeshes: ExtractedMeshDraw[] = [];
           const transparentMeshes: ExtractedMeshDraw[] = [];
           const sprites: ExtractedSpriteDraw[] = [];
@@ -1060,9 +1062,18 @@ export class RenderFeature extends Feature {
                 }
               }
 
-              const sampling = cam.kind === "3d" && cam.entity !== undefined && game.world.get(cam.entity, TemporalSampling);
+              const debug = cam.kind === "3d" && cam.entity !== undefined && game.world.get(cam.entity, TemporalSampling);
+              const taa = cam === primary && cam.kind === "3d" && cam.entity !== undefined &&
+                (!debug || debug.debugView === "off") && game.world.get(cam.entity, TAA);
+              const sampling = taa ? {
+                debugView: "off" as const,
+                jitterScale: taa.jitterScale,
+                sequenceLength: taa.sequenceLength,
+                reset: taa.reset
+              } : debug;
               const target = sampling && cam.target ? textures.get(cam.target) : undefined;
               cameraPasses.push({
+                taa: taa ? { historyWeight: taa.historyWeight, sharpness: taa.sharpness } : undefined,
                 temporal: sampling ? history.capture(
                   cam.entity!, cam, sampling,
                   target?.width ?? platform.presentation.pixelWidth,
