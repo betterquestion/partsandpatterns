@@ -1,5 +1,5 @@
 import type { Entity } from "../ecs/index.ts";
-import type { Mat4 } from "../math/index.ts";
+import { Mat4 } from "../math/index.ts";
 import type { ExtractedCamera, ExtractedMeshDraw } from "./gpu.ts";
 
 interface Sample {
@@ -25,17 +25,21 @@ export interface TemporalFrame {
   previousSkin(draw: ExtractedMeshDraw): Float32Array | undefined
 }
 
+interface ModelRecord {
+  mesh: number,
+  matrix: Mat4,
+  skin?: Float32Array,
+  skinBuffer?: Float32Array,
+  shader?: number,
+  instances: number,
+  motion?: number | "rigid" | "off",
+  uniforms?: Uint8Array,
+  uniformBuffer?: Uint8Array
+}
+
 interface History {
   sample: Sample,
-  models: Map<Entity, {
-    mesh: number,
-    matrix: Mat4,
-    skin?: Float32Array,
-    shader?: number,
-    instances: number,
-    motion?: number | "rigid" | "off",
-    uniforms?: Uint8Array
-  }>,
+  models: Map<Entity, ModelRecord>,
   target: number | undefined,
   outputWidth: number,
   outputHeight: number,
@@ -69,6 +73,63 @@ function jittered(matrix: Mat4, x: number, y: number) {
 export class TemporalHistory {
   private frames = new Map<Entity, History>();
   private pending = new Map<Entity, History>();
+  private previous = new Map<Entity, History>();
+  private recordPool: ModelRecord[] = [];
+  private mapPool: Array<Map<Entity, ModelRecord>> = [];
+
+  private recycleHistory(map: Map<Entity, History>) {
+    for(const history of map.values()) {
+      for(const record of history.models.values()) {
+        record.skin = undefined;
+        record.uniforms = undefined;
+        record.shader = undefined;
+        record.motion = undefined;
+        this.recordPool.push(record);
+      }
+      history.models.clear();
+      this.mapPool.push(history.models);
+    }
+    map.clear();
+  }
+
+  private allocRecord(draw: ExtractedMeshDraw): ModelRecord {
+    const record = this.recordPool.pop() ?? {
+      mesh: 0,
+      matrix: Mat4.identity(),
+      instances: 1
+    };
+    const custom = draw.material.custom;
+    const data = custom?.uniforms;
+    record.shader = custom?.shader;
+    record.motion = typeof custom?.motion === "object" ? custom.motion.shader : custom?.motion;
+    record.instances = custom?.instanceCount ?? 1;
+    record.mesh = draw.meshHandle;
+    record.matrix.data.set(draw.modelMatrix.data);
+
+    if(typeof custom?.motion === "object" && data) {
+      const length = data.byteLength;
+      if(!record.uniformBuffer || record.uniformBuffer.byteLength < length) {
+        record.uniformBuffer = new Uint8Array(length);
+      }
+      record.uniformBuffer.set(new Uint8Array(data.buffer, data.byteOffset, length));
+      record.uniforms = record.uniformBuffer.subarray(0, length);
+    } else {
+      record.uniforms = undefined;
+    }
+
+    // Animation updates the same palette in place before the next extraction.
+    const skin = draw.skinMatrices;
+    if(skin) {
+      if(!record.skinBuffer || record.skinBuffer.length < skin.length) {
+        record.skinBuffer = new Float32Array(skin.length);
+      }
+      record.skinBuffer.set(skin);
+      record.skin = record.skinBuffer.subarray(0, skin.length);
+    } else {
+      record.skin = undefined;
+    }
+    return record;
+  }
 
   capture(
     entity: Entity,
@@ -106,24 +167,16 @@ export class TemporalHistory {
     };
 
     // Draw records are pooled and sorted independently for every camera.
-    const models: History["models"] = new Map();
-    for(const draws of [opaque, transparent]) {
-      for(const draw of draws) {
-        if(draw.entity === undefined) continue;
-        const custom = draw.material.custom;
-        const data = custom?.uniforms;
-        models.set(draw.entity, {
-          shader: custom?.shader,
-          motion: typeof custom?.motion === "object" ? custom.motion.shader : custom?.motion,
-          instances: custom?.instanceCount ?? 1,
-          uniforms: typeof custom?.motion === "object" && data
-            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
-            : undefined,
-          mesh: draw.meshHandle,
-          matrix: draw.modelMatrix.clone(),
-          // Animation updates the same palette in place before the next extraction.
-          skin: draw.skinMatrices?.slice()
-        });
+    const models = this.mapPool.pop() ?? new Map<Entity, ModelRecord>();
+    for(let i = 0; i < opaque.length; i++) {
+      const draw = opaque[i]!;
+      if(draw.entity !== undefined) models.set(draw.entity, this.allocRecord(draw));
+    }
+    // Transparent draws only need motion history when backed by a custom motion shader.
+    for(let i = 0; i < transparent.length; i++) {
+      const draw = transparent[i]!;
+      if(draw.entity !== undefined && draw.material.custom?.motion) {
+        models.set(draw.entity, this.allocRecord(draw));
       }
     }
     function previousDraw(draw: ExtractedMeshDraw) {
@@ -167,9 +220,16 @@ export class TemporalHistory {
   }
 
   finishFrame(submitted: boolean) {
-    this.frames.clear();
-    if(!submitted) this.pending.clear();
-    [this.frames, this.pending] = [this.pending, this.frames];
+    this.recycleHistory(this.previous);
+    if(!submitted) {
+      this.recycleHistory(this.pending);
+      this.recycleHistory(this.frames);
+      return;
+    }
+    const recycled = this.previous;
+    this.previous = this.frames;
+    this.frames = this.pending;
+    this.pending = recycled;
   }
 }
 
