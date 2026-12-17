@@ -21,10 +21,9 @@ function run(...args: string[]) {
   if(result.exitCode) throw new Error(`${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
 }
 
-function compileStage(name: string, stage: "vs" | "fs") {
+function compileStage(name: string, stage: "vs" | "fs", entry = stage + "_main", symbol = "PP_" + name.toUpperCase() + "_" + stage.toUpperCase()) {
   const wgsl = join(shadersDir, name + ".wgsl");
-  const prefix = join(distShadersDir, name + "." + stage);
-  const entry = stage + "_main";
+  const prefix = join(distShadersDir, name + "." + entry);
   const spv = prefix + ".spv";
   const flags = ["--entry-point", entry, "--keep-coordinate-space", "--compact"];
   if(stage === "fs") {
@@ -57,7 +56,6 @@ function compileStage(name: string, stage: "vs" | "fs") {
     writeFileSync(msl, metal);
   }
   if(!metal.includes(" " + entry + "(")) throw new Error("Missing Metal entry " + entry);
-  const symbol = "PP_" + name.toUpperCase() + "_" + stage.toUpperCase();
   headerParts.push(bytesToCArray(symbol + "_SPV", readFileSync(spv)));
   headerParts.push(bytesToCArray(symbol + "_MSL", Buffer.from(metal + "\0")));
   headerParts.push(bytesToCArray(symbol + "_DXIL", readFileSync(dxil)));
@@ -137,6 +135,7 @@ for(const name of targets) {
   if(name !== "taa" && name !== "inspect" && name !== "easu" && name !== "rcas") compileStage(name, "vs");
   compileStage(name, "fs");
 }
+compileStage("taa", "fs", "fs_composite", "PP_TAA_COMPOSITE_FS");
 compileHalfEasu();
 const body = headerParts.join("\n") + "\n";
 writeIfChanged(embedHeaderPath, `/* ${fingerprint} ${Bun.SHA256.hash(body, "hex")} */\n` + body);

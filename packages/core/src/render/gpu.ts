@@ -183,6 +183,14 @@ export interface RenderBackend {
   renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void | boolean
 }
 
+function floatsEqual(a: Float32Array, b: Float32Array): boolean {
+  if(a.length !== b.length) return false;
+  for(let i = 0; i < a.length; i++) {
+    if(a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function isValidMeshData(mesh: MeshData): boolean {
   if(!Number.isInteger(mesh.vertexCount) || mesh.vertexCount <= 0) return false;
   if(!Number.isInteger(mesh.indexCount) || mesh.indexCount <= 0) return false;
@@ -635,10 +643,11 @@ export class NativeGpuRenderBackend implements RenderBackend {
     const drawnOpaqueInPass = new Set<ExtractedMeshDraw>();
     const gpu = this.gpu;
     const meshTris = this.meshTris;
-    function drawCustom(draw: ExtractedMeshDraw, temporal?: ExtractedCameraPass["temporal"]) {
+    function drawCustom(draw: ExtractedMeshDraw, temporal?: ExtractedCameraPass["temporal"], dynamicOnly = false) {
       const custom = draw.material.custom!;
       const previous = temporal?.previousModel(draw);
-      const rigid = custom.motion === "rigid" ? previous?.data : undefined;
+      const moved = !dynamicOnly || !previous || !floatsEqual(draw.modelMatrix.data, previous.data);
+      const rigid = custom.motion === "rigid" && moved ? previous?.data : undefined;
       if(!bindShader(gpu, custom, draw.meshHandle, draw.modelMatrix.data, rigid)) return;
       draws++;
       tris += (meshTris.get(draw.meshHandle) ?? 0) * (custom.instanceCount ?? 1);
@@ -854,8 +863,9 @@ export class NativeGpuRenderBackend implements RenderBackend {
       accepted++;
       const temporal = !cam.target && this.gpu.setTemporalView ? pass.temporal : undefined;
       const motion = temporal && (!!pass.taa || temporal.debugView === "motion");
+      const dynamicMotionOnly = !!pass.taa && temporal?.debugView !== "motion";
       if(temporal && (pass.taa || temporal.debugView !== "off")) {
-        const matrices = new Float32Array(pass.taa ? 36 : 32);
+        const matrices = new Float32Array(pass.taa ? 54 : 32);
         matrices.set(temporal.current.viewProjection.data);
         if(temporal.previous) matrices.set(temporal.previous.viewProjection.data, 16);
         if(pass.taa) {
@@ -863,6 +873,11 @@ export class NativeGpuRenderBackend implements RenderBackend {
           matrices[33] = temporal.previous ? 1 : 0;
           matrices[34] = pass.taa.historyWeight;
           matrices[35] = pass.taa.sharpness;
+          const invCurrent = temporal.previous ? temporal.current.viewProjection.invert() : null;
+          const reproject = invCurrent ? temporal.previous!.viewProjection.multiply(invCurrent) : Mat4.identity();
+          matrices.set(reproject.data, 36);
+          matrices[52] = 2 * temporal.current.jitterX / temporal.width;
+          matrices[53] = -2 * temporal.current.jitterY / temporal.height;
         }
         this.gpu.setTemporalView!(!!motion, matrices, temporal.debugView === "reactive");
       }
@@ -881,12 +896,19 @@ export class NativeGpuRenderBackend implements RenderBackend {
         const d = pass.opaqueMeshes[i]!;
         drawnOpaqueInPass.add(d);
         if(d.material.custom) {
-          drawCustom(d, motion ? temporal : undefined);
+          drawCustom(d, motion ? temporal : undefined, dynamicMotionOnly);
           continue;
         }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial, d.tint);
         const drawFlags = (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0) |
           (d.material.reactive && (motion || temporal?.debugView === "reactive") ? GPU_DRAW_FLAG_REACTIVE : 0);
+        const prevModel = motion ? temporal.previousModel(d) : undefined;
+        const prevSkin = motion && d.skinMatrices ? temporal.previousSkin(d) : undefined;
+        const submitMotion = prevModel !== undefined && (
+          !dynamicMotionOnly ||
+          !floatsEqual(d.modelMatrix.data, prevModel.data) ||
+          (d.skinMatrices !== undefined && prevSkin !== undefined && !floatsEqual(d.skinMatrices, prevSkin))
+        );
         this.gpu.drawMesh(
           d.meshHandle,
           d.modelMatrix.data,
@@ -895,8 +917,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           shadowsEnabled && d.castShadows,
           drawFlags,
           d.skinMatrices,
-          motion ? temporal.previousModel(d)?.data : undefined,
-          motion && d.skinMatrices ? temporal.previousSkin(d) : undefined
+          submitMotion ? prevModel.data : undefined,
+          submitMotion ? prevSkin : undefined
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;

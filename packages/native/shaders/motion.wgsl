@@ -54,9 +54,9 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @location(9) skin: vec4<f32>,
 
 @fragment
 fn fs_main(in: MotionVertex) -> @location(0) vec4<f32> {
-  if (in.previous.w <= 0.0) { return vec4<f32>(0.0); }
+  if (in.previous.w <= 0.0) { return vec4<f32>(2048.0, 2048.0, 0.0, 0.0); }
   let prior = in.previous.xyz / in.previous.w;
-  if (prior.z < 0.0 || prior.z > 1.0) { return vec4<f32>(0.0); }
+  if (prior.z < 0.0 || prior.z > 1.0) { return vec4<f32>(2048.0, 2048.0, 0.0, 0.0); }
   let delta = (prior.xy - in.current.xy / in.current.w) * vec2<f32>(0.5, -0.5);
   return vec4<f32>(delta, prior.z, 1.0);
 }
