@@ -90,6 +90,26 @@ function compileHalfEasu() {
   headerParts.push(bytesToCArray("PP_EASU_FP16_SPV", readFileSync(prefix + ".spv")).trimEnd());
 }
 
+function compileHalfRcas() {
+  const prefix = join(distShadersDir, "rcas.fp16");
+  const source = readFileSync(join(shadersDir, "rcas.wgsl"), "utf8");
+  const half = source.replace("alias F = f32;", "alias F = f16;");
+  if(half === source) throw new Error("Missing RCAS precision alias");
+  writeFileSync(prefix + ".wgsl", "enable f16;\n" + half);
+  run(findNaga(), prefix + ".wgsl", prefix + ".raw.spv", "--entry-point", "fs_main", "--keep-coordinate-space", "--compact");
+  const frag = prefix + ".frag";
+  run("spirv-cross", prefix + ".raw.spv", "--version", "450", "--output", frag);
+  const glsl = readFileSync(frag, "utf8")
+    .replace(/#if defined\(GL_AMD_gpu_shader_half_float\)[\s\S]*?#endif/, "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
+    .replace("uniform sampler2D ", "layout(set=2, binding=0) uniform sampler2D ");
+  if(!glsl.includes("layout(set=2, binding=0) uniform sampler2D ")) {
+    throw new Error("Unexpected RCAS sampler layout from SPIRV-Cross");
+  }
+  writeFileSync(frag, glsl);
+  run("glslangValidator", "-V", frag, "--source-entrypoint", "main", "-e", "fs_main", "-o", prefix + ".spv");
+  headerParts.push(bytesToCArray("PP_RCAS_FP16_SPV", readFileSync(prefix + ".spv")).trimEnd());
+}
+
 function compileHalfTaa(entry: string, symbol: string) {
   const prefix = join(distShadersDir, `taa.${entry}.fp16`);
   const source = readFileSync(join(shadersDir, "taa.wgsl"), "utf8");
@@ -165,6 +185,7 @@ for(const name of targets) {
 }
 compileStage("taa", "fs", "fs_composite", "PP_TAA_COMPOSITE_FS");
 compileHalfEasu();
+compileHalfRcas();
 compileHalfTaa("fs_main", "PP_TAA_FP16_SPV");
 compileHalfTaa("fs_composite", "PP_TAA_COMPOSITE_FP16_SPV");
 const body = headerParts.join("\n") + "\n";

@@ -753,7 +753,7 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
       assert(g_gpu.cameras[0].frame[4] == 320 && g_gpu.cameras[0].frame[5] == 240);
       if (attempt == 4) {
         assert(g_gpu.fsr_input->w == 320 && g_gpu.fsr_input->h == 240);
-        assert(g_gpu.fsr_input->format == g_gpu.hdr_format);
+        assert(g_gpu.fsr_input->format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
         assert(g_gpu.fsr_output->w == 640 && g_gpu.fsr_output->h == 480);
         assert(g_gpu.fsr_output->format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
         assert(g_mock.draw_primitives_calls == 3);

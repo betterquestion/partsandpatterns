@@ -104,6 +104,7 @@ typedef struct GpuState {
   SDL_GPUGraphicsPipeline *ui_pipeline;
   SDL_GPUGraphicsPipeline *easu, *rcas, *rcas_overlay;
   SDL_GPUGraphicsPipeline *post_hdr_pipeline;
+  SDL_GPUGraphicsPipeline *post_sdr_pipeline;
   SDL_GPUGraphicsPipeline *post_composite_pipeline;
   SDL_GPUGraphicsPipeline *post_composite_overlay_pipeline;
 
@@ -909,13 +910,20 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
     if (getenv("PP_GPU_DIAGNOSTICS")) {
       fprintf(stderr, "EASU precision: %s\n", half_filter ? "FP16" : g_gpu.easu ? "FP32" : "unavailable");
     }
-    SDL_GPUShader *rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_RCAS_FS, 0, 1);
+    ShaderVariants rcas_var = PP_RCAS_FS;
+    if (fp16) {
+      rcas_var.spv = PP_RCAS_FP16_SPV;
+      rcas_var.spv_len = sizeof(PP_RCAS_FP16_SPV);
+    }
+    SDL_GPUShader *rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &rcas_var, 0, 1);
+    if (!rcas && fp16) rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_RCAS_FS, 0, 1);
     if (rcas) {
       g_gpu.rcas = create_post_pipeline_variant(post_vs, rcas, swap_fmt, false);
       g_gpu.rcas_overlay = create_post_pipeline_variant(post_vs, rcas, swap_fmt, true);
       SDL_ReleaseGPUShader(device, rcas);
     }
     g_gpu.post_hdr_pipeline = create_post_pipeline_variant(post_vs, post_fs, g_gpu.hdr_format, false);
+    g_gpu.post_sdr_pipeline = create_post_pipeline_variant(post_vs, post_fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
     g_gpu.post_composite_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, false);
     g_gpu.post_composite_overlay_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, true);
   }
@@ -1228,6 +1236,7 @@ void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.rcas) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.rcas);
   if (g_gpu.rcas_overlay) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.rcas_overlay);
   if (g_gpu.post_hdr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_hdr_pipeline);
+  if (g_gpu.post_sdr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_sdr_pipeline);
   if (g_gpu.post_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_composite_pipeline);
   if (g_gpu.post_composite_overlay_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_composite_overlay_pipeline);
   if (g_gpu.ms_color) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.ms_color);
@@ -2561,19 +2570,18 @@ bool parts_and_patterns_gpu_end_frame(void) {
       }
       if (use_bloom) {
         // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
-        const float zero_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, source, g_gpu.white_texture, extract_u);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, source, g_gpu.white_texture, extract_u);
 
         // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
         float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         float blur_v1[8] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         float blur_h2[8] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         float blur_v2[8] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
       }
 
       // 4. Composite HDR + Bloom -> Grading -> Tonemapping -> sRGB onto swapchain
@@ -2602,13 +2610,13 @@ bool parts_and_patterns_gpu_end_frame(void) {
           comp_u[1] = cam->vs_uniform[3] || cam->vs_uniform[7] || cam->vs_uniform[11] ? 1.0f : 0.0f;
           source = motion ? g_gpu.velocity : g_gpu.temporal_depth.texture;
         }
-      } else if (scaled && cam->fsr1 && g_gpu.easu && rcas &&
-          ensure_sampled_color(&g_gpu.fsr_input, &g_gpu.fsr_w, &g_gpu.fsr_h, scene_w, scene_h, g_gpu.hdr_format) &&
+      } else if (scaled && cam->fsr1 && g_gpu.easu && rcas && g_gpu.post_sdr_pipeline &&
+          ensure_sampled_color(&g_gpu.fsr_input, &g_gpu.fsr_w, &g_gpu.fsr_h, scene_w, scene_h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) &&
           ensure_sampled_color(&g_gpu.fsr_output, &g_gpu.fsr_out_w, &g_gpu.fsr_out_h, swap_w, swap_h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)) {
         comp_u[7] = 0;
-        if (run_post_fullscreen_pass(cmd, g_gpu.fsr_input, SDL_GPU_LOADOP_CLEAR, NULL, g_gpu.post_hdr_pipeline,
+        if (run_post_fullscreen_pass(cmd, g_gpu.fsr_input, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_sdr_pipeline,
                                      source, use_bloom ? g_gpu.bloom_tex_a : g_gpu.white_texture, comp_u) &&
-            run_post_fullscreen_pass(cmd, g_gpu.fsr_output, SDL_GPU_LOADOP_CLEAR, NULL, g_gpu.easu,
+            run_post_fullscreen_pass(cmd, g_gpu.fsr_output, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.easu,
                                      g_gpu.fsr_input, NULL, NULL)) {
           source = g_gpu.fsr_output;
           composite = rcas;
@@ -2621,8 +2629,8 @@ bool parts_and_patterns_gpu_end_frame(void) {
         run_post_fullscreen_pass(
           cmd,
           swap_tex,
-          cam->clear_color_target ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
-          cam->clear_color,
+          cam->clear_color_target ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD,
+          NULL,
           composite,
           source,
           secondary,

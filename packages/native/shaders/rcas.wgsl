@@ -17,24 +17,28 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// WGSL adaptation of AMD FidelityFX FSR 1, ffx_fsr1.h (FP32 path).
+// WGSL adaptation of AMD FidelityFX FSR 1, ffx_fsr1.h.
+alias F = f32;
+
 @group(2) @binding(0) var u_tex0: texture_2d<f32>;
 @group(2) @binding(1) var u_linear: sampler;
 
 @fragment
-fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-  let c = textureSampleLevel(u_tex0, u_linear, uv, 0.0);
-  let n = textureSampleLevel(u_tex0, u_linear, uv, 0.0, vec2<i32>(0, -1)).rgb;
-  let s = textureSampleLevel(u_tex0, u_linear, uv, 0.0, vec2<i32>(0, 1)).rgb;
-  let w = textureSampleLevel(u_tex0, u_linear, uv, 0.0, vec2<i32>(-1, 0)).rgb;
-  let e = textureSampleLevel(u_tex0, u_linear, uv, 0.0, vec2<i32>(1, 0)).rgb;
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<i32>(pos.xy);
+  let hi = vec2<i32>(textureDimensions(u_tex0, 0)) - vec2<i32>(1);
+  let c = vec4<F>(textureLoad(u_tex0, p, 0));
+  let n = vec3<F>(textureLoad(u_tex0, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb);
+  let s = vec3<F>(textureLoad(u_tex0, vec2<i32>(p.x, min(p.y + 1, hi.y)), 0).rgb);
+  let w = vec3<F>(textureLoad(u_tex0, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb);
+  let e = vec3<F>(textureLoad(u_tex0, vec2<i32>(min(p.x + 1, hi.x), p.y), 0).rgb);
   let low = min(min(n, s), min(w, e));
   let high = max(max(n, s), max(w, e));
-  if (all(low == c.rgb) && all(high == c.rgb)) { return c; }
-  let eps = vec3<f32>(1e-6);
-  let bound = max(-min(low, c.rgb) / max(4.0 * high, eps),
-                  (max(high, c.rgb) - 1.0) / max(4.0 * (1.0 - low), eps));
+  if (all(low == c.rgb) && all(high == c.rgb)) { return vec4<f32>(c); }
+  let eps = vec3<F>(F(1e-4));
+  let bound = max(-min(low, c.rgb) / max(F(4.0) * high, eps),
+                  (max(high, c.rgb) - F(1.0)) / max(F(4.0) * (F(1.0) - low), eps));
   // Half a stop of attenuation, preserving alpha.
-  let k = clamp(max(max(bound.r, bound.g), bound.b), -0.1875, 0.0) * exp2(-0.5);
-  return vec4<f32>((c.rgb + k * (n + s + w + e)) / (1.0 + 4.0 * k), c.a);
+  let k = clamp(max(max(bound.r, bound.g), bound.b), F(-0.1875), F(0.0)) * F(0.70710678);
+  return vec4<f32>(vec3<f32>((c.rgb + k * (n + s + w + e)) / (F(1.0) + F(4.0) * k)), f32(c.a));
 }
