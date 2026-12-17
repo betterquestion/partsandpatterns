@@ -833,6 +833,14 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
       accepted++;
+      const temporal = !cam.target && this.gpu.setTemporalView ? pass.temporal : undefined;
+      const motion = temporal?.debugView === "motion";
+      if(temporal && (motion || temporal.debugView === "depth")) {
+        const matrices = new Float32Array(32);
+        matrices.set(temporal.current.viewProjection.data);
+        if(temporal.previous) matrices.set(temporal.previous.viewProjection.data, 16);
+        this.gpu.setTemporalView!(motion, matrices);
+      }
       this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
       if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
@@ -860,7 +868,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           d.material.baseColorTexture ?? 0,
           shadowsEnabled && d.castShadows,
           drawFlags,
-          d.skinMatrices
+          d.skinMatrices,
+          motion && !d.skinMatrices ? temporal.previousModel(d)?.data : undefined
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;

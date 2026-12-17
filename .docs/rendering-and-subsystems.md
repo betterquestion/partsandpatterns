@@ -255,9 +255,20 @@ Use `pass.temporal.previousModel(draw)` for the previous rigid transform of a vi
 
 Increment `world.get(camera, TemporalSampling)!.reset` on a camera cut. A missing previous sample also signals a first frame, skipped camera, failed submission, target or size change, projection type switch, or sampling configuration change. Continuous camera motion and exposure changes preserve history. A custom backend can return `false` from `renderFrame` to discard the frame.
 
+#### Inspecting depth and motion
+
+Set `TemporalSampling({ debugView: "depth" })` or `TemporalSampling({ debugView: "motion", jitterScale: 1 })` on a 3D window camera. Change `world.get(camera, TemporalSampling)!.debugView` to `"off"` to restore the scene. This is the default. Texture-target cameras continue to render normally.
+
+- **Depth** samples the stored hardware depth at internal resolution. Near surfaces are bright. The diagnostic expands the far end of the perspective depth range for visibility.
+- **Motion** draws visible opaque rigid meshes against that depth with an equality test. Gray means stationary. Red and green encode horizontal and vertical offsets from the current pixel to its previous location, with positive directions right and down. The display saturates at ±16 internal pixels. Black indicates no valid correspondence, including the first sampled frame and camera cuts. A static scene should stay gray even when jitter changes.
+- The underlying RGBA16F texture stores signed UV displacement, previous projected depth and a validity flag. Add the displacement to the current stable UV to find the previous stable UV. Check image bounds before reading history. The shader excludes projection jitter from displacement. It has no previous depth image to test for disocclusion yet.
+- The motion pass draws each eligible mesh separately. It excludes custom shaders, skinned meshes, sprites, sky, tile chunks and transparent draws. Transparent objects can show motion from opaque surfaces behind them. The views use single-sample depth and bypass bloom, grading, FXAA, FSR and gizmos. UI stays at output resolution. The renderer releases the extra textures after a submitted frame no longer needs them. A failed diagnostic allocation falls back to scene color.
+
+The Vulkan test in `packages/core/test/cli.test.ts` compares frames with identical final poses and different previous transforms. Run it on a Vulkan desktop with `PP_TEST_VULKAN=1 bun test packages/core/test/cli.test.ts -t "captures rigid motion"`.
+
 #### Future reconstruction providers
 
-Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need sampleable depth, per-pixel motion vectors, GPU color and depth history, and a temporal resolve.
+Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need persistent GPU color and depth history, disocclusion rejection and a temporal resolve consuming the frame-local depth and motion textures.
 
 - Evaluate FSR 2 and later temporal implementations against the portable path once the shared temporal inputs exist. Measure disocclusion artifacts, stability and GPU time.
 - For [#128](https://github.com/betterquestion/partsandpatterns/issues/128) and [#130](https://github.com/betterquestion/partsandpatterns/issues/130), verify native device access, resource synchronization, SDK packaging and redistribution on each supported target. Test DLSS on RTX hardware, XeSS with a supported runtime, MetalFX on Apple hardware and FSR 4 on supported Radeon hardware. Require a successful runtime capability check before offering a provider. Keep the portable filter available when a provider is missing.

@@ -65,10 +65,10 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
 
     const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-wgsl-check-"));
     try {
-      const shaders = ["pbr.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl", "post.wgsl", "easu.wgsl", "rcas.wgsl"];
+      const shaders = ["pbr.wgsl", "motion.wgsl", "inspect.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl", "post.wgsl", "easu.wgsl", "rcas.wgsl"];
       for(const file of shaders) {
         const wgslPath = join(nativeDir, "shaders", file);
-        const fragmentOnly = file === "easu.wgsl" || file === "rcas.wgsl";
+        const fragmentOnly = file === "inspect.wgsl" || file === "easu.wgsl" || file === "rcas.wgsl";
         for(const entry of fragmentOnly ? ["fs_main"] : ["vs_main", "fs_main"]) {
           const outPath = join(tmp, `${file}.${entry}.spv`);
           const res = Bun.spawnSync(

@@ -87,6 +87,9 @@ bool parts_and_patterns_gpu_begin_camera(
   size_t lights_float_count
 );
 
+void parts_and_patterns_gpu_set_temporal_view(bool motion, const float *matrices);
+void parts_and_patterns_gpu_draw_motion_mesh(uint32_t id, const float *model, const float *material,
+  size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *previous);
 void parts_and_patterns_gpu_set_render_scale(float scale, bool fsr1);
 void parts_and_patterns_gpu_set_camera_post_fx(
   float bloom_intensity,

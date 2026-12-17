@@ -12,6 +12,7 @@ interface Sample {
 }
 
 export interface TemporalFrame {
+  readonly debugView: "off" | "depth" | "motion",
   readonly width: number,
   readonly height: number,
   readonly outputWidth: number,
@@ -61,7 +62,7 @@ export class TemporalHistory {
   capture(
     entity: Entity,
     cam: ExtractedCamera,
-    settings: { jitterScale: number, sequenceLength: number, reset: number },
+    settings: { debugView: TemporalFrame["debugView"], jitterScale: number, sequenceLength: number, reset: number },
     outputWidth: number,
     outputHeight: number,
     opaque: ExtractedMeshDraw[],
@@ -111,6 +112,7 @@ export class TemporalHistory {
       orthographic
     });
     return {
+      debugView: settings.debugView,
       width,
       height,
       outputWidth,

@@ -1,6 +1,7 @@
 #ifndef MOCK_SDL3_SDL_H
 #define MOCK_SDL3_SDL_H
 #define SDL_GPU_CULLMODE_FRONT 2
+#define SDL_GPU_COMPAREOP_EQUAL 3
 #define SDL_GPU_COMPAREOP_ALWAYS 7
 
 #include <stdbool.h>

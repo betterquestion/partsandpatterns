@@ -340,6 +340,7 @@ export interface NativeHostGpuBinding {
     cameraPos: Float32Array,
     lights: Float32Array
   ): boolean,
+  setTemporalView?(motion: boolean, matrices: Float32Array): void,
   setPostFx?(
     bloomIntensity: number,
     bloomThreshold: number,
@@ -357,7 +358,8 @@ export interface NativeHostGpuBinding {
     baseTexId?: number,
     castShadows?: boolean,
     drawFlags?: number,
-    skinMatrices?: Float32Array
+    skinMatrices?: Float32Array,
+    previousModel?: Float32Array
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,

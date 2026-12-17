@@ -747,6 +747,31 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
       assert(g_mock.draw_primitives_calls == 0 && g_gpu.cameras[0].frame[4] == 640);
     }
   }
+  // Diagnostic targets are transient. Missing history must clear the
+  // velocity target, and an allocation failure must preserve scene rendering.
+  float stable[32];
+  memcpy(stable, identity16, sizeof(float) * 16);
+  memcpy(stable + 16, identity16, sizeof(float) * 16);
+  assert(!g_gpu.velocity && !g_gpu.temporal_depth.texture);
+  for (int frame = 0; frame < 5; frame++) {
+    assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+    parts_and_patterns_gpu_set_render_scale(0.5f, false);
+    if (frame < 4) parts_and_patterns_gpu_set_temporal_view(frame != 3, stable);
+    if (frame == 1) parts_and_patterns_gpu_draw_motion_mesh(100, identity16, mat16, 16, 200, false, 0, identity16);
+    else parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+    reset_frame_counters();
+    if (!frame) g_mock.fail_create_texture_at = 1;
+    assert(parts_and_patterns_gpu_end_frame());
+    assert(g_mock.draw_indexed_calls == (frame == 1 ? 2 : 1));
+    assert(g_mock.draw_primitives_calls == 1);
+    assert((g_gpu.temporal_depth.texture != NULL) == (frame >= 1 && frame <= 3));
+    if (frame == 1 || frame == 2) {
+      assert(g_gpu.velocity && g_gpu.velocity->w == 320 && g_gpu.velocity->h == 240);
+      assert(g_mock.render_pass_count == 3 && g_mock.bound_pipelines[1] == g_gpu.motion_pipeline);
+    } else {
+      assert(!g_gpu.velocity && !g_gpu.motion_draws && g_mock.render_pass_count == 2);
+    }
+  }
   // Verify the full atlas and resolve path with a single caster.
   lights208[211] = 1;
   lights208[228] = 10;

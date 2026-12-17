@@ -170,6 +170,17 @@ static JSValue js_gpu_begin_camera(JSContext *ctx, JSValueConst this_val, int ar
   return JS_NewBool(ctx, ok);
 }
 
+static JSValue js_gpu_set_temporal_view(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+  (void)self;
+  if (argc < 2) return JS_UNDEFINED;
+  JSValue ref = JS_UNDEFINED;
+  size_t length = 0;
+  const float *data = get_f32_view(ctx, argv[1], &ref, &length);
+  if (data && length >= 32) parts_and_patterns_gpu_set_temporal_view(JS_ToBool(ctx, argv[0]) > 0, data);
+  JS_FreeValue(ctx, ref);
+  return data ? JS_UNDEFINED : JS_EXCEPTION;
+}
+
 static JSValue js_gpu_set_post_fx(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 5) return JS_UNDEFINED;
@@ -230,6 +241,14 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
       if (!pose) result = JS_EXCEPTION;
       else if (!parts_and_patterns_gpu_draw_skinned(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, pose, length))
         result = JS_ThrowRangeError(ctx, "Invalid mesh, palette, or skinning buffer capacity");
+      JS_FreeValue(ctx, ref);
+    } else if (argc > 7 && !JS_IsUndefined(argv[7])) {
+      JSValue ref = JS_UNDEFINED;
+      size_t length = 0;
+      const float *previous = get_f32_view(ctx, argv[7], &ref, &length);
+      if (!previous) result = JS_EXCEPTION;
+      else if (length < 16) result = JS_ThrowRangeError(ctx, "Invalid previous model matrix");
+      else parts_and_patterns_gpu_draw_motion_mesh(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, previous);
       JS_FreeValue(ctx, ref);
     } else {
       parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
@@ -329,6 +348,7 @@ void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, gpu_obj, "deleteTexture", JS_NewCFunction(ctx, js_gpu_delete_texture, "deleteTexture", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "beginCamera", JS_NewCFunction(ctx, js_gpu_begin_camera, "beginCamera", 9));
+  JS_SetPropertyStr(ctx, gpu_obj, "setTemporalView", JS_NewCFunction(ctx, js_gpu_set_temporal_view, "setTemporalView", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 6));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
