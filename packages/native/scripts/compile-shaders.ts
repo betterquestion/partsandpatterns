@@ -52,7 +52,7 @@ function compileStage(name: string, stage: "vs" | "fs") {
   run("dxc", "-T", stage === "vs" ? "vs_6_0" : "ps_6_0", "-E", "main", "-Fo", dxil, hlsl);
   // Metal shares buffer indices between vertex uniforms and storage.
   let metal = readFileSync(msl, "utf8");
-  if(stage === "vs" && (name === "pbr" || name === "shadow")) {
+  if(stage === "vs" && (name === "pbr" || name === "shadow" || name === "motion")) {
     metal = metal.replace(/((?:const )?device [^,\n]*?\[\[buffer\()(\d+)/g, (_, prefix: string, index: string) => prefix + (Number(index) + 1));
     writeFileSync(msl, metal);
   }

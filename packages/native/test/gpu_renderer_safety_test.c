@@ -685,6 +685,25 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   reset_frame_counters();
   parts_and_patterns_gpu_end_frame();
   assert(g_mock.draw_indexed_calls == 1 && g_mock.instances == 100 && !g_gpu.joint_bytes);
+
+  // A mismatched previous palette must never index into the next instance.
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  float previous_pose[32] = {0};
+  previous_pose[28] = -5;
+  parts_and_patterns_gpu_set_temporal_view(true, previous_pose);
+  for (int i = 0; i < 3; i++) {
+    pose[28] = (float)i;
+    assert(parts_and_patterns_gpu_draw_skinned_motion(101, identity16, mat16, 16, 0, false, 0,
+        pose, 32, identity16, previous_pose, i == 1 ? 16 : 32));
+  }
+  previous_pose[28] = 123;
+  assert(g_gpu.motion_count == 2 && g_gpu.motion_draws[1].index == 2);
+  assert(g_gpu.draws[1].joint_start == 4 && g_gpu.draws[2].joint_start == 6);
+  assert(g_gpu.joint_data[32 + 28] == -5 && g_gpu.joint_data[128 + 28] == -5);
+  assert(g_gpu.joint_bytes == 5 * sizeof(pose) && g_gpu.history_bytes == 2 * sizeof(pose));
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_mock.draw_indexed_calls == 3 && g_mock.instances == 5 && !g_gpu.history_bytes);
   assert(parts_and_patterns_gpu_upload_mesh(101, verts, 24, indices, 3) && !rig->skin);
   assert(parts_and_patterns_gpu_delete_mesh(101));
 

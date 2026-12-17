@@ -234,25 +234,34 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
   }
   JSValue result = JS_UNDEFINED;
   if (m_n >= 16 && mat_n >= 12) {
-    if (argc > 6 && !JS_IsUndefined(argv[6])) {
-      JSValue ref = JS_UNDEFINED;
-      size_t length;
-      const float *pose = get_f32_view(ctx, argv[6], &ref, &length);
-      if (!pose) result = JS_EXCEPTION;
-      else if (!parts_and_patterns_gpu_draw_skinned(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, pose, length))
-        result = JS_ThrowRangeError(ctx, "Invalid mesh, palette, or skinning buffer capacity");
-      JS_FreeValue(ctx, ref);
-    } else if (argc > 7 && !JS_IsUndefined(argv[7])) {
-      JSValue ref = JS_UNDEFINED;
-      size_t length = 0;
-      const float *previous = get_f32_view(ctx, argv[7], &ref, &length);
+    JSValue pose_ref = JS_UNDEFINED, model_ref = JS_UNDEFINED, history_ref = JS_UNDEFINED;
+    size_t length = 0, model_length = 0, history_length = 0;
+    const float *previous = NULL, *history = NULL;
+    if (argc > 7 && !JS_IsUndefined(argv[7])) {
+      previous = get_f32_view(ctx, argv[7], &model_ref, &model_length);
       if (!previous) result = JS_EXCEPTION;
-      else if (length < 16) result = JS_ThrowRangeError(ctx, "Invalid previous model matrix");
-      else parts_and_patterns_gpu_draw_motion_mesh(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, previous);
-      JS_FreeValue(ctx, ref);
-    } else {
-      parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
+      else if (model_length < 16) result = JS_ThrowRangeError(ctx, "Invalid previous model matrix");
     }
+    if (!JS_IsException(result) && argc > 8 && !JS_IsUndefined(argv[8])) {
+      history = get_f32_view(ctx, argv[8], &history_ref, &history_length);
+      if (!history) result = JS_EXCEPTION;
+    }
+    if (!JS_IsException(result)) {
+      if (argc > 6 && !JS_IsUndefined(argv[6])) {
+        const float *pose = get_f32_view(ctx, argv[6], &pose_ref, &length);
+        if (!pose) result = JS_EXCEPTION;
+        else if (!parts_and_patterns_gpu_draw_skinned_motion(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows,
+            draw_flags, pose, length, previous, history, history_length))
+          result = JS_ThrowRangeError(ctx, "Invalid mesh, palette, or skinning buffer capacity");
+      } else if (previous) {
+        parts_and_patterns_gpu_draw_motion_mesh(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags, previous);
+      } else {
+        parts_and_patterns_gpu_draw_mesh_ex(mesh_id, model, mat, mat_n, base_tex_id, cast_shadows, draw_flags);
+      }
+    }
+    JS_FreeValue(ctx, pose_ref);
+    JS_FreeValue(ctx, model_ref);
+    JS_FreeValue(ctx, history_ref);
   }
   JS_FreeValue(ctx, m_ab);
   JS_FreeValue(ctx, mat_ab);

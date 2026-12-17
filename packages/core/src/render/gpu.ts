@@ -869,7 +869,8 @@ export class NativeGpuRenderBackend implements RenderBackend {
           shadowsEnabled && d.castShadows,
           drawFlags,
           d.skinMatrices,
-          motion && !d.skinMatrices ? temporal.previousModel(d)?.data : undefined
+          motion ? temporal.previousModel(d)?.data : undefined,
+          motion && d.skinMatrices ? temporal.previousSkin(d) : undefined
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;

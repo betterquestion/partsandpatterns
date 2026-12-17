@@ -599,35 +599,12 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures the final window frame a
   }
 }, 60000);
 
-it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures rigid motion independently of jitter and resets on cuts", () => {
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures rigid motion and skinning independently of jitter and resets on cuts", () => {
   const root = makeTempWorkspace("pp-motion-");
-  const core = join(REPO_ROOT, "packages/core/src");
+  const fixture = join(import.meta.dir, "fixtures/motion/src/main.ts");
   try {
     mkdirSync(join(root, "src"));
-    writeFileSync(join(root, "src/main.ts"), [
-      "import { createGame, DefaultFeatures, Startup, Update, system } from " + JSON.stringify(CORE_INDEX) + ";",
-      "import { AssetServer } from " + JSON.stringify(join(core, "assets/index.ts")) + ";",
-      "import { Transform } from " + JSON.stringify(join(core, "transform/index.ts")) + ";",
-      "import { camera3D, TemporalSampling, Mesh, Mesh3D, MeshMaterial, Material, StandardMaterial, createCubeMesh } from " +
-        JSON.stringify(join(core, "render/index.ts")) + ";",
-      "const game = createGame().use(DefaultFeatures);",
-      "const world = game.world;",
-      "let camera, actor, frame = 0;",
-      "game.addSystem(Startup, system({}, () => {",
-      "  const assets = world.requireResource(AssetServer);",
-      "  camera = world.spawn(camera3D({ renderScale: 0.75, projection: { type: 'orthographic', scale: 2 } }),",
-      "    TemporalSampling({ debugView: 'motion', jitterScale: 1, sequenceLength: 2 }));",
-      "  actor = world.spawn(Mesh3D({ mesh: assets.add(Mesh, createCubeMesh(1)) }),",
-      "    MeshMaterial({ material: assets.add(Material, StandardMaterial()) }), Transform.fromXYZ(0, 0, -5));",
-      "}));",
-      "game.addSystem(Update, system({}, () => {",
-      "  frame++;",
-      "  world.get(actor, Transform).position.x = frame === 3 ? -0.25 : frame === 7 ? 0.25 : 0;",
-      "  world.get(camera, Transform).position.x = frame === 5 ? 0.25 : 0;",
-      "  if(frame === 10) world.get(camera, TemporalSampling).reset++;",
-      "}));",
-      "export default game;"
-    ].join("\n"));
+    writeFileSync(join(root, "src/main.ts"), "export { default } from " + JSON.stringify(fixture) + ";");
     function capture(frames: number) {
       const file = join(root, frames + ".png");
       const result = spawnSync(process.execPath, [
@@ -655,7 +632,14 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures rigid motion independent
     expect(right.equals(still)).toBe(false);
     expect(capture(6).equals(right)).toBe(true);
     expect(capture(8).equals(right)).toBe(false);
-    expect(capture(10).equals(invalid)).toBe(true);
+    expect(capture(9).equals(invalid)).toBe(true);
+    expect(capture(11).equals(invalid)).toBe(true);
+    // Moving both joints must match rigid motion. Moving just the upper
+    // joint must produce a gradient instead of a uniform velocity.
+    expect(capture(12).equals(right)).toBe(true);
+    const bend = capture(14);
+    for(const uniform of [still, right, invalid]) expect(bend.equals(uniform)).toBe(false);
+    expect(capture(16).equals(still)).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

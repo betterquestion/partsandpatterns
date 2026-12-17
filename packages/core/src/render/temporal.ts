@@ -19,12 +19,13 @@ export interface TemporalFrame {
   readonly outputHeight: number,
   readonly current: Sample,
   readonly previous?: Sample,
-  previousModel(draw: ExtractedMeshDraw): Mat4 | undefined
+  previousModel(draw: ExtractedMeshDraw): Mat4 | undefined,
+  previousSkin(draw: ExtractedMeshDraw): Float32Array | undefined
 }
 
 interface History {
   sample: Sample,
-  models: Map<Entity, { mesh: number, matrix: Mat4 }>,
+  models: Map<Entity, { mesh: number, matrix: Mat4, skin?: Float32Array }>,
   target: number | undefined,
   outputWidth: number,
   outputHeight: number,
@@ -96,8 +97,19 @@ export class TemporalHistory {
     const models: History["models"] = new Map();
     for(const draws of [opaque, transparent]) {
       for(const draw of draws) {
-        if(draw.entity !== undefined) models.set(draw.entity, { mesh: draw.meshHandle, matrix: draw.modelMatrix.clone() });
+        if(draw.entity === undefined) continue;
+        models.set(draw.entity, {
+          mesh: draw.meshHandle,
+          matrix: draw.modelMatrix.clone(),
+          // Animation updates the same palette in place before the next extraction.
+          skin: draw.skinMatrices?.slice()
+        });
       }
+    }
+    function previousDraw(draw: ExtractedMeshDraw) {
+      const model = draw.entity === undefined ? undefined : prior?.models.get(draw.entity);
+      if(model?.mesh !== draw.meshHandle || model.skin?.length !== draw.skinMatrices?.length) return undefined;
+      return model;
     }
     this.pending.set(entity, {
       sample: current,
@@ -120,8 +132,10 @@ export class TemporalHistory {
       current,
       previous: prior?.sample,
       previousModel(draw) {
-        const model = draw.entity === undefined ? undefined : prior?.models.get(draw.entity);
-        return model?.mesh === draw.meshHandle ? model.matrix : undefined;
+        return previousDraw(draw)?.matrix;
+      },
+      previousSkin(draw) {
+        return previousDraw(draw)?.skin;
       }
     };
   }

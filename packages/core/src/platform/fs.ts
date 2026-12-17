@@ -359,7 +359,8 @@ export interface NativeHostGpuBinding {
     castShadows?: boolean,
     drawFlags?: number,
     skinMatrices?: Float32Array,
-    previousModel?: Float32Array
+    previousModel?: Float32Array,
+    previousSkin?: Float32Array
   ): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,

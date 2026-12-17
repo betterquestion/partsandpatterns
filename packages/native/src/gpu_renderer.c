@@ -161,7 +161,7 @@ typedef struct GpuState {
   PendingMeshDraw *draws;
   uint32_t draw_capacity, saved_draws;
   float *joint_data;
-  uint32_t joint_bytes, joint_capacity, palette_capacity;
+  uint32_t joint_bytes, history_bytes, joint_capacity, palette_capacity;
   SDL_GPUBuffer *palette;
   SDL_GPUBuffer *instances;
   SDL_GPUTransferBuffer *instance_upload;
@@ -317,7 +317,7 @@ static SDL_GPUShader *create_shader(
   info.stage = stage;
   info.num_uniform_buffers = num_uniform_buffers;
   info.num_samplers = num_samplers;
-  if (variants == &PP_PBR_VS || variants == &PP_SHADOW_VS) info.num_storage_buffers = 2;
+  if (variants == &PP_PBR_VS || variants == &PP_SHADOW_VS || variants == &PP_MOTION_VS) info.num_storage_buffers = 2;
   return SDL_CreateGPUShader(g_gpu.device, &info);
 }
 
@@ -1422,7 +1422,7 @@ bool parts_and_patterns_gpu_begin_frame_lights(
   g_gpu.camera_count = 0;
   g_gpu.draw_count = 0;
   g_gpu.motion_count = 0;
-  g_gpu.joint_bytes = 0;
+  g_gpu.joint_bytes = g_gpu.history_bytes = 0;
   g_gpu.pending_gizmo_floats = 0;
   g_gpu.pending_ui_floats = 0;
   g_gpu.ui_batch_count = 0;
@@ -1590,14 +1590,20 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   }
 }
 
-// Copy borrowed QuickJS pose data before returning. Offsets are exact float
-// integers within the 64 MiB palette limit, including multi-camera repeats.
-bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
-    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length) {
+// Prior poses immediately follow their current pose. Budget them separately
+// so a motion pass cannot consume the 64 MiB reserved for current animation.
+bool parts_and_patterns_gpu_draw_skinned_motion(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length,
+    const float *previous, const float *previous_pose, size_t previous_length) {
   uint32_t bytes, total;
-  if (!g_gpu.frame_active || !pose || !length || length % 16 ||
+  if (!g_gpu.frame_active || !g_gpu.camera_count || !pose || !length || length % 16 ||
       !checked_mul_size_to_u32(length, sizeof(float), &bytes) ||
-      !checked_add_u32(g_gpu.joint_bytes, bytes, &total) || total > 64u * 1024 * 1024) return false;
+      !checked_add_u32(g_gpu.joint_bytes, bytes, &total) ||
+      total - g_gpu.history_bytes > 64u * 1024 * 1024) return false;
+  bool motion = previous && previous_pose && previous_length == length &&
+      g_gpu.cameras[g_gpu.camera_count - 1].view == VIEW_MOTION &&
+      !(flags & (PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND | PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY));
+  if (motion) total += bytes; // At most one matching history per current pose.
   GpuMeshSlot *slot = find_mesh_slot(id, false);
   if (!slot || !slot->skin || length / 16 < slot->required_joints) return false;
   if (total > g_gpu.joint_capacity) {
@@ -1609,14 +1615,26 @@ bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const 
     g_gpu.joint_capacity = capacity;
   }
   uint32_t index = g_gpu.draw_count;
-  parts_and_patterns_gpu_draw_mesh_ex(id, model, material, floats, tex, cast, flags);
+  if (motion) parts_and_patterns_gpu_draw_motion_mesh(id, model, material, floats, tex, cast, flags, previous);
+  else parts_and_patterns_gpu_draw_mesh_ex(id, model, material, floats, tex, cast, flags);
   if (index == g_gpu.draw_count) return false;
   PendingMeshDraw *d = &g_gpu.draws[index];
   d->joint_start = g_gpu.joint_bytes / 64;
   d->joint_count = bytes / 64;
-  memcpy(g_gpu.joint_data + g_gpu.joint_bytes / sizeof(float), pose, bytes);
+  float *dest = g_gpu.joint_data + g_gpu.joint_bytes / sizeof(float);
+  memcpy(dest, pose, bytes);
+  if (motion) {
+    memcpy(dest + length, previous_pose, bytes);
+    g_gpu.history_bytes += bytes;
+  }
   g_gpu.joint_bytes = total;
   return true;
+}
+
+bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length) {
+  return parts_and_patterns_gpu_draw_skinned_motion(id, model, material, floats, tex, cast, flags,
+      pose, length, NULL, NULL, 0);
 }
 
 void parts_and_patterns_gpu_draw_mesh(
@@ -1893,14 +1911,11 @@ static bool render_motion(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *ca
     if (!mesh || !mesh->vertex_buf || !mesh->index_buf) continue;
     memcpy(matrices + 48, draw->previous, sizeof(draw->previous));
     SDL_PushGPUVertexUniformData(cmd, 0, matrices, sizeof(matrices));
-    SDL_GPUBufferBinding vb[2] = {
-      { .buffer = mesh->vertex_buf },
-      { .buffer = g_gpu.instances, .offset = (uint32_t)(draw->index * sizeof(Instance)) }
-    };
+    SDL_GPUBufferBinding vb = { .buffer = mesh->vertex_buf };
     SDL_GPUBufferBinding ib = { .buffer = mesh->index_buf };
-    SDL_BindGPUVertexBuffers(pass, 0, vb, 2);
+    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
     SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
+    draw_instances(pass, draw->index, 1, mesh->index_count);
   }
   SDL_EndGPURenderPass(pass);
   pp_profile_end_pass(cmd);
@@ -2419,7 +2434,7 @@ reset_frame:
   pp_profile_cancel();
   g_gpu.camera_count = 0;
   g_gpu.draw_count = 0;
-  g_gpu.joint_bytes = 0;
+  g_gpu.joint_bytes = g_gpu.history_bytes = 0;
   g_gpu.pending_gizmo_floats = 0;
   g_gpu.pending_ui_floats = 0;
   g_gpu.ui_batch_count = 0;
