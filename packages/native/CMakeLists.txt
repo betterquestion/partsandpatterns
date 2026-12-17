@@ -35,23 +35,30 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
   target_compile_options(qjs PRIVATE -Wno-error=incompatible-pointer-types-discards-qualifiers)
 endif()
 
-# --- SDL3 (pinned release-3.2.30) ---
+# --- SDL3 (pinned release-3.4.22) ---
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # SDL 3.4 treats missing optional X11 headers as configuration errors.
+  find_path(PP_XSS_INCLUDE X11/extensions/scrnsaver.h)
+  if(NOT PP_XSS_INCLUDE)
+    set(SDL_X11_XSCRNSAVER OFF CACHE BOOL "X11 screensaver support")
+  endif()
+endif()
 
 FetchContent_Declare(
   SDL3
-  URL https://github.com/libsdl-org/SDL/archive/f5e5f6588921eed3d7d048ce43d9eb1ff0da0ffc.tar.gz
-  URL_HASH SHA256=7f80bce51b7179bab472e75b90ce8ac06b162b3da8e19feadecee5acea07dbfb
+  URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+  URL_HASH SHA256=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 )
 # SDL normally obtains its revision from Git. Keep the version label for the pinned archive.
 set(SDL_REVISION "" CACHE STRING "Custom SDL revision")
 if(NOT SDL_REVISION AND NOT FETCHCONTENT_SOURCE_DIR_SDL3)
-  set(SDL_REVISION "SDL-3.2.30-release-3.2.30")
+  set(SDL_REVISION "SDL-3.4.22-release-3.4.22")
 endif()
 FetchContent_MakeAvailable(SDL3)
 
@@ -178,12 +185,6 @@ if(NOT EXISTS "${PP_SDLMIXER_DIR}/CMakeLists.txt")
 endif()
 
 add_subdirectory("${PP_SDLMIXER_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3_mixer-build" EXCLUDE_FROM_ALL)
-target_sources(SDL3_mixer-static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.c")
-if(MSVC)
-  target_compile_options(SDL3_mixer-static PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.h")
-else()
-  target_compile_options(SDL3_mixer-static PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/src/sdl3_mixer_compat.h")
-endif()
 
 # --- cgltf (pinned v1.9, header-only glTF 2.0 / GLB parser) ---
 FetchContent_Declare(
@@ -295,7 +296,7 @@ foreach(service IN ITEMS sandbox worker gltf audio font plugins)
 endforeach()
 set_tests_properties(native-audio PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
 
-# SDL 3.2 has no public timestamp queries. Keep the extension local to the
+# SDL 3.4 has no public timestamp queries. Keep the extension local to the
 # pinned backend and allow building the stock SDL renderer unchanged.
 option(PP_VULKAN_TIMESTAMPS "Enable the SDL Vulkan timestamp adapter" ON)
 if(PP_VULKAN_TIMESTAMPS AND SDL_VULKAN)

@@ -29,7 +29,7 @@ describe("monorepo foundation & quickjs-ng host", () => {
     expect(info.version).toBe("0.2.0");
     expect(info.abiVersion).toBe(1);
     expect(info.jsRuntime).toBe("quickjs-ng");
-    expect(info.sdlVersion).toMatch(/^3\.2\./);
+    expect(info.sdlVersion).toMatch(/^3\.4\./);
   });
 
   it("runs a real SDL3 window + frame loop (--app) with mountNativeApp and worker-thread async fs under SDL_VIDEODRIVER=dummy", async () => {
@@ -115,7 +115,7 @@ hooks.onShutdown = () => {
       };
       expect(out.frames).toBe(10);
       expect(out.loadedText).toBe("from-sdl3-worker-thread");
-      expect(out.sdlVersion).toMatch(/^3\.2\./);
+      expect(out.sdlVersion).toMatch(/^3\.4\./);
       expect(out.windowSize).toEqual({ width: 800, height: 600 });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
