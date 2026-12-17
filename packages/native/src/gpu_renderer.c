@@ -116,10 +116,11 @@ typedef struct GpuState {
   uint32_t history_w[2], history_h[2], history_camera;
   SDL_GPUTexture *reactive;
   uint32_t reactive_w, reactive_h;
+  SDL_GPUTextureFormat reactive_format;
   SDL_GPUTexture *velocity;
   uint32_t velocity_w, velocity_h;
   SDL_GPUTextureFormat velocity_format;
-  SDL_GPUGraphicsPipeline *motion_pipeline, *motion_pipeline_rg16, *inspect_pipeline, *reactive_opaque;
+  SDL_GPUGraphicsPipeline *motion_pipeline, *motion_pipeline_rg16, *inspect_pipeline, *reactive_opaque, *reactive_pbr[6];
   SDL_GPUTexture *white_texture;
   SDL_GPUSampler *repeat_sampler;
   SDL_GPUSampler *clamp_sampler;
@@ -1162,6 +1163,10 @@ void parts_and_patterns_gpu_shutdown(void) {
   g_gpu.inspect_pipeline = NULL;
   if (g_gpu.reactive_opaque) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_opaque);
   g_gpu.reactive_opaque = NULL;
+  for (unsigned i = 0; i < 6; i++) {
+    if (g_gpu.reactive_pbr[i]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_pbr[i]);
+    g_gpu.reactive_pbr[i] = NULL;
+  }
   if (g_gpu.capture.texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.capture.texture);
   clear_custom_draws();
   free(g_gpu.joint_data);
@@ -1960,19 +1965,60 @@ static void render_camera_meshes(
   }
 }
 
-// Replay visible translucent fragments over transparent black. The existing
-// blend pipelines accumulate coverage in alpha, including for additive color.
-static bool render_reactive(SDL_GPUCommandBuffer *cmd, PendingCameraPass *cam, uint32_t w, uint32_t h) {
-  for (uint32_t i = cam->draw_start; !g_gpu.reactive_opaque && i < cam->draw_start + cam->draw_count; i++) {
-    if (!(g_gpu.draws[i].flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)) continue;
-    SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
-    SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 7);
-    if (vs && fs) g_gpu.reactive_opaque = mesh_pipeline(vs, fs, g_gpu.hdr_format, false, true, 0, false, true);
-    if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
-    if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
-    if (!g_gpu.reactive_opaque) return false;
+// Replay visible translucent/reactive fragments over transparent black. Standard
+// PBR draws use a lightweight alpha-only shader into R8G8B8A8_UNORM (skipping
+// lighting, shadows and IBL); custom reactive draws fall back to RGBA16F.
+static bool ensure_reactive_pbr_pipelines(void) {
+  if (g_gpu.reactive_pbr[0]) return true;
+  SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_REACTIVE_FS, 1, 1);
+  bool ok = vs && fs;
+  for (unsigned i = 0; ok && i < 6; i++) {
+    bool additive = i >= 4;
+    bool blend = i >= 2;
+    bool dbl = (i & 1u) != 0;
+    g_gpu.reactive_pbr[i] = mesh_pipeline(vs, fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+      blend, dbl, additive ? 32u : 0u, false, !blend);
+    if (!g_gpu.reactive_pbr[i]) ok = false;
   }
-  if (!ensure_sampled_color(&g_gpu.reactive, &g_gpu.reactive_w, &g_gpu.reactive_h, w, h, g_gpu.hdr_format)) return false;
+  if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+  if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+  if (!ok) {
+    for (unsigned i = 0; i < 6; i++) {
+      if (g_gpu.reactive_pbr[i]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_pbr[i]);
+      g_gpu.reactive_pbr[i] = NULL;
+    }
+  }
+  return ok;
+}
+
+static bool render_reactive(SDL_GPUCommandBuffer *cmd, PendingCameraPass *cam, uint32_t w, uint32_t h) {
+  bool has_custom_reactive = false;
+  for (uint32_t i = cam->draw_start; i < cam->draw_start + cam->draw_count; i++) {
+    if (g_gpu.draws[i].custom && reactive_draw(&g_gpu.draws[i])) {
+      has_custom_reactive = true;
+      break;
+    }
+  }
+  bool fast_pbr = !has_custom_reactive && ensure_reactive_pbr_pipelines();
+  SDL_GPUTextureFormat fmt = fast_pbr ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : g_gpu.hdr_format;
+  if (!fast_pbr) {
+    for (uint32_t i = cam->draw_start; !g_gpu.reactive_opaque && i < cam->draw_start + cam->draw_count; i++) {
+      if (!(g_gpu.draws[i].flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)) continue;
+      SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
+      SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 7);
+      if (vs && fs) g_gpu.reactive_opaque = mesh_pipeline(vs, fs, g_gpu.hdr_format, false, true, 0, false, true);
+      if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+      if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+      if (!g_gpu.reactive_opaque) return false;
+    }
+  }
+  if (g_gpu.reactive && g_gpu.reactive_format != fmt) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.reactive);
+    g_gpu.reactive = NULL;
+  }
+  if (!ensure_sampled_color(&g_gpu.reactive, &g_gpu.reactive_w, &g_gpu.reactive_h, w, h, fmt)) return false;
+  g_gpu.reactive_format = fmt;
   SDL_GPUColorTargetInfo color = {
     .texture = g_gpu.reactive, .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE
   };
@@ -1982,7 +2028,54 @@ static bool render_reactive(SDL_GPUCommandBuffer *cmd, PendingCameraPass *cam, u
   SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
   if (!pass) return false;
   pp_profile_start_pass(cmd, "Reactive");
-  render_camera_meshes(cmd, pass, cam, true, true);
+  if (fast_pbr) {
+    SDL_PushGPUVertexUniformData(cmd, 0, cam->vs_uniform, sizeof(cam->vs_uniform));
+    SDL_GPUGraphicsPipeline *last_pipe = NULL;
+    GpuMeshSlot *last_mesh = NULL;
+    SDL_GPUTexture *last_tex = NULL;
+    bool last_atlas = false;
+    uint32_t end_idx = cam->draw_start + cam->draw_count;
+    for (uint32_t i = cam->draw_start; i < end_idx; i++) {
+      PendingMeshDraw *d = &g_gpu.draws[i];
+      if (!reactive_draw(d) || (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY) != 0) continue;
+      if (cam->target && cam->target == d->tex_slot) continue;
+      GpuMeshSlot *slot = d->mesh_slot;
+      if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
+      bool dbl = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED) != 0;
+      bool additive = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE) != 0;
+      bool blend = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND) != 0;
+      SDL_GPUGraphicsPipeline *pipe = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)
+        ? g_gpu.reactive_pbr[1]
+        : g_gpu.reactive_pbr[(additive ? 4 : blend ? 2 : 0) + (dbl ? 1 : 0)];
+      if (pipe != last_pipe) {
+        SDL_BindGPUGraphicsPipeline(pass, pipe);
+        last_pipe = pipe;
+        last_tex = NULL;
+        last_mesh = NULL;
+      }
+      SDL_PushGPUFragmentUniformData(cmd, 0, d->material, sizeof(d->material));
+      SDL_GPUTexture *bound_tex = (d->tex_slot && d->tex_slot->texture) ? d->tex_slot->texture : g_gpu.white_texture;
+      bool atlas = ((uint32_t)d->material[11] & 1u) != 0;
+      if (bound_tex != last_tex || atlas != last_atlas) {
+        SDL_GPUTextureSamplerBinding base = { bound_tex, atlas ? g_gpu.clamp_sampler : g_gpu.repeat_sampler };
+        SDL_BindGPUFragmentSamplers(pass, 0, &base, 1);
+        last_tex = bound_tex;
+        last_atlas = atlas;
+      }
+      if (slot != last_mesh) {
+        SDL_GPUBufferBinding vb = { .buffer = slot->vertex_buf };
+        SDL_GPUBufferBinding ib = { .buffer = slot->index_buf };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        last_mesh = slot;
+      }
+      uint32_t count = instance_run(i, end_idx, false);
+      draw_instances(pass, i, count, slot->index_count);
+      i += count - 1;
+    }
+  } else {
+    render_camera_meshes(cmd, pass, cam, true, true);
+  }
   SDL_EndGPURenderPass(pass);
   pp_profile_end_pass(cmd);
   return true;
