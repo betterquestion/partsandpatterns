@@ -62,14 +62,13 @@ void pp_profile_cancel(void) {
   active = NULL;
 }
 
-void pp_profile_submit(SDL_GPUCommandBuffer *cmd) {
-  if (!active) {
-    (void)SDL_SubmitGPUCommandBuffer(cmd);
-    return;
-  }
+bool pp_profile_submit(SDL_GPUCommandBuffer *cmd) {
+  if (!active) return SDL_SubmitGPUCommandBuffer(cmd);
   active->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-  if (!active->fence) unavailable = true;
+  bool submitted = active->fence != NULL;
+  if (!submitted) unavailable = true;
   active = NULL;
+  return submitted;
 }
 
 const PassResults *pp_profile_poll(bool wait) {

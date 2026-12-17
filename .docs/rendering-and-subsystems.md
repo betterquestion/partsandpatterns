@@ -238,9 +238,26 @@ Native bypasses reconstruction. The optimized EASU and RCAS passes together took
 
 To repeat, disable the two animation systems in Materials Gallery, enable FXAA on the camera and vary the scale and filter. For the heavier variant add seven point lights with intensity 80 and range 14 at positions `[i - 3, 2, i % 2 ? 2 : -2]` for indices 0 through 6. Run each setting three times with `--width 1280 --height 720 --no-vsync --profile --frames 90 --screenshot frame.png`. Sum GPU counters for each submission in the trace, exclude the first 20 frames and the final capture frame, and take the median across all three runs. These figures exclude presentation and CPU work.
 
+#### Temporal sampling for render graph nodes
+
+Attach `TemporalSampling()` to a 3D camera to track transforms without moving the image. For a jitter diagnostic use the following setup.
+
+```ts
+const camera = world.spawn(
+  ...camera3D({ renderScale: 0.75 }),
+  TemporalSampling({ jitterScale: 1, sequenceLength: 8 })
+);
+```
+
+Each sampled camera pass exposes `pass.temporal`. Its `width` and `height` describe the internal image in pixels. `outputWidth` and `outputHeight` describe the presentation surface or texture target. Explicit targets always use their full size. The current and previous samples contain exposure, the stable view-projection matrix and the raster matrix. Halton bases 2 and 3 generate offsets in internal pixels, positive right and down. Culling and picking use the stable projection. Jitter defaults to zero because the renderer does not yet combine samples across frames. Enabling jitter alone can cause visible shimmer.
+
+Use `pass.temporal.previousModel(draw)` for the previous rigid transform of a visible mesh entity. An absent result means there is no reliable match. This excludes tile chunks, sprites, individual instances and bone deformation. Use stable matrices to compute motion so that jitter does not register as movement.
+
+Increment `world.get(camera, TemporalSampling)!.reset` on a camera cut. A missing previous sample also signals a first frame, skipped camera, failed submission, target or size change, projection type switch, or sampling configuration change. Continuous camera motion and exposure changes preserve history. A custom backend can return `false` from `renderFrame` to discard the frame.
+
 #### Future reconstruction providers
 
-Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need sampleable depth, motion vectors, jitter and per-camera history with invalidation on cuts and size changes.
+Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need sampleable depth, per-pixel motion vectors, GPU color and depth history, and a temporal resolve.
 
 - Evaluate FSR 2 and later temporal implementations against the portable path once the shared temporal inputs exist. Measure disocclusion artifacts, stability and GPU time.
 - For [#128](https://github.com/betterquestion/partsandpatterns/issues/128) and [#130](https://github.com/betterquestion/partsandpatterns/issues/130), verify native device access, resource synchronization, SDK packaging and redistribution on each supported target. Test DLSS on RTX hardware, XeSS with a supported runtime, MetalFX on Apple hardware and FSR 4 on supported Radeon hardware. Require a successful runtime capability check before offering a provider. Keep the portable filter available when a provider is missing.

@@ -58,6 +58,7 @@ export interface ExtractedCamera {
 }
 
 export interface ExtractedMeshDraw {
+  readonly entity?: Entity,
   readonly tint?: Color,
   readonly skinMatrices?: Float32Array,
   readonly materialHandle?: number,
@@ -117,6 +118,7 @@ export interface ExtractedSpotLight {
 }
 
 export interface ExtractedCameraPass {
+  readonly temporal?: import("./temporal.ts").TemporalFrame,
   readonly camera: ExtractedCamera,
   readonly opaqueMeshes: ExtractedMeshDraw[],
   readonly transparentMeshes: ExtractedMeshDraw[],
@@ -175,7 +177,8 @@ export interface RenderBackend {
   uploadTexture(handle: Handle<TextureData>, texture: TextureData): boolean,
   deleteMesh?(handle: Handle<MeshData>): boolean | void,
   deleteTexture?(handle: Handle<TextureData>): boolean | void,
-  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void
+  /** Return false to discard temporal history after a skipped or incomplete submission. */
+  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void | boolean
 }
 
 function isValidMeshData(mesh: MeshData): boolean {
@@ -603,7 +606,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     mapIds[3] = mat.emissiveTexture ?? 0;
   }
 
-  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void {
+  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void | boolean {
     const passes: readonly ExtractedCameraPass[] = packet.cameraPasses
       ? packet.cameraPasses
       : packet.cameras.map(camera => ({
@@ -625,6 +628,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     let draws = 0;
     let tris = 0;
     let frameBegun = false;
+    let accepted = 0;
     const drawnOpaqueInPass = new Set<ExtractedMeshDraw>();
     const gpu = this.gpu;
     const meshTris = this.meshTris;
@@ -638,6 +642,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     for(let ci = 0; ci < passes.length; ci++) {
       const pass = passes[ci]!;
       const cam = pass.camera;
+      const rasterVP = pass.temporal?.current.rasterViewProjection ?? cam.viewProjectionMatrix;
       if(cam.target && !this.gpu.setCameraTarget) continue;
       const camLayers = (cam.layers ?? 1) >>> 0;
 
@@ -789,7 +794,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         lightWords[208] = cam.environment;
         scratchLights[209] = Math.max(0, cam.environmentIntensity ?? 1);
         scratchLights[210] = cam.skybox === false ? 0 : 1;
-        scratchLights.set((cam.viewProjectionMatrix.invert() ?? Mat4.identity()).data, 212);
+        scratchLights.set((rasterVP.invert() ?? Mat4.identity()).data, 212);
       }
       scratchLights[211] = cam.msaa ? 1 : 0;
       scratchLights[239] = packet.elapsed ?? 0;
@@ -801,12 +806,12 @@ export class NativeGpuRenderBackend implements RenderBackend {
           cam.clearColor.g,
           cam.clearColor.b,
           cam.clearColor.a,
-          cam.viewProjectionMatrix.data,
+          rasterVP.data,
           lightViewProj.data,
           scratchCameraPos,
           scratchLights
         );
-        if(!passBegun) return;
+        if(!passBegun) return false;
         frameBegun = true;
       } else if(this.gpu.beginCamera) {
         passBegun = this.gpu.beginCamera(
@@ -815,7 +820,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
           cam.clearColor.g,
           cam.clearColor.b,
           cam.clearColor.a,
-          cam.viewProjectionMatrix.data,
+          rasterVP.data,
           lightViewProj.data,
           scratchCameraPos,
           scratchLights
@@ -827,6 +832,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
 
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
+      accepted++;
       this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
       if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
@@ -950,7 +956,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
-    if(!frameBegun) return;
+    if(!frameBegun) return false;
     const gizmoVerts = Math.floor(packet.gizmoVertices.length / 7);
     if(gizmoVerts >= 2) {
       this.gpu.drawGizmoLines(packet.gizmoVertices);
@@ -968,13 +974,16 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
-    draws -= this.gpu.endFrame() ?? 0;
+    const saved = this.gpu.endFrame();
+    if(saved === false) return false;
+    draws -= saved ?? 0;
 
     stats.drawCalls = draws;
     stats.triangles = tris;
     stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length;
     stats.visibleSprites = packet.sprites.length;
     stats.gizmoSegments = Math.floor(gizmoVerts / 2);
+    return accepted === passes.length;
   }
 }
 

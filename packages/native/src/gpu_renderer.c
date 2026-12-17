@@ -1868,9 +1868,10 @@ static void render_ui_in_pass(
 
 uint32_t parts_and_patterns_gpu_saved_draws(void) { return g_gpu.saved_draws; }
 
-void parts_and_patterns_gpu_end_frame(void) {
+bool parts_and_patterns_gpu_end_frame(void) {
   g_gpu.saved_draws = 0;
-  if (!g_gpu.frame_active) return;
+  if (!g_gpu.frame_active) return false;
+  bool submitted = false;
   g_gpu.frame_active = false;
 
   if (g_gpu.camera_count == 0) goto reset_frame;
@@ -2273,7 +2274,7 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   if (present && present != swap_tex) pp_present_capture(&g_gpu.capture, cmd, present);
-  pp_profile_submit(cmd);
+  submitted = pp_profile_submit(cmd);
 
 reset_frame:
   clear_custom_draws();
@@ -2284,4 +2285,5 @@ reset_frame:
   g_gpu.pending_gizmo_floats = 0;
   g_gpu.pending_ui_floats = 0;
   g_gpu.ui_batch_count = 0;
+  return submitted;
 }

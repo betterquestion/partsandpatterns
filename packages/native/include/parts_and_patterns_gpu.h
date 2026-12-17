@@ -127,6 +127,6 @@ void parts_and_patterns_gpu_draw_ui_quads(
 );
 
 uint32_t parts_and_patterns_gpu_saved_draws(void);
-void parts_and_patterns_gpu_end_frame(void);
+bool parts_and_patterns_gpu_end_frame(void);
 
 #endif /* PARTS_AND_PATTERNS_GPU_H */

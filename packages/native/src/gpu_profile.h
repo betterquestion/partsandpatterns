@@ -13,14 +13,14 @@ const PassResults *pp_profile_poll(bool wait);
 void pp_profile_begin(SDL_GPUDevice *device, SDL_GPUCommandBuffer *cmd);
 void pp_profile_start_pass(SDL_GPUCommandBuffer *cmd, const char *name);
 void pp_profile_end_pass(SDL_GPUCommandBuffer *cmd);
-void pp_profile_submit(SDL_GPUCommandBuffer *cmd);
+bool pp_profile_submit(SDL_GPUCommandBuffer *cmd);
 void pp_profile_cancel(void);
 void pp_profile_shutdown(void);
 #else
 #define pp_profile_begin(device, cmd) ((void)0)
 #define pp_profile_start_pass(cmd, name) ((void)0)
 #define pp_profile_end_pass(cmd) ((void)0)
-#define pp_profile_submit(cmd) ((void)SDL_SubmitGPUCommandBuffer(cmd))
+#define pp_profile_submit(cmd) SDL_SubmitGPUCommandBuffer(cmd)
 #define pp_profile_cancel() ((void)0)
 #define pp_profile_shutdown() ((void)0)
 #endif

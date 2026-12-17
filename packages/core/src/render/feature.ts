@@ -1,3 +1,4 @@
+import { TemporalHistory } from "./temporal.ts";
 import { skinRadius } from "./skinning.ts";
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { VisibilityPlan } from "./visibility.ts";
@@ -29,6 +30,7 @@ import {
   SpotLight,
   Sprite,
   Fxaa,
+  TemporalSampling,
   Tonemapping,
   Visibility,
   type TonemappingMode,
@@ -145,11 +147,12 @@ export class RenderFeature extends Feature {
       game.insertResource(UiOverlaySourceResource);
     }
 
+    let submitted = false;
     const graph = new RenderGraph()
       .addNode({
         name: "SubmitFrame",
         run(packet, backend, stats) {
-          backend.renderFrame(packet, stats);
+          submitted = backend.renderFrame(packet, stats) !== false;
         }
       });
     game.insertResource(RenderGraphResource, graph);
@@ -494,7 +497,9 @@ export class RenderFeature extends Feature {
         || Number(a.castShadows) - Number(b.castShadows);
     }
 
+    const history = new TemporalHistory();
     interface MutableMeshDraw {
+      entity?: Entity,
       tint: Color,
       materialHandle: number,
       meshHandle: ExtractedMeshDraw["meshHandle"],
@@ -740,6 +745,7 @@ export class RenderFeature extends Feature {
                 const row = rows[i * 2]!;
                 const offset = row * 16;
                 const draw = allocMeshDraw();
+                draw.entity = entities[row] as Entity;
                 draw.meshHandle = ids[row] as Handle<MeshData>;
                 const t = row * 4;
                 draw.tint.set(tints[t]!, tints[t + 1]!, tints[t + 2]!, tints[t + 3]!);
@@ -805,6 +811,7 @@ export class RenderFeature extends Feature {
 
             const material = materials.get(mat.material) ?? FALLBACK_MATERIAL;
             const draw = allocMeshDraw();
+            draw.entity = entity;
             draw.skinMatrices = skin?.matrices ?? undefined;
             draw.cameraMask = undefined;
             draw.meshHandle = meshHandle;
@@ -886,6 +893,7 @@ export class RenderFeature extends Feature {
               const wcy = m1 * lcx + m5 * lcy + m9 * lcz + wy;
               const wcz = m2 * lcx + m6 * lcy + m10 * lcz + wz;
               const draw = allocMeshDraw();
+              draw.entity = undefined;
               draw.skinMatrices = undefined;
               draw.cameraMask = undefined;
               draw.meshHandle = meshHandle;
@@ -1052,7 +1060,15 @@ export class RenderFeature extends Feature {
                 }
               }
 
+              const sampling = cam.kind === "3d" && cam.entity !== undefined && game.world.get(cam.entity, TemporalSampling);
+              const target = sampling && cam.target ? textures.get(cam.target) : undefined;
               cameraPasses.push({
+                temporal: sampling ? history.capture(
+                  cam.entity!, cam, sampling,
+                  target?.width ?? platform.presentation.pixelWidth,
+                  target?.height ?? platform.presentation.pixelHeight,
+                  passOpaque, passTransparent
+                ) : undefined,
                 camera: cam,
                 opaqueMeshes: passOpaque,
                 transparentMeshes: passTransparent,
@@ -1161,7 +1177,12 @@ export class RenderFeature extends Feature {
             uiBatches: uiOverlaySource.drainBatches()
           };
 
-          renderGraph.execute(packet, backend, stats, game.frameObserver);
+          submitted = false;
+          try {
+            renderGraph.execute(packet, backend, stats, game.frameObserver);
+          } finally {
+            history.finishFrame(submitted);
+          }
         }
       ).named("RenderFeature::render")
     );

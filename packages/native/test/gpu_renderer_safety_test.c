@@ -615,7 +615,7 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   // Empty scenes only run a main pass.
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
   reset_frame_counters();
-  parts_and_patterns_gpu_end_frame();
+  assert(parts_and_patterns_gpu_end_frame());
   assert(g_mock.render_pass_count == 1 && g_mock.submitted_cmds == 1);
   reset_faults();
 
@@ -623,7 +623,7 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
   g_mock.fail_begin_render_pass_at = 1;
   reset_frame_counters();
-  parts_and_patterns_gpu_end_frame();
+  assert(!parts_and_patterns_gpu_end_frame());
   assert(g_mock.canceled_cmds == 1 && g_mock.submitted_cmds == 0 && g_mock.live_cmds == 0);
   reset_faults();
 

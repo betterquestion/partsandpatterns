@@ -274,7 +274,7 @@ static JSValue js_gpu_draw_ui_quads(JSContext *ctx, JSValueConst this_val, int a
 
 static JSValue js_gpu_end_frame(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)ctx; (void)this_val; (void)argc; (void)argv;
-  parts_and_patterns_gpu_end_frame();
+  if (!parts_and_patterns_gpu_end_frame()) return JS_FALSE;
   return JS_NewUint32(ctx, parts_and_patterns_gpu_saved_draws());
 }
 

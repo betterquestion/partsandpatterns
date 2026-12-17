@@ -229,6 +229,13 @@ export const ColorGrading = Component.Struct(
 
 export const Fxaa = Component.Tag("Fxaa");
 
+/** Opt into transform history. Increment reset on a camera cut. Jitter alone does not resolve aliases. */
+export const TemporalSampling = Component.Struct("TemporalSampling", {
+  jitterScale: f32(0),
+  sequenceLength: i32(8),
+  reset: i32(0)
+});
+
 export type TonemappingMode = "none" | "reinhard" | "aces" | "agx";
 
 export const Tonemapping = Component.Struct(
