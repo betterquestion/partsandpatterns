@@ -7,7 +7,7 @@ struct TaaUniforms {
   reproject: mat4x4<f32>,
   // x = history_weight (<= 0 on reset), y = sharpness, z = has_mask, w = camera_stationary
   settings: vec4<f32>,
-  // x = velocity_mode (0=none, 1=RG16F dynamic-only, 2=RGBA16F), y = jitter_ndc_x, z = jitter_ndc_y, w = unused
+  // x = velocity_mode (0=none, 1=RG16F dynamic-only, 2=RGBA16F), y = jitter_ndc_x, z = jitter_ndc_y, w = upscaling
   motion: vec4<f32>,
   // x = exposure, y = saturation, z = tonemap_mode, w = unused
   grading: vec4<f32>,
@@ -60,10 +60,24 @@ fn aces_tonemap(x: vec3<F>) -> vec3<F> {
 }
 
 fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
-  let p = vec2<i32>(pos.xy);
   let size = vec2<i32>(textureDimensions(scene));
   let hi_p = size - vec2<i32>(1);
-  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  let upscaling = taa.motion.w > 0.5;
+  var p = vec2<i32>(pos.xy);
+  var now: vec3<F>;
+  var sub_d = F(0.0);
+  if (upscaling) {
+    let jitter_uv = vec2<f32>(taa.motion.y * 0.5, -taa.motion.z * 0.5);
+    let scene_uv = clamp(uv + jitter_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let scene_pos = scene_uv * vec2<f32>(size);
+    p = clamp(vec2<i32>(floor(scene_pos)), vec2<i32>(0), hi_p);
+    sub_d = F(length(scene_pos - (vec2<f32>(p) + vec2<f32>(0.5))));
+    let nearest = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+    let bilinear = max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0)));
+    now = mix(nearest, bilinear, clamp(sub_d * F(1.25), F(0.0), F(1.0)));
+  } else {
+    now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  }
   let raw_d = textureLoad(depth, p, 0).r;
   let z = 1.0 - raw_d;
 
@@ -152,6 +166,12 @@ fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   let clipped_y = clip_aabb(ext, m1, old_y);
 
   var weight = F(taa.settings.x);
+  if (upscaling) {
+    // Trust converged output-resolution history more when this output pixel lies
+    // between internal sample centers; accept fresh direct-hit samples faster.
+    let boost = min(F(0.95), weight + F(0.08));
+    weight = mix(weight, boost, clamp(sub_d * F(1.5), F(0.0), F(1.0)));
+  }
   if (taa.settings.z > 0.5) {
     weight *= F(1.0) - clamp(F(textureLoad(mask, p, 0).a), F(0.0), F(1.0));
   }

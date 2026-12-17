@@ -123,7 +123,9 @@ function compileHalfTaa(entry: string, symbol: string) {
   let mapped = 0;
   let glsl = readFileSync(frag, "utf8")
     .replace(/#if defined\(GL_AMD_gpu_shader_half_float\)[\s\S]*?#endif/, "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
-    .replace("layout(binding = 0, std140) uniform", "layout(set=3, binding=0, std140) uniform");
+    .replace("layout(binding = 0, std140) uniform", "layout(set=3, binding=0, std140) uniform")
+    .replace(/^uniform sampler2D SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler;\n/m, "")
+    .replaceAll("SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler", "SPIRV_Cross_Combinedscenelinear_filter");
   glsl = glsl.split("\n").map(line => {
     const tex = /^uniform sampler2D SPIRV_Cross_Combined(scene|history|velocity|depth|mask)/.exec(line);
     if(tex) {

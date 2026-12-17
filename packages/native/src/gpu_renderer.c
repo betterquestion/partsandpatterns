@@ -2185,7 +2185,7 @@ static SDL_GPUGraphicsPipeline *create_taa_composite_pipeline(void) {
 }
 
 static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *cam,
-                                    uint32_t w, uint32_t h, bool mask, float vel_mode,
+                                    uint32_t w, uint32_t h, bool mask, float vel_mode, bool upscaling,
                                     SDL_GPUTexture *swap_tex, bool *composited) {
   *composited = false;
   bool fuse = swap_tex != NULL;
@@ -2229,14 +2229,14 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
   uniforms[20] = vel_mode;
   uniforms[21] = cam->jitter_ndc[0];
   uniforms[22] = cam->jitter_ndc[1];
-  uniforms[23] = 0.0f;
+  uniforms[23] = upscaling ? 1.0f : 0.0f;
   uniforms[24] = cam->post_fx[2];
   uniforms[25] = cam->post_fx[3];
   uniforms[26] = cam->post_fx[4];
   uniforms[27] = 0.0f;
   SDL_PushGPUFragmentUniformData(cmd, 0, uniforms, sizeof(uniforms));
   SDL_GPUTextureSamplerBinding textures[5] = {
-    { g_gpu.hdr_color_tex, g_gpu.nearest_sampler },
+    { g_gpu.hdr_color_tex, g_gpu.clamp_sampler },
     { reuse ? g_gpu.history[0] : g_gpu.white_texture, g_gpu.clamp_sampler },
     { vel_mode > 0.5f && g_gpu.velocity ? g_gpu.velocity : g_gpu.white_texture, g_gpu.nearest_sampler },
     { g_gpu.temporal_depth.texture, g_gpu.nearest_sampler },
@@ -2624,6 +2624,7 @@ bool parts_and_patterns_gpu_end_frame(void) {
       bool motion = cam->view == VIEW_MOTION;
       bool ready = false;
       bool taa_composited = false;
+      SDL_GPUTexture *bloom_source = g_gpu.hdr_color_tex;
       if (diagnostic) {
         used_depth = true;
         bool has_custom_motion = false;
@@ -2650,21 +2651,26 @@ bool parts_and_patterns_gpu_end_frame(void) {
         used_motion |= ready && run_motion;
         used_reactive |= ready && mask;
         if (taa && ready) {
+          bool taau = scaled && !cam->fsr1;
+          uint32_t out_w = taau ? swap_w : scene_w;
+          uint32_t out_h = taau ? swap_h : scene_h;
           float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
-          bool fuse = !use_bloom && !scaled && cam->clear_color_target && !cam->fxaa &&
+          bool fuse = !use_bloom && (!scaled || taau) && cam->clear_color_target && !cam->fxaa &&
             cam->post_fx[4] != PARTS_AND_PATTERNS_TONEMAP_AGX;
-          SDL_GPUTexture *result = resolve_taa(cmd, cam, scene_w, scene_h, mask, vel_mode,
+          SDL_GPUTexture *result = resolve_taa(cmd, cam, out_w, out_h, mask, vel_mode, taau,
             fuse ? swap_tex : NULL, &taa_composited);
           if (result) {
             resolved = true;
             source = result;
+            if (taau) scaled = false;
+            else bloom_source = result;
           }
         }
       }
       if (use_bloom) {
         // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
         float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, source, g_gpu.white_texture, extract_u);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, bloom_source, g_gpu.white_texture, extract_u);
 
         // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
         float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };

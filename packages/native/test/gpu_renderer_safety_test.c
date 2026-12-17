@@ -818,9 +818,10 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   memcpy(taa_data + 36, identity16, sizeof(float) * 16);
   taa_data[33] = 1.0f;
   taa_data[34] = 0.875f;
-  for (int frame = 0; frame < 3; frame++) {
+  for (int frame = 0; frame < 4; frame++) {
     assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
     parts_and_patterns_gpu_set_taa(taa_data);
+    parts_and_patterns_gpu_set_render_scale(frame == 3 ? 0.5f : 1.0f, false);
     parts_and_patterns_gpu_set_camera_post_fx(frame == 2 ? 0.5f : 0.0f, 1.0f, 1.0f, 1.0f, PARTS_AND_PATTERNS_TONEMAP_ACES, false);
     if (frame == 1) parts_and_patterns_gpu_draw_motion_mesh(100, identity16, mat16, 16, 200, false, 0, identity16);
     else parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
@@ -832,8 +833,12 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
       assert(g_gpu.velocity && g_gpu.velocity_format == SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT);
       assert(g_mock.render_pass_count == 3 && g_mock.bound_pipelines[1] == g_gpu.motion_pipeline_rg16 &&
              g_mock.bound_pipelines[2] == g_gpu.taa_composite_pipeline);
-    } else {
+    } else if (frame == 2) {
       assert(!g_gpu.velocity && g_mock.bound_pipelines[1] == g_gpu.taa_pipeline);
+    } else {
+      assert(!g_gpu.velocity && g_gpu.post_w == 320 && g_gpu.post_h == 240);
+      assert(g_gpu.history_w[0] == 640 && g_gpu.history_h[0] == 480);
+      assert(g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taa_composite_pipeline);
     }
   }
   // Verify the full atlas and resolve path with a single caster.
