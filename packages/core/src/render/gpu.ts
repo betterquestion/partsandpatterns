@@ -51,6 +51,8 @@ export interface ExtractedCamera {
   },
   readonly bloom?: ExtractedBloom,
   readonly colorGrading?: ExtractedColorGrading,
+  readonly upscaling?: "bilinear" | "fsr1",
+  readonly renderScale?: number,
   readonly fxaa?: boolean,
   readonly tonemapping?: TonemappingMode
 }
@@ -825,7 +827,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
 
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
-      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false);
+      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
       if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
         scratchMaterial.fill(0);

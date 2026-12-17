@@ -236,26 +236,37 @@ fn sample_shadow_pcf(tile: i32, pos: vec3<f32>, ndotl: f32) -> f32 {
   return lit / 9.0;
 }
 
+// Per-pixel values shared by all direct lights.
+struct Surface {
+  n: vec3<f32>,
+  v: vec3<f32>,
+  diffuse: vec3<f32>,
+  f0: vec3<f32>,
+  a2: f32,
+  nv: f32,
+  view_term: f32,
+};
+
 // Cook-Torrance with GGX distribution, height-correlated Smith visibility
 // and Schlick Fresnel. Return reflected radiance for unit incident radiance.
-fn direct_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
-  let nv = clamp(dot(n, v), 0.0, 1.0);
-  let nl = clamp(dot(n, l), 0.0, 1.0);
-  if (nv <= 0.0 || nl <= 0.0) { return vec3<f32>(0.0); }
+fn direct_brdf(surface: Surface, l: vec3<f32>, ndotl: f32) -> vec3<f32> {
+  let n = surface.n;
+  let v = surface.v;
+  let f0 = surface.f0;
+  let a2 = surface.a2;
+  let nl = min(ndotl, 1.0);
 
   let h = safe_normalize(l + v, n);
   let nh = clamp(dot(n, h), 0.0, 1.0);
   let vh = clamp(dot(v, h), 0.0, 1.0);
-  let alpha = roughness * roughness;
-  let a2 = alpha * alpha;
   let inv_pi = 0.31830988618;
   let denom = (1.0 - nh * nh) + nh * nh * a2;
   let distribution = inv_pi * a2 / (denom * denom);
-  let lambda_v = nl * sqrt(a2 + (1.0 - a2) * nv * nv);
-  let lambda_l = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+  let lambda_v = nl * surface.view_term;
+  let lambda_l = surface.nv * sqrt(a2 + (1.0 - a2) * nl * nl);
   let visibility = 0.5 / max(lambda_v + lambda_l, 1e-6);
   let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-  let lambert = diffuse * (vec3<f32>(1.0) - fresnel) * inv_pi;
+  let lambert = surface.diffuse * (vec3<f32>(1.0) - fresnel) * inv_pi;
   return nl * (lambert + fresnel * (distribution * visibility));
 }
 
@@ -361,6 +372,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
   let f0 = mix(vec3<f32>(0.04), albedo, metallic);
   let diffuse_albedo = albedo * (1.0 - metallic);
 
+  // Material roughness and view visibility are shared by every light.
+  let nv = clamp(dot(n, v), 0.0, 1.0);
+  let r2 = roughness * roughness;
+  let a2 = r2 * r2;
+  let view_term = sqrt(a2 + (1.0 - a2) * nv * nv);
+  let surface = Surface(n, v, diffuse_albedo, f0, a2, nv, view_term);
   var color = vec3<f32>(0.0, 0.0, 0.0);
 
   // Directional lights (up to 4) + PCF soft shadow on shadow-casting directional light
@@ -374,14 +391,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let dir_strength = max(u_lights.dir_dir[i].w, 0.0);
     let dir_radiance = u_lights.dir_color[i].rgb * dir_strength;
     let ndotl = max(dot(n, l_dir), 0.0);
-    if (ndotl > 0.0) {
+    if (ndotl > 0.0 && nv > 0.0) {
       var shadow = 1.0;
       if (receive_shadows > 0.5 && i == shadow_dir_idx) {
         let z = dot(in.world_pos - u_lights.camera_pos.xyz, u_lights.forward.xyz);
         let tile = select(0, 1, z > u_lights.splits.x) + select(0, 1, z > u_lights.splits.y);
         if (z <= u_lights.splits.z) { shadow = sample_shadow_pcf(tile, in.world_pos, ndotl); }
       }
-      color += direct_brdf(n, v, l_dir, diffuse_albedo, f0, roughness) * dir_radiance * shadow;
+      color += direct_brdf(surface, l_dir, ndotl) * dir_radiance * shadow;
     }
   }
 
@@ -400,14 +417,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let atten = clamp(1.0 - dist / pt_range, 0.0, 1.0);
         let l_pt = safe_normalize(to_pt, vec3<f32>(0.0, 0.0, 0.0));
         let ndotl_pt = max(dot(n, l_pt), 0.0);
-        if (ndotl_pt > 0.0) {
+        if (ndotl_pt > 0.0 && nv > 0.0) {
           var visibility = 1.0;
           if (receive_shadows > 0.5 && i == i32(u_lights.atlas.z)) {
             let tile = select(0, 3, shadow_dir_idx >= 0) + cube_face(-to_pt);
             visibility = sample_shadow_pcf(tile, in.world_pos, ndotl_pt);
           }
           let pt_radiance = u_lights.point_color[i].rgb * (pt_intensity * atten * atten);
-          color += direct_brdf(n, v, l_pt, diffuse_albedo, f0, roughness) * pt_radiance * visibility;
+          color += direct_brdf(surface, l_pt, ndotl_pt) * pt_radiance * visibility;
         }
       }
     }
@@ -432,21 +449,20 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
       let smooth_cone = cone * cone * (3.0 - 2.0 * cone);
       if (smooth_cone > 0.0) {
         let ndotl_s = max(dot(n, l_spot), 0.0);
-        if (ndotl_s > 0.0) {
+        if (ndotl_s > 0.0 && nv > 0.0) {
           let atten = clamp(1.0 - dist / spot_range, 0.0, 1.0);
           var visibility = 1.0;
           if (receive_shadows > 0.5 && i == i32(u_lights.atlas.w)) {
             visibility = sample_shadow_pcf(i32(u_lights.atlas.x) - 1, in.world_pos, ndotl_s);
           }
           let spot_radiance = u_lights.spot_color_outer[i].rgb * (atten * atten * smooth_cone);
-          color += direct_brdf(n, v, l_spot, diffuse_albedo, f0, roughness) * spot_radiance * visibility;
+          color += direct_brdf(surface, l_spot, ndotl_s) * spot_radiance * visibility;
         }
       }
     }
   }
 
   if (u_lights.environment.y > 0.0) {
-    let nv = clamp(dot(n, v), 0.0, 1.0);
     let lut = textureSampleLevel(u_env, u_env_sampler, env_uv(vec2<f32>(0.0, 6.0), vec2<f32>(nv, roughness)), 0.0).rg;
     let r = reflect(-v, n);
     let lod = roughness * 4.0;

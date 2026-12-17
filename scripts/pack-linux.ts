@@ -37,6 +37,7 @@ try {
   cpSync(assertNativeHostBuilt(), join(runtime, "dist", manifest.binary));
   cpSync(join(root, "packages/native/dist/artifact.json"), join(runtime, "dist/artifact.json"));
   cpSync(join(root, "LICENSE"), join(stage, "LICENSE"));
+  cpSync(join(root, "packages/native/LICENSE-FSR1.txt"), join(stage, "third-party/FSR1.txt"));
 
   const dependencySources = join(root, "packages/native/build/_deps");
   for(const [source, name] of [

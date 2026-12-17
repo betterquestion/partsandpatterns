@@ -173,15 +173,17 @@ static JSValue js_gpu_begin_camera(JSContext *ctx, JSValueConst this_val, int ar
 static JSValue js_gpu_set_post_fx(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 5) return JS_UNDEFINED;
-  double bloom_intensity = 0, bloom_threshold = 1, exposure = 1, saturation = 1;
+  double render_scale = 1, bloom_intensity = 0, bloom_threshold = 1, exposure = 1, saturation = 1;
   uint32_t tonemap_mode = PARTS_AND_PATTERNS_TONEMAP_ACES;
   if (JS_ToFloat64(ctx, &bloom_intensity, argv[0]) != 0 ||
       JS_ToFloat64(ctx, &bloom_threshold, argv[1]) != 0 ||
       JS_ToFloat64(ctx, &exposure, argv[2]) != 0 ||
       JS_ToFloat64(ctx, &saturation, argv[3]) != 0 ||
+      (argc > 6 && JS_ToFloat64(ctx, &render_scale, argv[6]) != 0) ||
       JS_ToUint32(ctx, &tonemap_mode, argv[4]) != 0) {
     return JS_EXCEPTION;
   }
+  parts_and_patterns_gpu_set_render_scale((float)render_scale, argc > 7 && JS_ToBool(ctx, argv[7]) > 0);
   parts_and_patterns_gpu_set_camera_post_fx(
     (float)bloom_intensity,
     (float)bloom_threshold,
@@ -327,7 +329,7 @@ void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, gpu_obj, "deleteTexture", JS_NewCFunction(ctx, js_gpu_delete_texture, "deleteTexture", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "beginFrame", JS_NewCFunction(ctx, js_gpu_begin_frame, "beginFrame", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "beginCamera", JS_NewCFunction(ctx, js_gpu_begin_camera, "beginCamera", 9));
-  JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 6));
+  JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 6));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "drawUiQuads", JS_NewCFunction(ctx, js_gpu_draw_ui_quads, "drawUiQuads", 2));

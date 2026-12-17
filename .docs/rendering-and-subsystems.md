@@ -205,6 +205,40 @@ The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for 
 
 The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).
 
+### Window render scale
+
+Use `camera3D({ renderScale: 0.75 })` or set the same field on `Camera3D`. At 1920×1080 the scene renders at 1440×810. UI and text still render at 1920×1080. The projection retains the window aspect ratio. Each internal dimension rounds to the nearest pixel with a minimum of one. Values outside (0, 1] and non-finite values use the default of 1. Explicit texture targets retain their requested dimensions and 2D cameras are unchanged.
+
+Scaled cameras render into a smaller HDR color and depth pair. Custom material frame globals report the internal viewport. MSAA and bloom use scene dimensions. By default the final WGSL composite samples scene color with a clamped bilinear filter and applies grading before drawing the UI. FXAA uses source texels for edge detection. This is a portable spatial filter with no history or motion vectors. If the required targets or pipelines are unavailable the renderer falls back to direct window rendering.
+
+Scaling enables the same HDR path as FXAA. It tone maps the clear color, whereas a direct window pass writes that color unchanged. Keep the same HDR effects enabled at both scales when comparing quality. The composite adds work at output resolution, so measure frame times before choosing a scale. Cameras with different internal sizes currently share one set of post-processing targets and may trigger reallocations.
+
+#### FSR 1 spatial upscaling
+
+Select `camera3D({ renderScale: 0.75, upscaling: "fsr1", fxaa: true })` for the WGSL adaptation of [AMD’s FP32 reference](https://github.com/GPUOpen-Effects/FidelityFX-FSR/blob/master/ffx-fsr/ffx_fsr1.h). Use anti-aliasing to reduce edge artifacts. The renderer grades and tone maps at scene resolution, runs edge-adaptive spatial upsampling (EASU) at window resolution, then applies robust contrast-adaptive sharpening (RCAS) with half a stop of attenuation before UI. Native scale bypasses both passes. If either intermediate target cannot be created, the camera retains bilinear upscaling. The first intermediate uses the HDR target format to preserve gradients for edge detection. The second stores display-referred color in RGBA8.
+
+EASU and RCAS use separate fragment shaders. Where the central four texels differ by at most two 8-bit levels in every channel, EASU uses bilinear interpolation within the same clamp range. The filter gathers the central four texels by channel and returns immediately for constant blocks. At edges it samples the other eight texels with fixed offsets and shares the rotated distance calculation across all twelve taps. Alpha uses bilinear interpolation. RCAS skips sharpening on constant neighborhoods. These are local adaptations of the reference algorithm.
+
+Median summed GPU pass times on the Intel N100 with Mesa Vulkan at 1280×720, FXAA on, development build:
+
+| Render scale | Source | Gallery, bilinear | Gallery, FSR 1 | Eight lights, FSR 1 |
+| --- | --- | ---: | ---: | ---: |
+| Native | 1280×720 | 4.72 ms | 4.72 ms | 9.04 ms |
+| 75% | 960×540 | 3.43 ms | 4.67 ms | 7.28 ms |
+| 50% | 640×360 | 2.46 ms | 3.36 ms | 4.64 ms |
+| 25% | 320×180 | 1.83 ms | 2.57 ms | 2.97 ms |
+
+Native bypasses reconstruction. The optimized EASU and RCAS passes together took 1.79–1.93 ms in these scenes. The 25% case is a stress test outside the usual FSR 1 presets. Highlights and silhouettes degrade substantially. Texture detail, output size and lighting cost affect the break-even point.
+
+To repeat, disable the two animation systems in Materials Gallery, enable FXAA on the camera and vary the scale and filter. For the heavier variant add seven point lights with intensity 80 and range 14 at positions `[i - 3, 2, i % 2 ? 2 : -2]` for indices 0 through 6. Run each setting three times with `--width 1280 --height 720 --no-vsync --profile --frames 90 --screenshot frame.png`. Sum GPU counters for each submission in the trace, exclude the first 20 frames and the final capture frame, and take the median across all three runs. These figures exclude presentation and CPU work.
+
+#### Future reconstruction providers
+
+Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need sampleable depth, motion vectors, jitter and per-camera history with invalidation on cuts and size changes.
+
+- Evaluate FSR 2 and later temporal implementations against the portable path once the shared temporal inputs exist. Measure disocclusion artifacts, stability and GPU time.
+- For [#128](https://github.com/betterquestion/partsandpatterns/issues/128) and [#130](https://github.com/betterquestion/partsandpatterns/issues/130), verify native device access, resource synchronization, SDK packaging and redistribution on each supported target. Test DLSS on RTX hardware, XeSS with a supported runtime, MetalFX on Apple hardware and FSR 4 on supported Radeon hardware. Require a successful runtime capability check before offering a provider. Keep the portable filter available when a provider is missing.
+
 ### Distance fog
 
 Add `Fog({ mode: "linear", start: 5, end: 80, color: Color.linear(0.5, 0.6, 0.7) })` to a 3D camera or pass the same options as `camera3D({ fog: { ... } })`. Linear fog increases from zero at `start` to full coverage at `end` in world units. For exponential haze, set `mode` to `"exp"` or `"exp2"` and use `density` in inverse world units (default 0.02). The latter squares the distance-density product before exponential attenuation. Standard materials mix toward the fog color before tone mapping. Skyboxes and sprites keep their original color.

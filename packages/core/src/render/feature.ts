@@ -652,6 +652,8 @@ export class RenderFeature extends Feature {
               environment: cam.environment,
               environmentIntensity: cam.environmentIntensity,
               skybox: cam.skybox,
+              upscaling: cam.upscaling,
+              renderScale: cam.renderScale,
               shadowDistance: cam.shadowDistance,
               order: cam.order,
               viewMatrix: viewMat,

@@ -715,6 +715,38 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
     assert(g_mock.bound_pipelines[0] == g_gpu.pbr_hdr_opaque_cull);
     assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
   }
+  // Scaling alone requests a composite, with full-resolution overlay depth.
+  assert(scene_extent(641, 0.5f) == 321 && scene_extent(1, 0.1f) == 1);
+  for (int attempt = 0; attempt < 5; attempt++) {
+    assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+    assert(g_gpu.cameras[0].render_scale == 1);
+    parts_and_patterns_gpu_set_render_scale(attempt == 2 ? -1 : 0.5f, attempt >= 3);
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0u);
+    reset_frame_counters();
+    if (attempt == 0) g_mock.fail_create_texture_at = 1;
+    // A failed full-size EASU allocation must retain bilinear scaling.
+    if (attempt == 3) g_mock.fail_create_texture_at = 2;
+    parts_and_patterns_gpu_end_frame();
+    assert(g_gpu.window_depth.width == 640 && g_gpu.window_depth.height == 480);
+    if (attempt == 1 || attempt >= 3) {
+      assert(g_gpu.post_w == 320 && g_gpu.post_h == 240);
+      assert(g_gpu.scaled_depth.width == 320 && g_gpu.scaled_depth.height == 240);
+      assert(g_gpu.cameras[0].frame[4] == 320 && g_gpu.cameras[0].frame[5] == 240);
+      if (attempt == 4) {
+        assert(g_gpu.fsr_input->w == 320 && g_gpu.fsr_input->h == 240);
+        assert(g_gpu.fsr_input->format == g_gpu.hdr_format);
+        assert(g_gpu.fsr_output->w == 640 && g_gpu.fsr_output->h == 480);
+        assert(g_gpu.fsr_output->format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        assert(g_mock.draw_primitives_calls == 3);
+        assert(g_mock.bound_pipelines[2] == g_gpu.easu && g_mock.bound_pipelines[3] == g_gpu.rcas);
+      } else {
+        assert(g_mock.draw_primitives_calls == 1);
+        assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
+      }
+    } else {
+      assert(g_mock.draw_primitives_calls == 0 && g_gpu.cameras[0].frame[4] == 640);
+    }
+  }
   // Verify the full atlas and resolve path with a single caster.
   lights208[211] = 1;
   lights208[228] = 10;

@@ -346,7 +346,9 @@ export interface NativeHostGpuBinding {
     exposure: number,
     saturation: number,
     tonemapMode: number,
-    fxaa?: boolean
+    fxaa?: boolean,
+    renderScale?: number,
+    fsr1?: boolean
   ): void,
   drawMesh(
     meshId: number,

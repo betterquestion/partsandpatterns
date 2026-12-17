@@ -87,6 +87,7 @@ bool parts_and_patterns_gpu_begin_camera(
   size_t lights_float_count
 );
 
+void parts_and_patterns_gpu_set_render_scale(float scale, bool fsr1);
 void parts_and_patterns_gpu_set_camera_post_fx(
   float bloom_intensity,
   float bloom_threshold,
