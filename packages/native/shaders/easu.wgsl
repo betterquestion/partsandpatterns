@@ -35,12 +35,16 @@ fn easu_edge(a: vec4<f32>, b: vec4<f32>, center: vec4<f32>, d: vec4<f32>, e: vec
   return vec3<f32>(delta, dot(strength, strength));
 }
 
-fn easu_tap(offset: vec2<f32>, metric: vec3<f32>, lobe: f32, color: vec3<f32>) -> vec4<f32> {
-  let d = min(dot(offset.xxy * offset.xyy, metric), 1.0 / lobe);
+// Only kernel weights and accumulation use the optional Vulkan half variant.
+// Keep source coordinates, edge detection and the final clamp in FP32.
+alias TapFloat = f32;
+
+fn easu_tap(offset: vec2<TapFloat>, metric: vec3<TapFloat>, lobe: TapFloat, color: vec3<TapFloat>) -> vec4<TapFloat> {
+  let d = min(dot(offset.xxy * offset.xyy, metric), (1.0 / lobe));
   let a = lobe * d - 1.0;
   let b = 0.4 * d - 1.0;
   let weight = (1.5625 * b * b - 0.5625) * a * a;
-  return weight * vec4<f32>(color, 1.0);
+  return weight * vec4<TapFloat>(color, 1.0);
 }
 
 @fragment
@@ -99,19 +103,22 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
   let scale = axes * axes;
   let metric = vec3<f32>(dot(scale, dir * dir),
     2.0 * dir.x * dir.y * (scale.x - scale.y), dot(scale, dir.yx * dir.yx));
-  var total = vec4<f32>(0.0);
-  total += easu_tap(vec2<f32>(0.0, -1.0) - p, metric, lobe, b.rgb);
-  total += easu_tap(vec2<f32>(1.0, -1.0) - p, metric, lobe, c.rgb);
-  total += easu_tap(vec2<f32>(-1.0, 0.0) - p, metric, lobe, e.rgb);
-  total += easu_tap(vec2<f32>(0.0, 0.0) - p, metric, lobe, f.rgb);
-  total += easu_tap(vec2<f32>(1.0, 0.0) - p, metric, lobe, g.rgb);
-  total += easu_tap(vec2<f32>(2.0, 0.0) - p, metric, lobe, h.rgb);
-  total += easu_tap(vec2<f32>(-1.0, 1.0) - p, metric, lobe, i.rgb);
-  total += easu_tap(vec2<f32>(0.0, 1.0) - p, metric, lobe, j.rgb);
-  total += easu_tap(vec2<f32>(1.0, 1.0) - p, metric, lobe, k.rgb);
-  total += easu_tap(vec2<f32>(2.0, 1.0) - p, metric, lobe, l.rgb);
-  total += easu_tap(vec2<f32>(0.0, 2.0) - p, metric, lobe, n.rgb);
-  total += easu_tap(vec2<f32>(1.0, 2.0) - p, metric, lobe, o.rgb);
+  let pixel = vec2<TapFloat>(p);
+  let shape = vec3<TapFloat>(metric);
+  let kernel = TapFloat(lobe);
+  var total = vec4<TapFloat>(0.0);
+  total += easu_tap(vec2<TapFloat>(0.0, -1.0) - pixel, shape, kernel, vec3<TapFloat>(b.rgb));
+  total += easu_tap(vec2<TapFloat>(1.0, -1.0) - pixel, shape, kernel, vec3<TapFloat>(c.rgb));
+  total += easu_tap(vec2<TapFloat>(-1.0, 0.0) - pixel, shape, kernel, vec3<TapFloat>(e.rgb));
+  total += easu_tap(vec2<TapFloat>(0.0, 0.0) - pixel, shape, kernel, vec3<TapFloat>(f.rgb));
+  total += easu_tap(vec2<TapFloat>(1.0, 0.0) - pixel, shape, kernel, vec3<TapFloat>(g.rgb));
+  total += easu_tap(vec2<TapFloat>(2.0, 0.0) - pixel, shape, kernel, vec3<TapFloat>(h.rgb));
+  total += easu_tap(vec2<TapFloat>(-1.0, 1.0) - pixel, shape, kernel, vec3<TapFloat>(i.rgb));
+  total += easu_tap(vec2<TapFloat>(0.0, 1.0) - pixel, shape, kernel, vec3<TapFloat>(j.rgb));
+  total += easu_tap(vec2<TapFloat>(1.0, 1.0) - pixel, shape, kernel, vec3<TapFloat>(k.rgb));
+  total += easu_tap(vec2<TapFloat>(2.0, 1.0) - pixel, shape, kernel, vec3<TapFloat>(l.rgb));
+  total += easu_tap(vec2<TapFloat>(0.0, 2.0) - pixel, shape, kernel, vec3<TapFloat>(n.rgb));
+  total += easu_tap(vec2<TapFloat>(1.0, 2.0) - pixel, shape, kernel, vec3<TapFloat>(o.rgb));
   let alpha = mix(mix(f.a, g.a, p.x), mix(j.a, k.a, p.x), p.y);
-  return vec4<f32>(clamp(total.rgb / total.a, lo.rgb, high.rgb), alpha);
+  return vec4<f32>(clamp(vec3<f32>(total.rgb / total.a), lo.rgb, high.rgb), alpha);
 }

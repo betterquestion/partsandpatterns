@@ -66,6 +66,32 @@ function compileStage(name: string, stage: "vs" | "fs") {
 };`);
 }
 
+// Naga's GLSL writer lacks f16 support. Use its SPIR-V writer and combine
+// the sampler through SPIRV-Cross for SDL's Vulkan binding layout.
+function compileHalfEasu() {
+  const prefix = join(distShadersDir, "easu.fp16");
+  const source = readFileSync(join(shadersDir, "easu.wgsl"), "utf8");
+  const half = source.replace("alias TapFloat = f32;", "alias TapFloat = f16;");
+  if(half === source) throw new Error("Missing EASU precision alias");
+  writeFileSync(prefix + ".wgsl", "enable f16;\n" + half);
+  run(findNaga(), prefix + ".wgsl", prefix + ".raw.spv", "--entry-point", "fs_main", "--keep-coordinate-space", "--compact");
+  const frag = prefix + ".frag";
+  run("spirv-cross", prefix + ".raw.spv", "--version", "450", "--output", frag);
+  // textureDimensions and textureGather refer to the same image. Collapse
+  // the dummy sampler emitted for the size query into the combined sampler.
+  const glsl = readFileSync(frag, "utf8")
+    .replace(/#if defined\(GL_AMD_gpu_shader_half_float\)[\s\S]*?#endif/, "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
+    .replace(/^uniform sampler2D .*DummySampler;$/m, "")
+    .replaceAll("SPIRV_Cross_CombinedSPIRV_Cross_DummySampler", "SPIRV_Cross_Combined")
+    .replace("uniform sampler2D ", "layout(set=2, binding=0) uniform sampler2D ");
+  if(!glsl.includes("layout(set=2, binding=0) uniform sampler2D ") || glsl.includes("DummySampler")) {
+    throw new Error("Unexpected EASU sampler layout from SPIRV-Cross");
+  }
+  writeFileSync(frag, glsl);
+  run("glslangValidator", "-V", frag, "--source-entrypoint", "main", "-e", "fs_main", "-o", prefix + ".spv");
+  headerParts.push(bytesToCArray("PP_EASU_FP16_SPV", readFileSync(prefix + ".spv")).trimEnd());
+}
+
 function bytesToCArray(name: string, bytes: Uint8Array): string {
   const hex: string[] = [];
   for(let i = 0; i < bytes.length; i++) {
@@ -111,5 +137,6 @@ for(const name of targets) {
   if(name !== "easu" && name !== "rcas") compileStage(name, "vs");
   compileStage(name, "fs");
 }
+compileHalfEasu();
 const body = headerParts.join("\n") + "\n";
 writeIfChanged(embedHeaderPath, `/* ${fingerprint} ${Bun.SHA256.hash(body, "hex")} */\n` + body);

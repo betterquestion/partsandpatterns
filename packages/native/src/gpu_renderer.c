@@ -4,6 +4,9 @@
 #include "gpu_capture.h"
 #include "gpu_programs.h"
 
+#ifdef PP_VULKAN_FP16
+#include <vulkan/vulkan_core.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -704,6 +707,37 @@ static void unpack_lights_uniform(
   }
 }
 
+static SDL_GPUGraphicsPipeline *create_easu_pipeline(SDL_GPUShader *vs, const ShaderVariants *variant) {
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, variant, 0, 1);
+  if (!fs) return NULL;
+  SDL_GPUGraphicsPipeline *pipeline = create_post_pipeline_variant(vs, fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
+  SDL_ReleaseGPUShader(g_gpu.device, fs);
+  return pipeline;
+}
+
+#ifdef PP_VULKAN_FP16
+static SDL_GPUDevice *try_fp16_device(bool debug_mode) {
+  const char *driver = SDL_GetHint(SDL_HINT_GPU_DRIVER);
+  if ((driver && *driver && SDL_strcasecmp(driver, "vulkan") != 0) ||
+      !SDL_GetHintBoolean("PP_GPU_FP16", true)) return NULL;
+
+  VkPhysicalDeviceVulkan12Features features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .shaderFloat16 = VK_TRUE
+  };
+  SDL_GPUVulkanOptions options = { .vulkan_api_version = VK_API_VERSION_1_2, .feature_list = &features };
+  SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_GPUDevice *device = NULL;
+  if (props && SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan") &&
+      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug_mode) &&
+      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true) &&
+      SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &options)) {
+    device = SDL_CreateGPUDeviceWithProperties(props);
+  }
+  SDL_DestroyProperties(props);
+  return device;
+}
+#endif
+
 bool parts_and_patterns_gpu_init(SDL_Window *window) {
   memset(&g_gpu, 0, sizeof(g_gpu));
   if (!window) return false;
@@ -713,13 +747,22 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
 #else
   bool debug_mode = true;
 #endif
-  SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL, debug_mode, NULL);
-  if (!device) {
-    return false;
-  }
-  if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+  SDL_GPUDevice *device = NULL;
+#ifdef PP_VULKAN_FP16
+  device = try_fp16_device(debug_mode);
+  if (device && !SDL_ClaimWindowForGPUDevice(device, window)) {
     SDL_DestroyGPUDevice(device);
-    return false;
+    device = NULL;
+  }
+#endif
+  const bool fp16 = device != NULL;
+  if (!device) {
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL, debug_mode, NULL);
+    if (!device) return false;
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+      SDL_DestroyGPUDevice(device);
+      return false;
+    }
   }
 
   g_gpu.window = window;
@@ -814,15 +857,23 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   SDL_GPUShader *post_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
   SDL_GPUShader *post_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_POST_FS, 1, 2);
   if (post_vs && post_fs) {
-    SDL_GPUShader *easu = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_EASU_FS, 0, 1);
+    if (fp16) {
+      ShaderVariants variant = PP_EASU_FS;
+      variant.spv = PP_EASU_FP16_SPV;
+      variant.spv_len = sizeof(PP_EASU_FP16_SPV);
+      g_gpu.easu = create_easu_pipeline(post_vs, &variant);
+    }
+    const bool half_filter = g_gpu.easu != NULL;
+    if (!half_filter) g_gpu.easu = create_easu_pipeline(post_vs, &PP_EASU_FS);
+    if (getenv("PP_GPU_DIAGNOSTICS")) {
+      fprintf(stderr, "EASU precision: %s\n", half_filter ? "FP16" : g_gpu.easu ? "FP32" : "unavailable");
+    }
     SDL_GPUShader *rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_RCAS_FS, 0, 1);
-    if (easu && rcas) {
-      g_gpu.easu = create_post_pipeline_variant(post_vs, easu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
+    if (rcas) {
       g_gpu.rcas = create_post_pipeline_variant(post_vs, rcas, swap_fmt, false);
       g_gpu.rcas_overlay = create_post_pipeline_variant(post_vs, rcas, swap_fmt, true);
+      SDL_ReleaseGPUShader(device, rcas);
     }
-    if (easu) SDL_ReleaseGPUShader(device, easu);
-    if (rcas) SDL_ReleaseGPUShader(device, rcas);
     g_gpu.post_hdr_pipeline = create_post_pipeline_variant(post_vs, post_fs, g_gpu.hdr_format, false);
     g_gpu.post_composite_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, false);
     g_gpu.post_composite_overlay_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, true);

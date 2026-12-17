@@ -271,6 +271,10 @@ target_include_directories(host-services
 find_package(ZLIB REQUIRED)
 target_link_libraries(host-services PRIVATE ZLIB::ZLIB SDL3_ttf::SDL3_ttf-static SDL3_mixer::SDL3_mixer-static)
 target_link_libraries(host-services PUBLIC SDL3::SDL3-static)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL_VULKAN)
+  target_include_directories(host-services PRIVATE "${SDL3_SOURCE_DIR}/src/video/khronos")
+  target_compile_definitions(host-services PRIVATE PP_VULKAN_FP16=1)
+endif()
 
 if(CURL_FOUND)
   target_compile_definitions(host-services PRIVATE PARTS_AND_PATTERNS_HAS_CURL=1)

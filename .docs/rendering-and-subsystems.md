@@ -219,7 +219,13 @@ Select `camera3D({ renderScale: 0.75, upscaling: "fsr1", fxaa: true })` for the 
 
 EASU and RCAS use separate fragment shaders. Where the central four texels differ by at most two 8-bit levels in every channel, EASU uses bilinear interpolation within the same clamp range. The filter gathers the central four texels by channel and returns immediately for constant blocks. At edges it samples the other eight texels with fixed offsets and shares the rotated distance calculation across all twelve taps. Alpha uses bilinear interpolation. RCAS skips sharpening on constant neighborhoods. These are local adaptations of the reference algorithm.
 
-Median summed GPU pass times on the Intel N100 with Mesa Vulkan at 1280×720, FXAA on, development build:
+On Linux with SDL 3.4.22, the renderer requests Vulkan 1.2 with `shaderFloat16` at device creation. If the request or window claim fails, it retries ordinary SDL device creation. The Vulkan shader uses half precision for the filter taps and running sum. Coordinates, edge detection, final clamping and RCAS remain full precision. If the half shader or pipeline fails to initialize, the renderer tries the full-precision shader. Other backends use FP32.
+
+Set `PP_GPU_FP16=0` before launch to force the standard path. Set `PP_GPU_DIAGNOSTICS=1` to print the selected EASU pipeline precision at startup. The pipeline is only used when a scaled camera requests FSR 1.
+
+With SDL 3.4.22 at 720p on the N100, median combined EASU and RCAS time at 50% scale went from 1.832 ms with FP32 to 1.772 ms with mixed precision. The largest observed RGB channel difference across the three scaled gallery captures was 3 out of 255. Performance and rounding can vary by GPU.
+
+Reference FP32 median summed GPU pass times on the Intel N100 with Mesa Vulkan at 1280×720, FXAA on, development build:
 
 | Render scale | Source | Gallery, bilinear | Gallery, FSR 1 | Eight lights, FSR 1 |
 | --- | --- | ---: | ---: | ---: |
