@@ -31,6 +31,14 @@ typedef uint32_t SDL_GPUShaderFormat;
 #define SDL_GPU_SAMPLERADDRESSMODE_REPEAT 0
 #define SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE 1
 #define SDL_GPU_TEXTUREUSAGE_SAMPLER (1u << 3)
+#define SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE (1u << 5)
+typedef uint32_t SDL_PropertiesID;
+#define SDL_PROP_GPU_DEVICE_NAME_STRING "SDL.gpu.device.name"
+#define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING "SDL.gpu.device.driver_version"
+#define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING "SDL.gpu.device.driver_info"
+const char *SDL_GetGPUDeviceDriver(SDL_GPUDevice *device);
+SDL_PropertiesID SDL_GetGPUDeviceProperties(SDL_GPUDevice *device);
+const char *SDL_GetStringProperty(SDL_PropertiesID props, const char *name, const char *default_value);
 typedef struct SDL_GPUSamplerCreateInfo {
   int min_filter, mag_filter, mipmap_mode, address_mode_u, address_mode_v, address_mode_w;
   float max_lod, max_anisotropy;
