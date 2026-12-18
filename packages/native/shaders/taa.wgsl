@@ -55,8 +55,8 @@ fn clip_aabb(ext: vec3<F>, center: vec3<F>, sample: vec3<F>) -> vec3<F> {
   return select(sample, center + offset / max_unit, max_unit > F(1.0));
 }
 
-fn aces_tonemap(x: vec3<F>) -> vec3<F> {
-  return clamp((x * (F(2.51) * x + F(0.03))) / (x * (F(2.43) * x + F(0.59)) + F(0.14)), vec3<F>(F(0.0)), vec3<F>(F(1.0)));
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn resolve_taa_common(
@@ -123,37 +123,56 @@ fn resolve_taa_common(
 
   let old = textureSampleLevel(history, linear_filter, prev_uv, 0.0);
 
-  let tol = max(0.002, expected_z * 0.04);
-  if (old.a > expected_z + tol) {
-    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
-  }
-  if (!cam_still && !has_obj_vel && abs(old.a - expected_z) > tol) {
-    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+  // Only check depth disocclusion when the camera or scene actually has motion.
+  // Compare against the 5-tap depth neighborhood max so static jittered
+  // silhouettes are preserved while newly revealed background behind moving
+  // objects is rejected.
+  var depth_edge = false;
+  if (!cam_still || vel_mode > 0.5) {
+    let dl = textureLoad(depth, vec2<i32>(max(p.x - 1, 0), p.y), 0).r;
+    let dr = textureLoad(depth, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).r;
+    let du = textureLoad(depth, vec2<i32>(p.x, max(p.y - 1, 0)), 0).r;
+    let dd = textureLoad(depth, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).r;
+    let z_max = max(expected_z, 1.0 - min(raw_d, min(min(dl, dr), min(du, dd))));
+    let tol = max(0.002, z_max * 0.04);
+    if (old.a > z_max + tol) {
+      return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+    }
+    if (!cam_still && !has_obj_vel && abs(old.a - expected_z) > max(tol, z_max - expected_z)) {
+      return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+    }
+    depth_edge = old.a > expected_z + max(0.002, expected_z * 0.04);
   }
 
-  // 5-tap cross variance clipping in tone-weighted YCoCg, shifted by y0 to avoid
+  // 5-tap cross neighborhood in tone-weighted YCoCg, shifted by y0 to avoid
   // FP16 catastrophic cancellation when computing variance.
   let y0 = to_ycocg_weighted(now);
   let d1 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
   var dm = d1;
   var m2 = d1 * d1;
+  var d_min = min(vec3<F>(F(0.0)), d1);
+  var d_max = max(vec3<F>(F(0.0)), d1);
   let d2 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
-  dm += d2; m2 += d2 * d2;
+  dm += d2; m2 += d2 * d2; d_min = min(d_min, d2); d_max = max(d_max, d2);
   let d3 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb), vec3<F>(F(0.0)))) - y0;
-  dm += d3; m2 += d3 * d3;
+  dm += d3; m2 += d3 * d3; d_min = min(d_min, d3); d_max = max(d_max, d3);
   let d4 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).rgb), vec3<F>(F(0.0)))) - y0;
-  dm += d4; m2 += d4 * d4;
+  dm += d4; m2 += d4 * d4; d_min = min(d_min, d4); d_max = max(d_max, d4);
 
   dm *= F(0.2);
   let m1 = y0 + dm;
   let sigma = sqrt(max(m2 * F(0.2) - dm * dm, vec3<F>(F(0.0))));
 
   let speed = F(length(vel_uv * vec2<f32>(size)));
-  let gamma = mix(F(1.25), F(0.85), clamp(speed * F(0.125), F(0.0), F(1.0)));
-  let ext = sigma * gamma;
+  let motion_t = select(clamp(speed * F(0.25), F(0.0), F(1.0)), F(1.0), depth_edge);
+  let var_ext = sigma * mix(F(1.5), F(0.85), motion_t);
+  let box_min = mix(y0 + d_min, m1 - var_ext, motion_t);
+  let box_max = mix(y0 + d_max, m1 + var_ext, motion_t);
+  let center = (box_min + box_max) * F(0.5);
+  let ext = (box_max - box_min) * F(0.5);
 
   let old_y = to_ycocg_weighted(max(vec3<F>(old.rgb), vec3<F>(F(0.0))));
-  let clipped_y = clip_aabb(ext, m1, old_y);
+  let clipped_y = clip_aabb(ext, center, old_y);
 
   var weight = min(F(0.96), F(taa.settings.x) + extra_weight);
   if (taa.settings.z > 0.5) {
@@ -192,7 +211,8 @@ fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
   // Smooth bilinear fallback on disocclusions/reset; sharp nearest sample on
   // converged pixels with Gaussian distance weighting toward output history.
   let fallback = select(now, max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0))), taa.settings.x <= 0.0);
-  let extra_weight = F(0.09) * clamp(sub_d2 * F(3.0), F(0.0), F(1.0));
+  let hit = exp(-F(5.0) * sub_d2);
+  let extra_weight = (F(0.985) - F(taa.settings.x)) * (F(1.0) - hit);
   return resolve_taa_common(p, uv, size, now, fallback, extra_weight);
 }
 
@@ -201,20 +221,19 @@ fn composite_output(res: TaaResult) -> CompositeOutput {
   let saturation = max(F(taa.grading.y), F(0.0));
   let tonemap_mode = taa.grading.z;
 
-  var color = max(res.display, vec3<F>(F(0.0))) * exposure;
-  let luma = dot(color, vec3<F>(F(0.2126), F(0.7152), F(0.0722)));
-  color = max(mix(vec3<F>(luma), color, saturation), vec3<F>(F(0.0)));
+  let color = max(mix(vec3<f32>(dot(vec3<f32>(res.display), vec3<f32>(0.2126, 0.7152, 0.0722)) * max(taa.grading.x, 0.0)),
+    max(vec3<f32>(res.display), vec3<f32>(0.0)) * max(taa.grading.x, 0.0), max(taa.grading.y, 0.0)), vec3<f32>(0.0));
 
   var mapped = color;
   if (tonemap_mode > 1.5) {
     mapped = aces_tonemap(color);
   } else if (tonemap_mode > 0.5) {
-    mapped = color / (color + vec3<F>(F(1.0)));
+    mapped = color / (color + vec3<f32>(1.0));
   } else {
-    mapped = clamp(color, vec3<F>(F(0.0)), vec3<F>(F(1.0)));
+    mapped = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
-  let srgb = pow(max(vec3<f32>(mapped), vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+  let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   return CompositeOutput(res.history, vec4<f32>(srgb, 1.0));
 }
 
