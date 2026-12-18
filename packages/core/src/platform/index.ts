@@ -10,6 +10,9 @@ export {
   NativeHostFilesystem,
   type NativeHostAddonsBinding,
   type NativeHostAudioBinding,
+  type NativeHostCapabilitiesBinding,
+  type NativeHostCapabilityReport,
+  type NativeHostRuntimeInfo,
   type NativeHostFontBinding,
   type NativeHostFontInfo,
   type NativeHostFontMetrics,
@@ -47,14 +50,18 @@ export {
   type PlatformHttp
 } from "./http.ts";
 export {
+  Capabilities,
   createHeadlessPlatform,
   createRuntimePlatform,
   PlatformInputQueue,
   PlatformResource,
+  type CapabilityStatus,
   type HeadlessPlatformOptions,
+  type NamedCapabilityStatus,
   type Platform,
   type PlatformApplication,
   type PlatformInputEvent,
   type PlatformPresentation,
-  type PlatformWindowing
+  type PlatformWindowing,
+  type RuntimeCapabilityInfo
 } from "./capabilities.ts";

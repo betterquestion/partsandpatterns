@@ -375,3 +375,61 @@ export function createRuntimePlatform(fallbackOptions?: HeadlessPlatformOptions)
 
 export const PlatformResource = defineResource<Platform, Platform>("Platform", () => createRuntimePlatform());
 export type PlatformResource = Platform;
+
+export interface CapabilityStatus {
+  readonly supported: boolean,
+  readonly reason?: string,
+  readonly detail?: string
+}
+
+export interface NamedCapabilityStatus extends CapabilityStatus {
+  readonly name: string
+}
+
+export interface RuntimeCapabilityInfo {
+  readonly os: string,
+  readonly arch: string,
+  readonly gpuBackend: string,
+  readonly gpuDevice?: string,
+  readonly gpuDriver?: string,
+  readonly shaderFormats: number,
+  readonly fp16: boolean
+}
+
+/**
+ * Runtime capability and availability diagnostics reported by loaded native
+ * plugins and the active graphics backend.
+ */
+export const Capabilities = {
+  has(name: string): boolean {
+    const binding = getNativeHostGlobal()?.capabilities;
+    return binding ? binding.has(name) : false;
+  },
+  inspect(name: string): CapabilityStatus {
+    const binding = getNativeHostGlobal()?.capabilities;
+    const report = binding?.inspect(name);
+    if(!report) {
+      return { supported: false, reason: "not-registered" };
+    }
+    return {
+      supported: report.supported,
+      ...(report.reason !== undefined ? { reason: report.reason } : {}),
+      ...(report.detail !== undefined ? { detail: report.detail } : {})
+    };
+  },
+  list(): readonly NamedCapabilityStatus[] {
+    const binding = getNativeHostGlobal()?.capabilities;
+    return binding ? binding.list() : [];
+  },
+  runtime(): RuntimeCapabilityInfo {
+    const binding = getNativeHostGlobal()?.capabilities;
+    if(binding) return binding.runtime();
+    return {
+      os: "unknown",
+      arch: "unknown",
+      gpuBackend: "unknown",
+      shaderFormats: 0,
+      fp16: false
+    };
+  }
+};

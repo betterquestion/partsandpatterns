@@ -528,6 +528,30 @@ export interface NativeHostWindowMetrics {
   readonly displayScale?: number
 }
 
+export interface NativeHostCapabilityReport {
+  readonly name: string,
+  readonly supported: boolean,
+  readonly reason?: string,
+  readonly detail?: string
+}
+
+export interface NativeHostRuntimeInfo {
+  readonly os: string,
+  readonly arch: string,
+  readonly gpuBackend: string,
+  readonly gpuDevice?: string,
+  readonly gpuDriver?: string,
+  readonly shaderFormats: number,
+  readonly fp16: boolean
+}
+
+export interface NativeHostCapabilitiesBinding {
+  has(name: string): boolean,
+  inspect(name: string): NativeHostCapabilityReport | null,
+  list(): readonly NativeHostCapabilityReport[],
+  runtime(): NativeHostRuntimeInfo
+}
+
 export interface NativeHostGlobal {
   readonly propagateTransforms?: (position: Float32Array, rotation: Float32Array, scale: Float32Array, global: Float32Array, parents: Float32Array, changed: Uint32Array, ticks: Uint32Array, parentTicks: Uint32Array, last: number, now: number, first: boolean, rows: Uint32Array) => number,
   readonly nowMs?: () => number,
@@ -544,6 +568,7 @@ export interface NativeHostGlobal {
   readonly extractMeshes?: (count: number, casters: boolean, matrices: Float32Array, bounds: Float32Array, planes: Float32Array, visible: Uint8Array, rows: Uint32Array, cameraLayers: Uint32Array) => number,
   readonly audio?: NativeHostAudioBinding,
   readonly addons?: NativeHostAddonsBinding,
+  readonly capabilities?: NativeHostCapabilitiesBinding,
   requestQuit?(): void,
   getWindowSize?(): { readonly width: number, readonly height: number },
   getWindowMetrics?(): NativeHostWindowMetrics,
