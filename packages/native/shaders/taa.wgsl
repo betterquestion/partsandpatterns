@@ -107,11 +107,11 @@ fn resolve_taa_common(
       valid = false;
     } else {
       let prior_ndc = prior_clip.xyz / prior_clip.w;
-      if (prior_ndc.z < 0.0 || prior_ndc.z > 1.0) {
+      if (raw_d < 0.99999 && (prior_ndc.z < 0.0 || prior_ndc.z > 1.0)) {
         valid = false;
       } else {
         vel_uv = (prior_ndc.xy - curr_ndc) * vec2<f32>(0.5, -0.5);
-        expected_z = 1.0 - prior_ndc.z;
+        expected_z = select(0.0, 1.0 - prior_ndc.z, raw_d < 0.99999);
       }
     }
   }
@@ -133,15 +133,13 @@ fn resolve_taa_common(
     let dr = textureLoad(depth, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).r;
     let du = textureLoad(depth, vec2<i32>(p.x, max(p.y - 1, 0)), 0).r;
     let dd = textureLoad(depth, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).r;
+    let z_min = min(expected_z, 1.0 - max(raw_d, max(max(dl, dr), max(du, dd))));
     let z_max = max(expected_z, 1.0 - min(raw_d, min(min(dl, dr), min(du, dd))));
     let tol = max(0.002, z_max * 0.04);
-    if (old.a > z_max + tol) {
+    if (old.a > z_max + tol || old.a < z_min - tol) {
       return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
     }
-    if (!cam_still && !has_obj_vel && abs(old.a - expected_z) > max(tol, z_max - expected_z)) {
-      return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
-    }
-    depth_edge = old.a > expected_z + max(0.002, expected_z * 0.04);
+    depth_edge = old.a > expected_z + max(0.002, expected_z * 0.04) && z_min == z_max;
   }
 
   // 5-tap cross neighborhood in tone-weighted YCoCg, shifted by y0 to avoid
