@@ -16,6 +16,7 @@ import {
   RenderFeature,
   RenderTexture,
   StandardMaterial,
+  TAA,
   TemporalSampling,
   Texture
 } from "../src/render/index.ts";
@@ -127,4 +128,29 @@ test("a failed submission discards history and restarts the sequence", () => {
   expect(sample.previous).toBeUndefined();
   expect(sample.current.index).toBe(0);
   expect(frame()[0]!.temporal!.current.index).toBe(1);
+});
+
+test("TAA tracks independent history on render-target and secondary cameras", () => {
+  const { world, frame, assets } = setup();
+  const target = assets.add(Texture, RenderTexture(128, 64));
+  const rtCam = world.spawn(...camera3D({ order: 0, target }), TAA({ sharpness: 0.3 }));
+  const primary = world.spawn(...camera3D({ order: 1 }), TAA({ historyWeight: 0.9 }));
+  const overlay = world.spawn(...camera3D({ order: 2 }), TAA({ historyWeight: 0.8 }));
+  const first = frame();
+  expect(first.map(p => p.taa !== undefined)).toEqual([true, true, true]);
+  expect(first.map(p => p.temporal?.previous)).toEqual([undefined, undefined, undefined]);
+  const second = frame();
+  expect(second.map(p => p.temporal?.previous !== undefined)).toEqual([true, true, true]);
+  world.get(rtCam, TAA)!.reset += 1;
+  const afterReset = frame();
+  expect(afterReset[0]!.temporal!.previous).toBeUndefined();
+  expect(afterReset[1]!.temporal!.previous).toBeDefined();
+  expect(afterReset[2]!.temporal!.previous).toBeDefined();
+  world.remove(overlay, TAA);
+  const afterRemove = frame();
+  expect(afterRemove[2]!.taa).toBeUndefined();
+  expect(afterRemove[2]!.temporal).toBeUndefined();
+  expect(afterRemove[0]!.temporal!.previous).toBeDefined();
+  expect(afterRemove[1]!.temporal!.previous).toBeDefined();
+  expect(primary).toBeDefined();
 });

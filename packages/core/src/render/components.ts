@@ -227,7 +227,7 @@ export const ColorGrading = Component.Struct(
   }
 );
 
-/** Temporal AA on the primary window camera. Increment reset on cuts. */
+/** Temporal AA on a 3D camera. Increment reset on cuts. */
 export const TAA = Component.Struct("TAA", {
   jitterScale: f32(1),
   sequenceLength: i32(8),
