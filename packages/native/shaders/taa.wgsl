@@ -59,12 +59,20 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Fast Blackman-Harris-like spatial kernel in FP16 for un-jittering current samples.
+fn bh_weight(offset: vec2<F>) -> F {
+  let d2 = dot(offset, offset);
+  let t = max(F(0.0), F(1.0) - F(0.45) * d2);
+  return t * t;
+}
+
 fn resolve_taa_common(
   p: vec2<i32>,
   uv: vec2<f32>,
   size: vec2<i32>,
   now: vec3<F>,
   fallback: vec3<F>,
+  sub_offset: vec2<F>,
   extra_weight: F
 ) -> TaaResult {
   let hi_p = size - vec2<i32>(1);
@@ -76,13 +84,37 @@ fn resolve_taa_common(
   }
 
   let vel_mode = taa.motion.x;
+  let cam_still = taa.settings.w > 0.5;
+  var best_p = p;
+  var best_d = raw_d;
+  var far_d = raw_d;
+
+  // 5-tap closest-depth velocity dilation: gives silhouette edges foreground
+  // motion while providing [z_min, z_max] for disocclusion checks at zero extra fetches.
+  if (!cam_still || vel_mode > 0.5) {
+    let dl = textureLoad(depth, vec2<i32>(max(p.x - 1, 0), p.y), 0).r;
+    let dr = textureLoad(depth, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).r;
+    let du = textureLoad(depth, vec2<i32>(p.x, max(p.y - 1, 0)), 0).r;
+    let dd = textureLoad(depth, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).r;
+    if (dl < best_d) { best_d = dl; best_p = vec2<i32>(max(p.x - 1, 0), p.y); }
+    if (dr < best_d) { best_d = dr; best_p = vec2<i32>(min(p.x + 1, hi_p.x), p.y); }
+    if (du < best_d) { best_d = du; best_p = vec2<i32>(p.x, max(p.y - 1, 0)); }
+    if (dd < best_d) { best_d = dd; best_p = vec2<i32>(p.x, min(p.y + 1, hi_p.y)); }
+    far_d = max(raw_d, max(max(dl, dr), max(du, dd)));
+    // Pure interior sky (no geometry at p or any cardinal neighbor): skip
+    // reprojection, history lookup, and 5-tap YCoCg neighborhood math.
+    if (best_d >= 0.99999) {
+      return TaaResult(vec4<f32>(vec3<f32>(fallback), 0.0), fallback);
+    }
+  }
+
   var vel_uv = vec2<f32>(0.0);
   var expected_z = z;
   var has_obj_vel = false;
   var valid = true;
 
   if (vel_mode > 0.5) {
-    let v = textureLoad(velocity, p, 0);
+    let v = textureLoad(velocity, best_p, 0);
     if (vel_mode < 1.5) {
       if (v.x > 1500.0) {
         valid = false;
@@ -99,19 +131,18 @@ fn resolve_taa_common(
     }
   }
 
-  let cam_still = taa.settings.w > 0.5;
   if (!has_obj_vel && valid && !cam_still) {
     let curr_ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - taa.motion.yz;
-    let prior_clip = taa.reproject * vec4<f32>(curr_ndc, raw_d, 1.0);
+    let prior_clip = taa.reproject * vec4<f32>(curr_ndc, best_d, 1.0);
     if (prior_clip.w <= 0.0) {
       valid = false;
     } else {
       let prior_ndc = prior_clip.xyz / prior_clip.w;
-      if (raw_d < 0.99999 && (prior_ndc.z < 0.0 || prior_ndc.z > 1.0)) {
+      if (best_d < 0.99999 && (prior_ndc.z < 0.0 || prior_ndc.z > 1.0)) {
         valid = false;
       } else {
         vel_uv = (prior_ndc.xy - curr_ndc) * vec2<f32>(0.5, -0.5);
-        expected_z = select(0.0, 1.0 - prior_ndc.z, raw_d < 0.99999);
+        expected_z = select(0.0, 1.0 - prior_ndc.z, best_d < 0.99999);
       }
     }
   }
@@ -123,18 +154,10 @@ fn resolve_taa_common(
 
   let old = textureSampleLevel(history, linear_filter, prev_uv, 0.0);
 
-  // Only check depth disocclusion when the camera or scene actually has motion.
-  // Compare against the 5-tap depth neighborhood max so static jittered
-  // silhouettes are preserved while newly revealed background behind moving
-  // objects is rejected.
   var depth_edge = false;
   if (!cam_still || vel_mode > 0.5) {
-    let dl = textureLoad(depth, vec2<i32>(max(p.x - 1, 0), p.y), 0).r;
-    let dr = textureLoad(depth, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).r;
-    let du = textureLoad(depth, vec2<i32>(p.x, max(p.y - 1, 0)), 0).r;
-    let dd = textureLoad(depth, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).r;
-    let z_min = min(expected_z, 1.0 - max(raw_d, max(max(dl, dr), max(du, dd))));
-    let z_max = max(expected_z, 1.0 - min(raw_d, min(min(dl, dr), min(du, dd))));
+    let z_min = min(expected_z, 1.0 - far_d);
+    let z_max = max(expected_z, 1.0 - best_d);
     let tol = max(0.002, z_max * 0.04);
     if (old.a > z_max + tol || old.a < z_min - tol) {
       return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
@@ -143,19 +166,40 @@ fn resolve_taa_common(
   }
 
   // 5-tap cross neighborhood in tone-weighted YCoCg, shifted by y0 to avoid
-  // FP16 catastrophic cancellation when computing variance.
+  // FP16 cancellation, while accumulating a Blackman-Harris un-jittered sample.
   let y0 = to_ycocg_weighted(now);
-  let d1 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
+  let w0 = bh_weight(-sub_offset);
+  var filt_sum = y0 * w0;
+  var filt_w = w0;
+
+  let c1 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(max(p.x - 1, 0), p.y), 0).rgb), vec3<F>(F(0.0))));
+  let w1 = bh_weight(vec2<F>(F(-1.0), F(0.0)) - sub_offset);
+  filt_sum += c1 * w1; filt_w += w1;
+  let d1 = c1 - y0;
   var dm = d1;
   var m2 = d1 * d1;
   var d_min = min(vec3<F>(F(0.0)), d1);
   var d_max = max(vec3<F>(F(0.0)), d1);
-  let d2 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).rgb), vec3<F>(F(0.0)))) - y0;
+
+  let c2 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(min(p.x + 1, hi_p.x), p.y), 0).rgb), vec3<F>(F(0.0))));
+  let w2 = bh_weight(vec2<F>(F(1.0), F(0.0)) - sub_offset);
+  filt_sum += c2 * w2; filt_w += w2;
+  let d2 = c2 - y0;
   dm += d2; m2 += d2 * d2; d_min = min(d_min, d2); d_max = max(d_max, d2);
-  let d3 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb), vec3<F>(F(0.0)))) - y0;
+
+  let c3 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, max(p.y - 1, 0)), 0).rgb), vec3<F>(F(0.0))));
+  let w3 = bh_weight(vec2<F>(F(0.0), F(-1.0)) - sub_offset);
+  filt_sum += c3 * w3; filt_w += w3;
+  let d3 = c3 - y0;
   dm += d3; m2 += d3 * d3; d_min = min(d_min, d3); d_max = max(d_max, d3);
-  let d4 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).rgb), vec3<F>(F(0.0)))) - y0;
+
+  let c4 = to_ycocg_weighted(max(vec3<F>(textureLoad(scene, vec2<i32>(p.x, min(p.y + 1, hi_p.y)), 0).rgb), vec3<F>(F(0.0))));
+  let w4 = bh_weight(vec2<F>(F(0.0), F(1.0)) - sub_offset);
+  filt_sum += c4 * w4; filt_w += w4;
+  let d4 = c4 - y0;
   dm += d4; m2 += d4 * d4; d_min = min(d_min, d4); d_max = max(d_max, d4);
+
+  let current_y = filt_sum / max(filt_w, F(1e-4));
 
   dm *= F(0.2);
   let m1 = y0 + dm;
@@ -178,7 +222,7 @@ fn resolve_taa_common(
   }
   weight *= mix(F(1.0), F(0.72), clamp(speed * F(0.083333), F(0.0), F(1.0)));
 
-  let resolved_y = mix(y0, clipped_y, weight);
+  let resolved_y = mix(current_y, clipped_y, weight);
   let resolved = from_ycocg_weighted(resolved_y);
 
   var display = resolved;
@@ -193,7 +237,8 @@ fn resolve_native(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   let p = vec2<i32>(pos.xy);
   let size = vec2<i32>(textureDimensions(scene));
   let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
-  return resolve_taa_common(p, uv, size, now, now, F(0.0));
+  let jitter_px = vec2<F>(vec2<f32>(taa.motion.y * 0.5, -taa.motion.z * 0.5) * vec2<f32>(size));
+  return resolve_taa_common(p, uv, size, now, now, jitter_px, F(0.0));
 }
 
 fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
@@ -206,21 +251,17 @@ fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
   let delta = scene_pos - (vec2<f32>(p) + vec2<f32>(0.5));
   let sub_d2 = F(dot(delta, delta));
   let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
-  // Smooth bilinear fallback on disocclusions/reset; sharp nearest sample on
-  // converged pixels with Gaussian distance weighting toward output history.
   let fallback = select(now, max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0))), taa.settings.x <= 0.0);
   let hit = exp(-F(5.0) * sub_d2);
   let extra_weight = (F(0.985) - F(taa.settings.x)) * (F(1.0) - hit);
-  return resolve_taa_common(p, uv, size, now, fallback, extra_weight);
+  return resolve_taa_common(p, uv, size, now, fallback, vec2<F>(delta), extra_weight);
 }
 
 fn composite_output(res: TaaResult) -> CompositeOutput {
-  let exposure = max(F(taa.grading.x), F(0.0));
-  let saturation = max(F(taa.grading.y), F(0.0));
   let tonemap_mode = taa.grading.z;
-
-  let color = max(mix(vec3<f32>(dot(vec3<f32>(res.display), vec3<f32>(0.2126, 0.7152, 0.0722)) * max(taa.grading.x, 0.0)),
-    max(vec3<f32>(res.display), vec3<f32>(0.0)) * max(taa.grading.x, 0.0), max(taa.grading.y, 0.0)), vec3<f32>(0.0));
+  let base = max(vec3<f32>(res.display), vec3<f32>(0.0)) * max(taa.grading.x, 0.0);
+  let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let color = max(mix(vec3<f32>(luma), base, max(taa.grading.y, 0.0)), vec3<f32>(0.0));
 
   var mapped = color;
   if (tonemap_mode > 1.5) {
