@@ -294,17 +294,19 @@ export function resolveNativePlugin(
 
   // 1. Conventional multi-platform layout: native/<os>-<arch>/
   const nativeRoot = join(pkgDir, "native");
-  if(existsSync(nativeRoot)) {
+  const targetDirs = existsSync(nativeRoot)
+    ? readdirSync(nativeRoot, { withFileTypes: true })
+      .filter(e => e.isDirectory() && /^(windows|linux|macos)-(x64|arm64)$/.test(e.name))
+      .map(e => e.name)
+      .sort()
+    : [];
+  if(targetDirs.length > 0) {
     const targetDir = join(nativeRoot, target);
-    if(!existsSync(targetDir)) {
+    if(!targetDirs.includes(target)) {
       if(effectiveOptional) return null;
-      const available = readdirSync(nativeRoot, { withFileTypes: true })
-        .filter(e => e.isDirectory())
-        .map(e => e.name)
-        .sort();
       throw new Error(
         `[partsandpatterns] Native plugin "${spec}" does not provide binaries for "${target}"` +
-        (available.length ? ` (available: ${available.join(", ")})` : "")
+        ` (available: ${targetDirs.join(", ")})`
       );
     }
     const files = listDirFiles(targetDir);
