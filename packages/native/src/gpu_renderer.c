@@ -1115,6 +1115,16 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   if (ui_fs) SDL_ReleaseGPUShader(device, ui_fs);
 
   if (!g_gpu.shadow_pipeline || !g_gpu.shadow_pipeline_double || !g_gpu.ui_pipeline) goto unsupported;
+  {
+    SDL_PropertiesID dev_props = SDL_GetGPUDeviceProperties(device);
+    const char *dev_name = dev_props ? SDL_GetStringProperty(dev_props, SDL_PROP_GPU_DEVICE_NAME_STRING, NULL) : NULL;
+    const char *drv_info = dev_props ? SDL_GetStringProperty(dev_props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, NULL) : NULL;
+    if (!drv_info && dev_props) {
+      drv_info = SDL_GetStringProperty(dev_props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, NULL);
+    }
+    parts_and_patterns_plugins_set_gpu_runtime(
+      SDL_GetGPUDeviceDriver(device), dev_name, drv_info, (uint32_t)g_gpu.shader_format, g_gpu.fp16);
+  }
   return true;
 unsupported:
   parts_and_patterns_gpu_shutdown();

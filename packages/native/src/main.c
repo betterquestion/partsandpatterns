@@ -78,7 +78,14 @@ int main(int argc, char **argv) {
       continue;
     }
     if (strcmp(argv[i], "--plugin") == 0 && i + 1 < argc) {
-      if (!parts_and_patterns_plugins_load(argv[++i])) {
+      if (!parts_and_patterns_plugins_load_ex(argv[++i], false)) {
+        parts_and_patterns_plugins_unload_all();
+        return 1;
+      }
+      continue;
+    }
+    if (strcmp(argv[i], "--optional-plugin") == 0 && i + 1 < argc) {
+      if (!parts_and_patterns_plugins_load_ex(argv[++i], true)) {
         parts_and_patterns_plugins_unload_all();
         return 1;
       }

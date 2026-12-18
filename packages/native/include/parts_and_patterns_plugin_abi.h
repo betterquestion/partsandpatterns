@@ -29,6 +29,27 @@ typedef int (*PartsAndPatternsPluginInvokeFn)(
 
 typedef void (*PartsAndPatternsPluginShutdownFn)(void *user_data);
 
+typedef enum PartsAndPatternsPluginStatus {
+  PARTS_AND_PATTERNS_PLUGIN_OK = 0,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_GENERIC = -1,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_UNSUPPORTED_HARDWARE = -10,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_MISSING_DEPENDENCY = -11,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_UNSUPPORTED_BACKEND = -12,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_UNSUPPORTED_OS = -13,
+  PARTS_AND_PATTERNS_PLUGIN_ERR_INIT_FAILED = -14
+} PartsAndPatternsPluginStatus;
+
+typedef struct PartsAndPatternsRuntimeInfo {
+  uint32_t struct_size;
+  const char *os;
+  const char *arch;
+  const char *gpu_backend;
+  const char *gpu_device;
+  const char *gpu_driver;
+  uint32_t shader_formats;
+  uint32_t gpu_fp16;
+} PartsAndPatternsRuntimeInfo;
+
 typedef struct PartsAndPatternsHostApi {
   uint32_t abi_version;
   void (*log_info)(const char *message);
@@ -39,6 +60,20 @@ typedef struct PartsAndPatternsHostApi {
     PartsAndPatternsPluginInvokeFn invoke,
     PartsAndPatternsPluginShutdownFn shutdown,
     void *user_data
+  );
+  /** Populates host OS, architecture, and GPU runtime metadata. */
+  void (*get_runtime_info)(PartsAndPatternsRuntimeInfo *out);
+  /**
+   * Registers or updates a named runtime capability and availability diagnostic
+   * (e.g. "upscaling.dlss", supported=false, reason="unsupported-gpu").
+   * Diagnostic entries are copied by value and retained even if an optional
+   * plugin declines initialization.
+   */
+  int (*report_capability)(
+    const char *name,
+    int supported,
+    const char *reason,
+    const char *detail
   );
 } PartsAndPatternsHostApi;
 
