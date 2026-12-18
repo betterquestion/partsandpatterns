@@ -24,6 +24,7 @@ import {
   formatHelpText,
   parseArgs,
   resolveNativePlugin,
+  resolveUpscalingPlugins,
   validatePositiveInt,
   type SerializedRebuildQueue
 } from "./helpers.ts";
@@ -354,9 +355,13 @@ async function main(): Promise<void> {
 
     if(args.command === "build") {
       if((args.assetsDir ?? config.assetsDir) !== undefined && !existsSync(assetsDir)) throw new Error("Missing assets directory: " + assetsDir);
-      const resolvedPlugins = plugins
+      const explicitPlugins = plugins
         .map(plugin => resolveNativePlugin(args.rootDir, plugin))
         .filter((p): p is NonNullable<typeof p> => p !== null);
+      const seenEntries = new Set(explicitPlugins.map(p => p.entry));
+      const upscalingPlugins = resolveUpscalingPlugins(args.rootDir, config.upscaling)
+        .filter(p => !seenEntries.has(p.entry));
+      const resolvedPlugins = [...explicitPlugins, ...upscalingPlugins];
       const executable = exportGame({
         root: args.rootDir,
         staging: outDir,
@@ -400,9 +405,16 @@ async function main(): Promise<void> {
     if(args.maxFps !== undefined && Number.isFinite(args.maxFps) && args.maxFps > 0) {
       hostArgs.push("--max-fps", String(args.maxFps));
     }
+    const seenHostEntries = new Set<string>();
     for(const plugin of plugins) {
       const resolved = resolveNativePlugin(args.rootDir, plugin);
       if(!resolved) continue;
+      seenHostEntries.add(resolved.entry);
+      hostArgs.push(resolved.optional ? "--optional-plugin" : "--plugin", resolved.entry);
+    }
+    for(const resolved of resolveUpscalingPlugins(args.rootDir, config.upscaling)) {
+      if(seenHostEntries.has(resolved.entry)) continue;
+      seenHostEntries.add(resolved.entry);
       hostArgs.push(resolved.optional ? "--optional-plugin" : "--plugin", resolved.entry);
     }
 

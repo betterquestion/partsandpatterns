@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { NativePluginConfig } from "./config.ts";
+import type { NativePluginConfig, UpscalingConfig } from "./config.ts";
 
 export interface CliArgs {
   readonly command: "run" | "dev" | "build",
@@ -382,6 +382,116 @@ export function resolveNativePluginPath(rootDir: string, spec: string): string {
     throw new Error(`[partsandpatterns] Native plugin "${spec}" is unavailable for "${nativePluginTarget()}"`);
   }
   return resolved.entry;
+}
+
+interface UpscalingProviderManifestEntry {
+  readonly redistributable?: boolean,
+  readonly optional?: boolean,
+  readonly nativePlugin?: string | Record<string, string>
+}
+
+const PORTABLE_UPSCALING_PROVIDERS = new Set(["taau", "fsr1", "bilinear"]);
+
+/**
+ * Resolves applicable native upscaling provider plugins from `@partsandpatterns/upscaling`
+ * (or a custom package specifier), honoring `upscaling.include` filtering so exports
+ * contain only enabled, target-applicable dependencies.
+ */
+export function resolveUpscalingPlugins(
+  rootDir: string,
+  upscalingConfig?: UpscalingConfig,
+  target: string = nativePluginTarget(),
+  packageName: string = "@partsandpatterns/upscaling"
+): ResolvedNativePlugin[] {
+  const req = createRequire(join(rootDir, "package.json"));
+  let pkgJsonPath: string | null = null;
+  try {
+    pkgJsonPath = req.resolve(`${packageName}/package.json`);
+  } catch {
+    pkgJsonPath = null;
+  }
+  if(!pkgJsonPath) return [];
+
+  const pkgDir = dirname(pkgJsonPath);
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
+    partsAndPatterns?: {
+      upscalingProviders?: Record<string, UpscalingProviderManifestEntry>
+    }
+  };
+  const providers = pkg.partsAndPatterns?.upscalingProviders;
+  if(!providers || typeof providers !== "object") return [];
+
+  const includeList = upscalingConfig?.include;
+  const selectedIds: string[] = [];
+  if(includeList !== undefined) {
+    for(const rawId of includeList) {
+      if(PORTABLE_UPSCALING_PROVIDERS.has(rawId)) continue;
+      if(!Object.hasOwn(providers, rawId)) {
+        const known = [...Object.keys(providers), ...PORTABLE_UPSCALING_PROVIDERS].sort().join(", ");
+        throw new Error(
+          `[partsandpatterns] Unknown upscaling provider "${rawId}" in upscaling.include (known: ${known})`
+        );
+      }
+      if(!selectedIds.includes(rawId)) selectedIds.push(rawId);
+    }
+  } else {
+    for(const [id, meta] of Object.entries(providers)) {
+      if(meta.redistributable === false) continue;
+      selectedIds.push(id);
+    }
+  }
+
+  const expectedExt = nativeLibExtensionForTarget(target);
+  const resolved: ResolvedNativePlugin[] = [];
+
+  for(const id of selectedIds) {
+    const meta = providers[id];
+    if(!meta) continue;
+    const providerDir = join(pkgDir, "native", target, id);
+    if(!existsSync(providerDir)) continue;
+    const files = listDirFiles(providerDir);
+    if(files.length === 0) continue;
+
+    let entryName: string | undefined;
+    if(typeof meta.nativePlugin === "string") {
+      entryName = basename(meta.nativePlugin);
+    } else if(meta.nativePlugin && typeof meta.nativePlugin === "object") {
+      const explicit = meta.nativePlugin[target] ?? meta.nativePlugin[nodePlatformForTarget(target)];
+      if(explicit) entryName = basename(explicit);
+    }
+    if(entryName && !files.includes(entryName)) {
+      continue;
+    }
+    if(!entryName) {
+      const libs = files.filter(f => extname(f).toLowerCase() === expectedExt);
+      if(libs.length === 1) {
+        entryName = libs[0];
+      } else if(libs.length > 1) {
+        const matched = libs.filter(f => f.toLowerCase().includes(id.toLowerCase()));
+        if(matched.length === 1) {
+          entryName = matched[0];
+        } else {
+          throw new Error(
+            `[partsandpatterns] Upscaling provider "${id}" has multiple ${expectedExt} files in ${providerDir} (${libs.join(", ")}); specify "nativePlugin" in package.json`
+          );
+        }
+      } else {
+        continue;
+      }
+    }
+
+    const entry = join(providerDir, entryName!);
+    const dependencies = files.filter(f => f !== entryName).map(f => join(providerDir, f));
+    resolved.push({
+      spec: `${packageName}:${id}`,
+      entry,
+      dependencies,
+      optional: meta.optional !== false,
+      target
+    });
+  }
+
+  return resolved;
 }
 
 export interface BootstrapSourceOptions {
