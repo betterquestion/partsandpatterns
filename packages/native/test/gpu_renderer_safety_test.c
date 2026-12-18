@@ -323,6 +323,10 @@ void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTran
   assert(!source->transfer_buffer->mapped && !(source->offset % 512) && !(source->pixels_per_row % 64));
   assert(source->offset + source->pixels_per_row * 4 * destination->h <= source->transfer_buffer->size);
 }
+void SDL_CopyGPUTextureToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, uint32_t w, uint32_t h, uint32_t d, bool cycle) {
+  (void)w; (void)h; (void)d; (void)cycle;
+  assert(copy_pass != NULL && source != NULL && source->texture != NULL && destination != NULL && destination->texture != NULL);
+}
 void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass) {
   assert(copy_pass != NULL);
   free(copy_pass);
@@ -837,10 +841,33 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
       assert(!g_gpu.velocity && g_mock.bound_pipelines[1] == g_gpu.taa_pipeline);
     } else {
       assert(!g_gpu.velocity && g_gpu.post_w == 320 && g_gpu.post_h == 240);
-      assert(g_gpu.history_w[0] == 640 && g_gpu.history_h[0] == 480);
+      assert(g_gpu.history[0].w[0] == 640 && g_gpu.history[0].h[0] == 480);
       assert(g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taau_composite_pipeline);
     }
   }
+  // Verify per-camera and render-target TAA history slots and automatic release on removal.
+  assert(parts_and_patterns_gpu_create_render_texture(301, 256, 128));
+  float taa_rt[54] = {0};
+  ((uint32_t *)taa_rt)[32] = 2u;
+  taa_rt[34] = 0.875f;
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  assert(parts_and_patterns_gpu_set_camera_target(301));
+  parts_and_patterns_gpu_set_taa(taa_rt);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  assert(parts_and_patterns_gpu_begin_camera(true, 0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_gpu.taa_target_pipeline && g_gpu.history[0].color[0] && g_gpu.history[1].color[0]);
+  assert(g_gpu.history[1].target_id == 301 && g_gpu.history[1].w[0] == 256 && g_gpu.history[1].h[0] == 128);
+  // Drop render-target TAA on next frame: only its slot is released while window camera keeps history.
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_gpu.history[0].color[0] && !g_gpu.history[1].color[0]);
+  parts_and_patterns_gpu_delete_texture(301);
   // Verify the full atlas and resolve path with a single caster.
   lights208[211] = 1;
   lights208[228] = 10;

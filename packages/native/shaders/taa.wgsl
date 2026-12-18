@@ -24,6 +24,7 @@ struct TaaUniforms {
 struct TaaResult {
   history: vec4<f32>,
   display: vec3<F>,
+  alpha: f32,
 };
 
 struct CompositeOutput {
@@ -72,6 +73,7 @@ fn resolve_taa_common(
   size: vec2<i32>,
   now: vec3<F>,
   fallback: vec3<F>,
+  scene_alpha: f32,
   sub_offset: vec2<F>,
   extra_weight: F
 ) -> TaaResult {
@@ -80,7 +82,7 @@ fn resolve_taa_common(
   let z = 1.0 - raw_d;
 
   if (taa.settings.x <= 0.0) {
-    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback, scene_alpha);
   }
 
   let vel_mode = taa.motion.x;
@@ -104,7 +106,7 @@ fn resolve_taa_common(
     // Pure interior sky (no geometry at p or any cardinal neighbor): skip
     // reprojection, history lookup, and 5-tap YCoCg neighborhood math.
     if (best_d >= 0.99999) {
-      return TaaResult(vec4<f32>(vec3<f32>(fallback), 0.0), fallback);
+      return TaaResult(vec4<f32>(vec3<f32>(fallback), 0.0), fallback, scene_alpha);
     }
   }
 
@@ -149,7 +151,7 @@ fn resolve_taa_common(
 
   let prev_uv = uv + vel_uv;
   if (!valid || any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
-    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback, scene_alpha);
   }
 
   let old = textureSampleLevel(history, linear_filter, prev_uv, 0.0);
@@ -160,7 +162,7 @@ fn resolve_taa_common(
     let z_max = max(expected_z, 1.0 - best_d);
     let tol = max(0.002, z_max * 0.04);
     if (old.a > z_max + tol || old.a < z_min - tol) {
-      return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
+      return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback, scene_alpha);
     }
     depth_edge = old.a > expected_z + max(0.002, expected_z * 0.04) && z_min == z_max;
   }
@@ -230,15 +232,16 @@ fn resolve_taa_common(
     let sharp_y = clamp(resolved_y + (y0 - m1) * (F(taa.settings.y) * weight), m1 - ext, m1 + ext);
     display = from_ycocg_weighted(sharp_y);
   }
-  return TaaResult(vec4<f32>(vec3<f32>(resolved), z), display);
+  return TaaResult(vec4<f32>(vec3<f32>(resolved), z), display, scene_alpha);
 }
 
 fn resolve_native(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   let p = vec2<i32>(pos.xy);
   let size = vec2<i32>(textureDimensions(scene));
-  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  let now_rgba = textureLoad(scene, p, 0);
+  let now = max(vec3<F>(now_rgba.rgb), vec3<F>(F(0.0)));
   let jitter_px = vec2<F>(vec2<f32>(taa.motion.y * 0.5, -taa.motion.z * 0.5) * vec2<f32>(size));
-  return resolve_taa_common(p, uv, size, now, now, jitter_px, F(0.0));
+  return resolve_taa_common(p, uv, size, now, now, now_rgba.a, jitter_px, F(0.0));
 }
 
 fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
@@ -250,15 +253,19 @@ fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
   let p = clamp(vec2<i32>(floor(scene_pos)), vec2<i32>(0), hi_p);
   let delta = scene_pos - (vec2<f32>(p) + vec2<f32>(0.5));
   let sub_d2 = F(dot(delta, delta));
-  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  let now_rgba = textureLoad(scene, p, 0);
+  let now = max(vec3<F>(now_rgba.rgb), vec3<F>(F(0.0)));
   let fallback = select(now, max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0))), taa.settings.x <= 0.0);
   let hit = exp(-F(5.0) * sub_d2);
   let extra_weight = (F(0.985) - F(taa.settings.x)) * (F(1.0) - hit);
-  return resolve_taa_common(p, uv, size, now, fallback, vec2<F>(delta), extra_weight);
+  return resolve_taa_common(p, uv, size, now, fallback, now_rgba.a, vec2<F>(delta), extra_weight);
 }
 
 fn composite_output(res: TaaResult) -> CompositeOutput {
   let tonemap_mode = taa.grading.z;
+  if (tonemap_mode < -0.5) {
+    return CompositeOutput(res.history, vec4<f32>(max(vec3<f32>(res.display), vec3<f32>(0.0)), res.alpha));
+  }
   let base = max(vec3<f32>(res.display), vec3<f32>(0.0)) * max(taa.grading.x, 0.0);
   let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
   let color = max(mix(vec3<f32>(luma), base, max(taa.grading.y, 0.0)), vec3<f32>(0.0));

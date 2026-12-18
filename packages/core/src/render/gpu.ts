@@ -861,7 +861,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
       accepted++;
-      const temporal = !cam.target && this.gpu.setTemporalView ? pass.temporal : undefined;
+      const temporal = this.gpu.setTemporalView ? pass.temporal : undefined;
       const motion = temporal && (!!pass.taa || temporal.debugView === "motion");
       const dynamicMotionOnly = !!pass.taa && temporal?.debugView !== "motion";
       if(temporal && (pass.taa || temporal.debugView !== "off")) {

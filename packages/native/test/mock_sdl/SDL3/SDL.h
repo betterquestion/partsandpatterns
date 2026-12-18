@@ -272,6 +272,11 @@ typedef struct SDL_GPUTextureRegion {
   uint32_t w, h, d;
 } SDL_GPUTextureRegion;
 
+typedef struct SDL_GPUTextureLocation {
+  SDL_GPUTexture *texture;
+  uint32_t mip_level, layer, x, y, z;
+} SDL_GPUTextureLocation;
+
 typedef struct SDL_GPUColorTargetInfo {
   SDL_GPUTexture *resolve_texture;
   SDL_GPUTexture *texture;
@@ -330,6 +335,7 @@ bool SDL_WaitAndAcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command_buffer,
 SDL_GPUCopyPass *SDL_BeginGPUCopyPass(SDL_GPUCommandBuffer *command_buffer);
 void SDL_UploadToGPUBuffer(SDL_GPUCopyPass *copy_pass, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle);
 void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTransferInfo *source, const SDL_GPUTextureRegion *destination, bool cycle);
+void SDL_CopyGPUTextureToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, uint32_t w, uint32_t h, uint32_t d, bool cycle);
 void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass);
 
 SDL_GPURenderPass *SDL_BeginGPURenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUColorTargetInfo *color_target_infos, uint32_t num_color_targets, const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info);

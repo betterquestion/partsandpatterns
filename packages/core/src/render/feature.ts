@@ -961,7 +961,6 @@ export class RenderFeature extends Feature {
 
           // 5. Build independent per-camera passes with per-camera frustum culling, RenderLayers, and sorting
           const cameraPasses: ExtractedCameraPass[] = [];
-          const primary = cameras.find(camera => !camera.target);
           const opaqueMeshes: ExtractedMeshDraw[] = [];
           const transparentMeshes: ExtractedMeshDraw[] = [];
           const sprites: ExtractedSpriteDraw[] = [];
@@ -1063,7 +1062,7 @@ export class RenderFeature extends Feature {
               }
 
               const debug = cam.kind === "3d" && cam.entity !== undefined && game.world.get(cam.entity, TemporalSampling);
-              const taa = cam === primary && cam.kind === "3d" && cam.entity !== undefined &&
+              const taa = cam.kind === "3d" && cam.entity !== undefined &&
                 (!debug || debug.debugView === "off") && game.world.get(cam.entity, TAA);
               const sampling = taa ? {
                 debugView: "off" as const,
