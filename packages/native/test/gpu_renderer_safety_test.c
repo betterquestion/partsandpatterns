@@ -25,6 +25,9 @@ static void *g_mock_recon_cap = NULL;
 void *parts_and_patterns_plugins_get_capability(PartsAndPatternsCapabilityId cap_id) {
   return cap_id == PARTS_AND_PATTERNS_CAP_RECONSTRUCTION ? g_mock_recon_cap : NULL;
 }
+void parts_and_patterns_plugins_set_gpu_runtime(const char *backend, const char *device, const char *driver, uint32_t shader_formats, bool fp16) {
+  (void)backend; (void)device; (void)driver; (void)shader_formats; (void)fp16;
+}
 const char *SDL_GetGPUDeviceDriver(SDL_GPUDevice *device) {
   (void)device;
   return "vulkan";

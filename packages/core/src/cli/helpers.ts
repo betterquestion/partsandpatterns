@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import type { NativePluginConfig } from "./config.ts";
 
 export interface CliArgs {
   readonly command: "run" | "dev" | "build",
@@ -15,7 +16,7 @@ export interface CliArgs {
   readonly screenshot?: string,
   readonly vsync: boolean,
   readonly maxFps?: number,
-  readonly plugins: string[],
+  readonly plugins: NativePluginConfig[],
   readonly profile?: boolean,
   readonly profileHud?: boolean,
   readonly printSummary: boolean,
@@ -50,6 +51,7 @@ export function formatHelpText(): string {
     "  --no-vsync         Disable swapchain VSync (use immediate/mailbox present mode)",
     "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
     "  --plugin <path>    Load a native plugin shared library (repeatable)",
+    "  --optional-plugin <path>  Load an optional native plugin (skip if unsupported)",
     "  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)",
     "  --profile-hud      Show the profiler overlay (F3 to toggle) and save a trace",
     "  --profile          Save the last 120 frames to profile.trace.json in the save directory",
@@ -101,7 +103,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
   let profile = false;
   let profileHud = false;
   let watchMode = false;
-  const plugins: string[] = [];
+  const plugins: NativePluginConfig[] = [];
 
   let i = 0;
   if(argv[0] === "run") {
@@ -156,6 +158,9 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
     } else if(arg === "--plugin") {
       plugins.push(requireFlagValue(argv, i, arg));
       i++;
+    } else if(arg === "--optional-plugin") {
+      plugins.push({ plugin: requireFlagValue(argv, i, arg), optional: true });
+      i++;
     } else if(arg === "--watch") {
       watchMode = true;
     } else if(arg === "--profile" || arg === "--profile-hud") {
@@ -197,16 +202,59 @@ export function isWindowsAbsolutePath(spec: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(spec) || spec.startsWith("\\\\");
 }
 
-export function resolveNativePluginPath(rootDir: string, spec: string): string {
+export interface ResolvedNativePlugin {
+  readonly spec: string,
+  readonly entry: string,
+  readonly dependencies: readonly string[],
+  readonly optional: boolean,
+  readonly target: string
+}
+
+export function nativePluginTarget(platform: string = process.platform, arch: string = process.arch): string {
+  const os = platform === "win32" ? "windows" : platform === "darwin" ? "macos" : platform;
+  return `${os}-${arch}`;
+}
+
+function nativeLibExtensionForTarget(target: string): string {
+  if(target.startsWith("windows-")) return ".dll";
+  if(target.startsWith("macos-")) return ".dylib";
+  return ".so";
+}
+
+function nodePlatformForTarget(target: string): string {
+  if(target.startsWith("windows-")) return "win32";
+  if(target.startsWith("macos-")) return "darwin";
+  return target.split("-")[0] ?? process.platform;
+}
+
+function listDirFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => e.name)
+    .sort();
+}
+
+export function resolveNativePlugin(
+  rootDir: string,
+  entryConfig: NativePluginConfig,
+  target: string = nativePluginTarget()
+): ResolvedNativePlugin | null {
+  const spec = typeof entryConfig === "string" ? entryConfig : entryConfig.plugin;
+  const optional = typeof entryConfig === "string" ? false : Boolean(entryConfig.optional);
+  const expectedExt = nativeLibExtensionForTarget(target);
+
   if(isAbsolute(spec)) {
-    return resolve(rootDir, spec);
+    const resolved = resolve(rootDir, spec);
+    if(!existsSync(resolved) && optional) return null;
+    return { spec, entry: resolved, dependencies: [], optional, target };
   }
   if(isWindowsAbsolutePath(spec)) {
-    return spec;
+    return { spec, entry: spec, dependencies: [], optional, target };
   }
   const direct = resolve(rootDir, spec);
   if(spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("\\") || existsSync(direct)) {
-    return direct;
+    if(!existsSync(direct) && optional) return null;
+    return { spec, entry: direct, dependencies: [], optional, target };
   }
 
   const req = createRequire(join(rootDir, "package.json"));
@@ -231,32 +279,109 @@ export function resolveNativePluginPath(rootDir: string, spec: string): string {
     }
   }
   if(!pkgJsonPath) {
+    if(optional) return null;
     throw new Error(`[partsandpatterns] Could not resolve native plugin "${spec}" as a file or package from ${rootDir}`);
   }
 
   const pkgDir = dirname(pkgJsonPath);
   const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
-    partsAndPatterns?: { nativePlugin?: string | Record<string, string> }
+    partsAndPatterns?: {
+      nativePlugin?: string | Record<string, string>,
+      optional?: boolean
+    }
   };
-  const entry = pkg.partsAndPatterns?.nativePlugin;
+  const effectiveOptional = optional || Boolean(pkg.partsAndPatterns?.optional);
+
+  // 1. Conventional multi-platform layout: native/<os>-<arch>/
+  const nativeRoot = join(pkgDir, "native");
+  const targetDirs = existsSync(nativeRoot)
+    ? readdirSync(nativeRoot, { withFileTypes: true })
+      .filter(e => e.isDirectory() && /^(windows|linux|macos)-(x64|arm64)$/.test(e.name))
+      .map(e => e.name)
+      .sort()
+    : [];
+  if(targetDirs.length > 0) {
+    const targetDir = join(nativeRoot, target);
+    if(!targetDirs.includes(target)) {
+      if(effectiveOptional) return null;
+      throw new Error(
+        `[partsandpatterns] Native plugin "${spec}" does not provide binaries for "${target}"` +
+        ` (available: ${targetDirs.join(", ")})`
+      );
+    }
+    const files = listDirFiles(targetDir);
+    const meta = pkg.partsAndPatterns?.nativePlugin;
+    let entryName: string | undefined;
+    if(typeof meta === "string") {
+      entryName = basename(meta);
+    } else if(meta && typeof meta === "object") {
+      const explicit = meta[target] ?? meta[nodePlatformForTarget(target)];
+      if(explicit) entryName = basename(explicit);
+    }
+    if(entryName && !files.includes(entryName)) {
+      if(effectiveOptional) return null;
+      throw new Error(
+        `[partsandpatterns] Native plugin "${spec}" binary "${entryName}" not found in ${targetDir}`
+      );
+    }
+    if(!entryName) {
+      const libs = files.filter(f => extname(f).toLowerCase() === expectedExt);
+      if(libs.length === 1) {
+        entryName = libs[0];
+      } else if(libs.length === 0) {
+        if(effectiveOptional) return null;
+        throw new Error(
+          `[partsandpatterns] Native plugin "${spec}" has no ${expectedExt} binary in ${targetDir}`
+        );
+      } else {
+        // When multiple shared libraries exist (plugin + dependencies), prefer the
+        // one matching the package's unscoped name or require partsAndPatterns.nativePlugin.
+        const pkgBase = spec.split("/").pop()?.replace(/[^a-zA-Z0-9]/g, "").toLowerCase() ?? "";
+        const matched = libs.filter(f => f.replace(/[^a-zA-Z0-9]/g, "").toLowerCase().includes(pkgBase));
+        if(matched.length === 1) {
+          entryName = matched[0];
+        } else {
+          throw new Error(
+            `[partsandpatterns] Native plugin "${spec}" has multiple ${expectedExt} files in ${targetDir} (${libs.join(", ")}); specify the entry filename via "partsAndPatterns.nativePlugin"`
+          );
+        }
+      }
+    }
+    const entry = join(targetDir, entryName!);
+    const dependencies = files.filter(f => f !== entryName).map(f => join(targetDir, f));
+    return { spec, entry, dependencies, optional: effectiveOptional, target };
+  }
+
+  // 2. Legacy package.json metadata fallback (e.g. @partsandpatterns/physics-2d)
+  const entryMeta = pkg.partsAndPatterns?.nativePlugin;
   let relLib: string | undefined;
-  if(typeof entry === "string") {
-    relLib = entry;
-  } else if(entry && typeof entry === "object") {
-    relLib = entry[process.platform];
+  if(typeof entryMeta === "string") {
+    relLib = entryMeta;
+  } else if(entryMeta && typeof entryMeta === "object") {
+    relLib = entryMeta[target] ?? entryMeta[nodePlatformForTarget(target)];
   }
   if(!relLib) {
+    if(effectiveOptional) return null;
     throw new Error(
-      `[partsandpatterns] Package "${spec}" does not declare "partsAndPatterns.nativePlugin" for platform "${process.platform}" in package.json`
+      `[partsandpatterns] Package "${spec}" does not declare "partsAndPatterns.nativePlugin" for target "${target}" in package.json`
     );
   }
   const resolved = resolve(pkgDir, relLib);
   if(!existsSync(resolved)) {
+    if(effectiveOptional) return null;
     throw new Error(
       `[partsandpatterns] Native plugin binary for "${spec}" not found at ${resolved}. Build the package's native target first.`
     );
   }
-  return resolved;
+  return { spec, entry: resolved, dependencies: [], optional: effectiveOptional, target };
+}
+
+export function resolveNativePluginPath(rootDir: string, spec: string): string {
+  const resolved = resolveNativePlugin(rootDir, spec);
+  if(!resolved) {
+    throw new Error(`[partsandpatterns] Native plugin "${spec}" is unavailable for "${nativePluginTarget()}"`);
+  }
+  return resolved.entry;
 }
 
 export interface BootstrapSourceOptions {

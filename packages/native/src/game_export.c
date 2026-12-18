@@ -74,9 +74,16 @@ static int launch(char *data, size_t length, int frames) {
   }
   if (!packs_finish()) return 1;
   for (uint32_t i = 0; i < plugins; i++) {
-    const char *name = take_string(&cursor, end, true);
-    if (!name || (size_t)snprintf(path, sizeof(path), "%splugins/%s", base, name) >= sizeof(path) ||
-        !parts_and_patterns_plugins_load(path)) return 1;
+    const char *raw = take_string(&cursor, end, false);
+    if (!raw) return 1;
+    bool optional = raw[0] == '?';
+    const char *name = optional ? raw + 1 : raw;
+    if (!name[0] || name[0] == '.' ||
+        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != strlen(name)) {
+      return 1;
+    }
+    if ((size_t)snprintf(path, sizeof(path), "%splugins/%s", base, name) >= sizeof(path) ||
+        !parts_and_patterns_plugins_load_ex(path, optional)) return 1;
   }
   if (cursor == end) return 1;
   return run_sdl_app_mode(cursor, (size_t)(end-cursor), "game.js", width, height, title, frames, vsync, fps);
