@@ -270,7 +270,7 @@ async function main(): Promise<void> {
 
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
-  const wgsl = shaderPlugin(args.watch, shaderTarget(args.command));
+  const wgsl = shaderPlugin(args.watch, shaderTarget(args.command, process.platform, process.env.SDL_GPU_DRIVER, args.target));
   const traces = new StackTraces(args.rootDir);
   const watchers: FSWatcher[] = [];
   let rebuildQueue: SerializedRebuildQueue | null = null;

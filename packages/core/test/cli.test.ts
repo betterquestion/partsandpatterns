@@ -73,6 +73,27 @@ describe("CLI argument and path helpers", () => {
     expect(() => parseArgs(["build", "--screenshot", "frame.png"])).toThrow(/run or dev/);
   });
 
+  it("parses and validates --target for build commands only", () => {
+    expect(() => parseArgs(["run", "--target", "all"])).toThrow(CliUsageError);
+    expect(() => parseArgs(["dev", "--target", "windows-x64"])).toThrow(CliUsageError);
+    expect(() => parseArgs(["build", "--target"])).toThrow("Missing value for --target");
+    expect(() => parseArgs(["build", "--target", "bogus"])).toThrow("Invalid value for --target");
+    expect(() => parseArgs(["build", "--target", ""])).toThrow("Invalid value for --target");
+
+    const win = parseArgs(["build", "--target", "Windows-X64"]);
+    expect(win.help).toBe(false);
+    if(!win.help) {
+      expect(win.args.command).toBe("build");
+      expect(win.args.target).toBe("windows-x64");
+    }
+
+    const all = parseArgs(["build", "--target", "all"]);
+    expect(all.help).toBe(false);
+    if(!all.help) {
+      expect(all.args.target).toBe("all");
+    }
+  });
+
   it("rejects non-numeric, negative, zero, and non-integer numeric CLI flags", () => {
     const badCases: Array<[string, string]> = [
       ["--width", "abc"],

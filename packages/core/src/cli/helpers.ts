@@ -17,6 +17,7 @@ export interface CliArgs {
   readonly vsync: boolean,
   readonly maxFps?: number,
   readonly plugins: NativePluginConfig[],
+  readonly target?: string,
   readonly profile?: boolean,
   readonly profileHud?: boolean,
   readonly printSummary: boolean,
@@ -52,6 +53,7 @@ export function formatHelpText(): string {
     "  --max-fps <n>      Explicit frame rate cap (deadline-based wait)",
     "  --plugin <path>    Load a native plugin shared library (repeatable)",
     "  --optional-plugin <path>  Load an optional native plugin (skip if unsupported)",
+    "  --target <target>  Build shader target (linux, macos, windows, <os>-<arch>, or all)",
     "  --watch            Watch src/ and assets/ for live hot-reload (enabled by `partsandpatterns dev`)",
     "  --profile-hud      Show the profiler overlay (F3 to toggle) and save a trace",
     "  --profile          Save the last 120 frames to profile.trace.json in the save directory",
@@ -86,6 +88,18 @@ function parsePositiveIntFlag(raw: string, flag: string): number {
   return num;
 }
 
+const BUILD_TARGET_PATTERN = /^(all|linux|macos|darwin|windows|win32|(linux|macos|windows)-(x64|arm64))$/;
+
+function parseBuildTarget(raw: string): string {
+  const normalized = raw.trim().toLowerCase();
+  if(!BUILD_TARGET_PATTERN.test(normalized)) {
+    throw new CliUsageError(
+      `Invalid value for --target: "${raw}" (expected all, linux, macos, windows, or <os>-<arch> such as windows-x64)`
+    );
+  }
+  return normalized;
+}
+
 export function parseArgs(argv: readonly string[], cwd: string = process.cwd()): CliParseResult {
   let command: "run" | "dev" | "build" = "run";
   let rootDir = cwd;
@@ -103,6 +117,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
   let profile = false;
   let profileHud = false;
   let watchMode = false;
+  let target: string | undefined;
   const plugins: NativePluginConfig[] = [];
 
   let i = 0;
@@ -161,6 +176,10 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
     } else if(arg === "--optional-plugin") {
       plugins.push({ plugin: requireFlagValue(argv, i, arg), optional: true });
       i++;
+    } else if(arg === "--target") {
+      if(command !== "build") throw new CliUsageError("--target is available with build");
+      target = parseBuildTarget(requireFlagValue(argv, i, arg));
+      i++;
     } else if(arg === "--watch") {
       watchMode = true;
     } else if(arg === "--profile" || arg === "--profile-hud") {
@@ -190,6 +209,7 @@ export function parseArgs(argv: readonly string[], cwd: string = process.cwd()):
       vsync,
       maxFps,
       plugins,
+      target,
       profile,
       profileHud,
       printSummary,
