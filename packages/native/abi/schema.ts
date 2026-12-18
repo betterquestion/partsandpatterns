@@ -30,7 +30,8 @@ export const ABI_SCHEMA = {
         { name: "Http", value: 7 },
         { name: "Audio", value: 8 },
         { name: "Physics2D", value: 9 },
-        { name: "Physics3D", value: 10 }
+        { name: "Physics3D", value: 10 },
+        { name: "Reconstruction", value: 11 }
       ]
     },
     {

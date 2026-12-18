@@ -17,7 +17,8 @@ typedef enum PartsAndPatternsCapabilityId {
   PARTS_AND_PATTERNS_CAP_HTTP = 7,
   PARTS_AND_PATTERNS_CAP_AUDIO = 8,
   PARTS_AND_PATTERNS_CAP_PHYSICS2D = 9,
-  PARTS_AND_PATTERNS_CAP_PHYSICS3D = 10
+  PARTS_AND_PATTERNS_CAP_PHYSICS3D = 10,
+  PARTS_AND_PATTERNS_CAP_RECONSTRUCTION = 11
 } PartsAndPatternsCapabilityId;
 
 typedef enum PartsAndPatternsAppLifecyclePhase {
