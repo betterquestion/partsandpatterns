@@ -58,7 +58,7 @@ typedef struct PendingCameraPass {
   bool clear_color_target;
   bool has_shadow_casters, msaa;
   float clear_color[4];
-  float frame[8]; // camera position.xyz, time, viewport.xy, inverse viewport.xy
+  float frame[12]; // camera position.xyz, time, viewport.xy, inverse viewport.xy, jitter.xy (px), jitter_ndc.xy
   float vs_uniform[36]; // view_proj (16) + light_view_proj (16) + camera_pos (4)
   float fs_lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS];
   // [0]=bloom_intensity, [1]=bloom_threshold, [2]=exposure, [3]=saturation, [4]=tonemap_mode
@@ -2505,6 +2505,10 @@ bool parts_and_patterns_gpu_end_frame(void) {
     cam->frame[5] = height;
     cam->frame[6] = 1.0f / width;
     cam->frame[7] = 1.0f / height;
+    cam->frame[8] = 0.5f * cam->jitter_ndc[0] * width;
+    cam->frame[9] = -0.5f * cam->jitter_ndc[1] * height;
+    cam->frame[10] = cam->jitter_ndc[0];
+    cam->frame[11] = cam->jitter_ndc[1];
     bool is_first_cam = ci == first_window;
     bool is_last_cam = ci == last_window;
     if (is_first_cam) cam->clear_color_target = true;
@@ -2692,6 +2696,10 @@ bool parts_and_patterns_gpu_end_frame(void) {
       cam->frame[5] = (float)scene_h;
       cam->frame[6] = 1.0f / scene_w;
       cam->frame[7] = 1.0f / scene_h;
+      cam->frame[8] = 0.5f * cam->jitter_ndc[0] * (float)scene_w;
+      cam->frame[9] = -0.5f * cam->jitter_ndc[1] * (float)scene_h;
+      cam->frame[10] = cam->jitter_ndc[0];
+      cam->frame[11] = cam->jitter_ndc[1];
       // 1. Render camera meshes into linear HDR target
       SDL_GPUColorTargetInfo hdr_color;
       memset(&hdr_color, 0, sizeof(hdr_color));

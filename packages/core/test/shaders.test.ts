@@ -58,10 +58,13 @@ test("checks vertex material slots and rejects writes and oversized uniforms", (
 
 test("keeps optional frame data separate from material uniforms", () => {
   const frame = { set: 3, binding: 0, type: "Frame", block_size: 32 };
+  const frameWithJitter = { set: 3, binding: 0, type: "Frame", block_size: 48 };
   const material = { ...frame, block_size: 16 };
   expect(shaderLayout("fs", { entryPoints: [{}], ubos: [frame] }, true).uniformBytes).toBe(0);
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [frameWithJitter] }, true).uniformBytes).toBe(0);
   expect(shaderLayout("fs", { entryPoints: [{}], ubos: [material, { ...frame, binding: 1 }] }, true).uniformBytes).toBe(16);
-  expect(() => shaderLayout("fs", { entryPoints: [{}], ubos: [material] }, true)).toThrow(/32-byte/);
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [material, { ...frameWithJitter, binding: 1 }] }, true).uniformBytes).toBe(16);
+  expect(() => shaderLayout("fs", { entryPoints: [{}], ubos: [material] }, true)).toThrow(/32-byte or 48-byte/);
 });
 
 test("orders compute passes before draws, preserves uniform slices and releases shader assets", () => {

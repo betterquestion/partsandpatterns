@@ -263,8 +263,8 @@ bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDr
   SDL_PushGPUVertexUniformData(cmd, 0, vp, 64);
   SDL_PushGPUVertexUniformData(cmd, 1, model, 64);
   if (p->vertex_bytes) SDL_PushGPUVertexUniformData(cmd, 2, draw->data, p->vertex_bytes);
-  if (p->vertex_frame) SDL_PushGPUVertexUniformData(cmd, 2 + (p->vertex_bytes != 0), frame, 32);
-  if (p->fragment_frame) SDL_PushGPUFragmentUniformData(cmd, p->fragment_bytes != 0, frame, 32);
+  if (p->vertex_frame) SDL_PushGPUVertexUniformData(cmd, 2 + (p->vertex_bytes != 0), frame, 48);
+  if (p->fragment_frame) SDL_PushGPUFragmentUniformData(cmd, p->fragment_bytes != 0, frame, 48);
   if (p->vertex_inputs) SDL_BindGPUVertexStorageBuffers(pass, 0, r.input, p->vertex_inputs);
   if (p->fragment_bytes) SDL_PushGPUFragmentUniformData(cmd, 0, draw->data, p->fragment_bytes);
   if (p->textures) SDL_BindGPUFragmentSamplers(pass, 0, r.samplers, p->textures);

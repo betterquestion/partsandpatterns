@@ -63,8 +63,9 @@ export function shaderLayout(stage: Stage, info: Reflection, frame = false) {
     }
   }
   const user = stage === "vs" ? uniforms.slice(2) : uniforms;
-  if(frame && (compute || user.at(-1)?.block_size !== 32)) {
-    throw new Error("Frame globals require a 32-byte graphics uniform at group 3 binding 1");
+  const frameSize = user.at(-1)?.block_size;
+  if(frame && (compute || (frameSize !== 32 && frameSize !== 48))) {
+    throw new Error("Frame globals require a 32-byte or 48-byte graphics uniform at group 3 binding 1");
   }
   const material = frame ? user.slice(0, -1) : user;
   if(material.length > 1 || (material[0]?.block_size ?? 0) > 4096) {
