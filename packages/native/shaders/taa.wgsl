@@ -7,7 +7,7 @@ struct TaaUniforms {
   reproject: mat4x4<f32>,
   // x = history_weight (<= 0 on reset), y = sharpness, z = has_mask, w = camera_stationary
   settings: vec4<f32>,
-  // x = velocity_mode (0=none, 1=RG16F dynamic-only, 2=RGBA16F), y = jitter_ndc_x, z = jitter_ndc_y, w = upscaling
+  // x = velocity_mode (0=none, 1=RG16F dynamic-only, 2=RGBA16F), y = jitter_ndc_x, z = jitter_ndc_y, w = unused
   motion: vec4<f32>,
   // x = exposure, y = saturation, z = tonemap_mode, w = unused
   grading: vec4<f32>,
@@ -59,30 +59,20 @@ fn aces_tonemap(x: vec3<F>) -> vec3<F> {
   return clamp((x * (F(2.51) * x + F(0.03))) / (x * (F(2.43) * x + F(0.59)) + F(0.14)), vec3<F>(F(0.0)), vec3<F>(F(1.0)));
 }
 
-fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
-  let size = vec2<i32>(textureDimensions(scene));
+fn resolve_taa_common(
+  p: vec2<i32>,
+  uv: vec2<f32>,
+  size: vec2<i32>,
+  now: vec3<F>,
+  fallback: vec3<F>,
+  extra_weight: F
+) -> TaaResult {
   let hi_p = size - vec2<i32>(1);
-  let upscaling = taa.motion.w > 0.5;
-  var p = vec2<i32>(pos.xy);
-  var now: vec3<F>;
-  var sub_d = F(0.0);
-  if (upscaling) {
-    let jitter_uv = vec2<f32>(taa.motion.y * 0.5, -taa.motion.z * 0.5);
-    let scene_uv = clamp(uv + jitter_uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    let scene_pos = scene_uv * vec2<f32>(size);
-    p = clamp(vec2<i32>(floor(scene_pos)), vec2<i32>(0), hi_p);
-    sub_d = F(length(scene_pos - (vec2<f32>(p) + vec2<f32>(0.5))));
-    let nearest = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
-    let bilinear = max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0)));
-    now = mix(nearest, bilinear, clamp(sub_d * F(1.25), F(0.0), F(1.0)));
-  } else {
-    now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
-  }
   let raw_d = textureLoad(depth, p, 0).r;
   let z = 1.0 - raw_d;
 
   if (taa.settings.x <= 0.0) {
-    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
   }
 
   let vel_mode = taa.motion.x;
@@ -128,17 +118,17 @@ fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
 
   let prev_uv = uv + vel_uv;
   if (!valid || any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
-    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
   }
 
   let old = textureSampleLevel(history, linear_filter, prev_uv, 0.0);
 
   let tol = max(0.002, expected_z * 0.04);
   if (old.a > expected_z + tol) {
-    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
   }
   if (!cam_still && !has_obj_vel && abs(old.a - expected_z) > tol) {
-    return TaaResult(vec4<f32>(vec3<f32>(now), z), now);
+    return TaaResult(vec4<f32>(vec3<f32>(fallback), z), fallback);
   }
 
   // 5-tap cross variance clipping in tone-weighted YCoCg, shifted by y0 to avoid
@@ -165,13 +155,7 @@ fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   let old_y = to_ycocg_weighted(max(vec3<F>(old.rgb), vec3<F>(F(0.0))));
   let clipped_y = clip_aabb(ext, m1, old_y);
 
-  var weight = F(taa.settings.x);
-  if (upscaling) {
-    // Trust converged output-resolution history more when this output pixel lies
-    // between internal sample centers; accept fresh direct-hit samples faster.
-    let boost = min(F(0.95), weight + F(0.08));
-    weight = mix(weight, boost, clamp(sub_d * F(1.5), F(0.0), F(1.0)));
-  }
+  var weight = min(F(0.96), F(taa.settings.x) + extra_weight);
   if (taa.settings.z > 0.5) {
     weight *= F(1.0) - clamp(F(textureLoad(mask, p, 0).a), F(0.0), F(1.0));
   }
@@ -188,14 +172,31 @@ fn resolve_taa_core(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
   return TaaResult(vec4<f32>(vec3<f32>(resolved), z), display);
 }
 
-@fragment
-fn fs_main(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-  return resolve_taa_core(pos, uv).history;
+fn resolve_native(pos: vec4<f32>, uv: vec2<f32>) -> TaaResult {
+  let p = vec2<i32>(pos.xy);
+  let size = vec2<i32>(textureDimensions(scene));
+  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  return resolve_taa_common(p, uv, size, now, now, F(0.0));
 }
 
-@fragment
-fn fs_composite(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> CompositeOutput {
-  let res = resolve_taa_core(pos, uv);
+fn resolve_upscale(uv: vec2<f32>) -> TaaResult {
+  let size = vec2<i32>(textureDimensions(scene));
+  let hi_p = size - vec2<i32>(1);
+  let jitter_uv = vec2<f32>(taa.motion.y * 0.5, -taa.motion.z * 0.5);
+  let scene_uv = clamp(uv + jitter_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+  let scene_pos = scene_uv * vec2<f32>(size);
+  let p = clamp(vec2<i32>(floor(scene_pos)), vec2<i32>(0), hi_p);
+  let delta = scene_pos - (vec2<f32>(p) + vec2<f32>(0.5));
+  let sub_d2 = F(dot(delta, delta));
+  let now = max(vec3<F>(textureLoad(scene, p, 0).rgb), vec3<F>(F(0.0)));
+  // Smooth bilinear fallback on disocclusions/reset; sharp nearest sample on
+  // converged pixels with Gaussian distance weighting toward output history.
+  let fallback = select(now, max(vec3<F>(textureSampleLevel(scene, linear_filter, scene_uv, 0.0).rgb), vec3<F>(F(0.0))), taa.settings.x <= 0.0);
+  let extra_weight = F(0.09) * clamp(sub_d2 * F(3.0), F(0.0), F(1.0));
+  return resolve_taa_common(p, uv, size, now, fallback, extra_weight);
+}
+
+fn composite_output(res: TaaResult) -> CompositeOutput {
   let exposure = max(F(taa.grading.x), F(0.0));
   let saturation = max(F(taa.grading.y), F(0.0));
   let tonemap_mode = taa.grading.z;
@@ -215,4 +216,24 @@ fn fs_composite(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -
 
   let srgb = pow(max(vec3<f32>(mapped), vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   return CompositeOutput(res.history, vec4<f32>(srgb, 1.0));
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+  return resolve_native(pos, uv).history;
+}
+
+@fragment
+fn fs_composite(@builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>) -> CompositeOutput {
+  return composite_output(resolve_native(pos, uv));
+}
+
+@fragment
+fn fs_upscale(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+  return resolve_upscale(uv).history;
+}
+
+@fragment
+fn fs_upscale_composite(@location(0) uv: vec2<f32>) -> CompositeOutput {
+  return composite_output(resolve_upscale(uv));
 }

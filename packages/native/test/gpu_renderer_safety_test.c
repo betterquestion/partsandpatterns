@@ -838,7 +838,7 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
     } else {
       assert(!g_gpu.velocity && g_gpu.post_w == 320 && g_gpu.post_h == 240);
       assert(g_gpu.history_w[0] == 640 && g_gpu.history_h[0] == 480);
-      assert(g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taa_composite_pipeline);
+      assert(g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taau_composite_pipeline);
     }
   }
   // Verify the full atlas and resolve path with a single caster.

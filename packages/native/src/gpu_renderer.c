@@ -111,7 +111,7 @@ typedef struct GpuState {
   DepthTarget window_depth, scaled_depth, temporal_depth;
   MotionDraw *motion_draws;
   uint32_t motion_count, motion_capacity;
-  SDL_GPUGraphicsPipeline *taa_pipeline, *taa_composite_pipeline;
+  SDL_GPUGraphicsPipeline *taa_pipeline, *taa_composite_pipeline, *taau_pipeline, *taau_composite_pipeline;
   SDL_GPUTexture *history[2];
   uint32_t history_w[2], history_h[2], history_camera;
   SDL_GPUTexture *reactive;
@@ -1154,6 +1154,10 @@ void parts_and_patterns_gpu_shutdown(void) {
   g_gpu.taa_pipeline = NULL;
   if (g_gpu.taa_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_composite_pipeline);
   g_gpu.taa_composite_pipeline = NULL;
+  if (g_gpu.taau_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taau_pipeline);
+  g_gpu.taau_pipeline = NULL;
+  if (g_gpu.taau_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taau_composite_pipeline);
+  g_gpu.taau_composite_pipeline = NULL;
   release_temporal_targets(false, false, false);
   if (g_gpu.motion_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.motion_pipeline);
   g_gpu.motion_pipeline = NULL;
@@ -2152,15 +2156,16 @@ static bool render_motion(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *ca
   return true;
 }
 
-static SDL_GPUGraphicsPipeline *create_taa_composite_pipeline(void) {
+static SDL_GPUGraphicsPipeline *create_taa_composite_pipeline(bool upscaling) {
   SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
-  ShaderVariants fs_var = PP_TAA_COMPOSITE_FS;
+  const ShaderVariants *base = upscaling ? &PP_TAAU_COMPOSITE_FS : &PP_TAA_COMPOSITE_FS;
+  ShaderVariants fs_var = *base;
   if (g_gpu.fp16) {
-    fs_var.spv = PP_TAA_COMPOSITE_FP16_SPV;
-    fs_var.spv_len = sizeof(PP_TAA_COMPOSITE_FP16_SPV);
+    fs_var.spv = upscaling ? PP_TAAU_COMPOSITE_FP16_SPV : PP_TAA_COMPOSITE_FP16_SPV;
+    fs_var.spv_len = upscaling ? sizeof(PP_TAAU_COMPOSITE_FP16_SPV) : sizeof(PP_TAA_COMPOSITE_FP16_SPV);
   }
   SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
-  if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_COMPOSITE_FS, 1, 5);
+  if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, base, 1, 5);
   SDL_GPUGraphicsPipeline *pipe = NULL;
   if (vs && fs) {
     SDL_GPUColorTargetDescription targets[2];
@@ -2189,23 +2194,26 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
                                     SDL_GPUTexture *swap_tex, bool *composited) {
   *composited = false;
   bool fuse = swap_tex != NULL;
-  if (fuse && !g_gpu.taa_composite_pipeline) {
-    g_gpu.taa_composite_pipeline = create_taa_composite_pipeline();
-    if (!g_gpu.taa_composite_pipeline) fuse = false;
+  SDL_GPUGraphicsPipeline **fused_slot = upscaling ? &g_gpu.taau_composite_pipeline : &g_gpu.taa_composite_pipeline;
+  SDL_GPUGraphicsPipeline **plain_slot = upscaling ? &g_gpu.taau_pipeline : &g_gpu.taa_pipeline;
+  if (fuse && !*fused_slot) {
+    *fused_slot = create_taa_composite_pipeline(upscaling);
+    if (!*fused_slot) fuse = false;
   }
-  if (!fuse && !g_gpu.taa_pipeline) {
+  if (!fuse && !*plain_slot) {
     SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
-    ShaderVariants fs_var = PP_TAA_FS;
+    const ShaderVariants *base = upscaling ? &PP_TAAU_FS : &PP_TAA_FS;
+    ShaderVariants fs_var = *base;
     if (g_gpu.fp16) {
-      fs_var.spv = PP_TAA_FP16_SPV;
-      fs_var.spv_len = sizeof(PP_TAA_FP16_SPV);
+      fs_var.spv = upscaling ? PP_TAAU_FP16_SPV : PP_TAA_FP16_SPV;
+      fs_var.spv_len = upscaling ? sizeof(PP_TAAU_FP16_SPV) : sizeof(PP_TAA_FP16_SPV);
     }
     SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
-    if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_TAA_FS, 1, 5);
-    if (vs && fs) g_gpu.taa_pipeline = create_post_pipeline_variant(vs, fs, g_gpu.hdr_format, false);
+    if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, base, 1, 5);
+    if (vs && fs) *plain_slot = create_post_pipeline_variant(vs, fs, g_gpu.hdr_format, false);
     if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
     if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
-    if (!g_gpu.taa_pipeline) return NULL;
+    if (!*plain_slot) return NULL;
   }
   bool reuse = cam->reuse && g_gpu.history[0] && g_gpu.history_camera == cam->camera_id &&
                g_gpu.history_w[0] == w && g_gpu.history_h[0] == h;
@@ -2219,7 +2227,7 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
   SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, targets, fuse ? 2 : 1, NULL);
   if (!pass) return NULL;
   pp_profile_start_pass(cmd, "TAA");
-  SDL_BindGPUGraphicsPipeline(pass, fuse ? g_gpu.taa_composite_pipeline : g_gpu.taa_pipeline);
+  SDL_BindGPUGraphicsPipeline(pass, fuse ? *fused_slot : *plain_slot);
   float uniforms[28];
   memcpy(uniforms, cam->reproject, 16 * sizeof(float));
   uniforms[16] = reuse ? cam->history_weight : 0.0f;
@@ -2229,14 +2237,14 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
   uniforms[20] = vel_mode;
   uniforms[21] = cam->jitter_ndc[0];
   uniforms[22] = cam->jitter_ndc[1];
-  uniforms[23] = upscaling ? 1.0f : 0.0f;
+  uniforms[23] = 0.0f;
   uniforms[24] = cam->post_fx[2];
   uniforms[25] = cam->post_fx[3];
   uniforms[26] = cam->post_fx[4];
   uniforms[27] = 0.0f;
   SDL_PushGPUFragmentUniformData(cmd, 0, uniforms, sizeof(uniforms));
   SDL_GPUTextureSamplerBinding textures[5] = {
-    { g_gpu.hdr_color_tex, g_gpu.clamp_sampler },
+    { g_gpu.hdr_color_tex, upscaling ? g_gpu.clamp_sampler : g_gpu.nearest_sampler },
     { reuse ? g_gpu.history[0] : g_gpu.white_texture, g_gpu.clamp_sampler },
     { vel_mode > 0.5f && g_gpu.velocity ? g_gpu.velocity : g_gpu.white_texture, g_gpu.nearest_sampler },
     { g_gpu.temporal_depth.texture, g_gpu.nearest_sampler },

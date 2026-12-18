@@ -123,9 +123,12 @@ function compileHalfTaa(entry: string, symbol: string) {
   let mapped = 0;
   let glsl = readFileSync(frag, "utf8")
     .replace(/#if defined\(GL_AMD_gpu_shader_half_float\)[\s\S]*?#endif/, "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require")
-    .replace("layout(binding = 0, std140) uniform", "layout(set=3, binding=0, std140) uniform")
-    .replace(/^uniform sampler2D SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler;\n/m, "")
-    .replaceAll("SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler", "SPIRV_Cross_Combinedscenelinear_filter");
+    .replace("layout(binding = 0, std140) uniform", "layout(set=3, binding=0, std140) uniform");
+  if(glsl.includes("SPIRV_Cross_Combinedscenelinear_filter")) {
+    glsl = glsl
+      .replace(/^uniform sampler2D SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler;\n/m, "")
+      .replaceAll("SPIRV_Cross_CombinedsceneSPIRV_Cross_DummySampler", "SPIRV_Cross_Combinedscenelinear_filter");
+  }
   glsl = glsl.split("\n").map(line => {
     const tex = /^uniform sampler2D SPIRV_Cross_Combined(scene|history|velocity|depth|mask)/.exec(line);
     if(tex) {
@@ -186,9 +189,13 @@ for(const name of targets) {
   compileStage(name, "fs");
 }
 compileStage("taa", "fs", "fs_composite", "PP_TAA_COMPOSITE_FS");
+compileStage("taa", "fs", "fs_upscale", "PP_TAAU_FS");
+compileStage("taa", "fs", "fs_upscale_composite", "PP_TAAU_COMPOSITE_FS");
 compileHalfEasu();
 compileHalfRcas();
 compileHalfTaa("fs_main", "PP_TAA_FP16_SPV");
 compileHalfTaa("fs_composite", "PP_TAA_COMPOSITE_FP16_SPV");
+compileHalfTaa("fs_upscale", "PP_TAAU_FP16_SPV");
+compileHalfTaa("fs_upscale_composite", "PP_TAAU_COMPOSITE_FP16_SPV");
 const body = headerParts.join("\n") + "\n";
 writeIfChanged(embedHeaderPath, `/* ${fingerprint} ${Bun.SHA256.hash(body, "hex")} */\n` + body);
