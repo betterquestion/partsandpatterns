@@ -194,12 +194,22 @@ test.skipIf(!hasTools)("compiles shipped game fixtures and assigns distinct Meta
   }
 });
 
-test("selects local shader formats for run and dev and keeps builds portable", () => {
+test("selects shader formats by platform, driver override, and build target", () => {
   expect(shaderTarget("run", "linux", "")).toBe("spirv");
   expect(shaderTarget("dev", "darwin", "")).toBe("msl");
   expect(shaderTarget("run", "win32", "")).toBe("dxil");
   expect(shaderTarget("dev", "win32", "Vulkan")).toBe("spirv");
-  expect(shaderTarget("build", "linux", "vulkan")).toBe("all");
+  expect(shaderTarget("run", "linux", "direct3d12")).toBe("dxil");
+  expect(shaderTarget("build", "linux", "")).toBe("spirv");
+  expect(shaderTarget("build", "linux", "direct3d12")).toBe("spirv");
+  expect(shaderTarget("build", "darwin", "")).toBe("msl");
+  expect(shaderTarget("build", "win32", "")).toBe("dxil");
+  expect(shaderTarget("build", "linux", "", "windows-x64")).toBe("dxil");
+  expect(shaderTarget("build", "linux", "", "windows")).toBe("dxil");
+  expect(shaderTarget("build", "linux", "", "macos-arm64")).toBe("msl");
+  expect(shaderTarget("build", "win32", "", "linux-x64")).toBe("spirv");
+  expect(shaderTarget("build", "linux", "", "all")).toBe("all");
+  expect(() => shaderTarget("build", "linux", "", "bogus")).toThrow(/Unsupported shader build target/);
 });
 
 const hasVulkanTools = ["naga", "glslangValidator", "spirv-cross"].every(tool => Bun.which(tool));

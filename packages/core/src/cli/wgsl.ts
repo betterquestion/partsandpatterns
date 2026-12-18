@@ -2,13 +2,30 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachedShader, shaderFingerprint, shaderKey, shaderTool } from "./shader-cache.ts";
+import { cachedShader, ensureShaderTool, shaderFingerprint, shaderKey, shaderTool } from "./shader-cache.ts";
 import type { Plugin } from "esbuild";
 
-type ShaderTarget = "spirv" | "msl" | "dxil" | "all";
+export type ShaderTarget = "spirv" | "msl" | "dxil" | "all";
 
-export function shaderTarget(command: "dev" | "run" | "build", platform: NodeJS.Platform = process.platform, driver = process.env.SDL_GPU_DRIVER): ShaderTarget {
-  if(command === "build") return "all";
+export function shaderTarget(
+  command: "dev" | "run" | "build",
+  platform: NodeJS.Platform = process.platform,
+  driver = process.env.SDL_GPU_DRIVER,
+  target?: string
+): ShaderTarget {
+  if(command === "build") {
+    if(target) {
+      const normalized = target.toLowerCase();
+      if(normalized === "all") return "all";
+      if(normalized === "windows" || normalized === "win32" || normalized.startsWith("windows-")) return "dxil";
+      if(normalized === "macos" || normalized === "darwin" || normalized.startsWith("macos-")) return "msl";
+      if(normalized === "linux" || normalized.startsWith("linux-")) return "spirv";
+      throw new Error("Unsupported shader build target: " + target);
+    }
+    if(platform === "darwin") return "msl";
+    if(platform === "win32") return "dxil";
+    return "spirv";
+  }
   switch(driver?.toLowerCase()) {
     case "vulkan": return "spirv";
     case "metal": return "msl";
@@ -173,12 +190,22 @@ export function compileGameShader(path: string, target: ShaderTarget = "all") {
 
 export function shaderPlugin(dev: boolean, target: ShaderTarget): Plugin {
   let fingerprint: string | undefined;
+  let toolsReady: Promise<void> | undefined;
   const cache = new Map<string, { hash: string, contents: string }>();
   return {
     name: "partsandpatterns-wgsl",
     setup(build) {
       const directory = join(build.initialOptions.absWorkingDir ?? process.cwd(), ".cache/shaders");
-      build.onLoad({ filter: /\.wgsl$/ }, ({ path }) => {
+      build.onLoad({ filter: /\.wgsl$/ }, async ({ path }) => {
+        if(target === "dxil" || target === "all") {
+          toolsReady ??= ensureShaderTool("dxc").then(() => undefined);
+          try {
+            await toolsReady;
+          } catch (err) {
+            toolsReady = undefined;
+            throw err;
+          }
+        }
         if(target === "all") return { contents: compileGameShader(path, target), loader: "js" };
         fingerprint ??= shaderFingerprint(target);
         const hash = shaderKey(fingerprint, path.endsWith(".compute.wgsl"), readFileSync(path));
