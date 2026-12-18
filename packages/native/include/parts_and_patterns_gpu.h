@@ -13,6 +13,7 @@
 #define PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND  (1u << 1)
 #define PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY  (1u << 2)
 #define PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE     (1u << 3)
+#define PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE     (1u << 4)
 
 #define PARTS_AND_PATTERNS_TONEMAP_NONE     0u
 #define PARTS_AND_PATTERNS_TONEMAP_REINHARD 1u
@@ -31,6 +32,9 @@ bool parts_and_patterns_gpu_end_uploads(bool commit);
 bool parts_and_patterns_gpu_upload_skinned(uint32_t id, const float *v, size_t n, const uint32_t *indices, size_t count, const float *skin);
 bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
     size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length);
+bool parts_and_patterns_gpu_draw_skinned_motion(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length,
+    const float *previous, const float *previous_pose, size_t previous_length);
 bool parts_and_patterns_gpu_upload_mesh(
   uint32_t mesh_id,
   const float *vertices,
@@ -87,6 +91,12 @@ bool parts_and_patterns_gpu_begin_camera(
   size_t lights_float_count
 );
 
+void parts_and_patterns_gpu_set_taa(const float *data);
+void parts_and_patterns_gpu_set_reactive_view(void);
+void parts_and_patterns_gpu_set_temporal_view(bool motion, const float *matrices);
+void parts_and_patterns_gpu_draw_motion_mesh(uint32_t id, const float *model, const float *material,
+  size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *previous);
+void parts_and_patterns_gpu_set_render_scale(float scale, bool fsr1);
 void parts_and_patterns_gpu_set_camera_post_fx(
   float bloom_intensity,
   float bloom_threshold,
@@ -126,6 +136,6 @@ void parts_and_patterns_gpu_draw_ui_quads(
 );
 
 uint32_t parts_and_patterns_gpu_saved_draws(void);
-void parts_and_patterns_gpu_end_frame(void);
+bool parts_and_patterns_gpu_end_frame(void);
 
 #endif /* PARTS_AND_PATTERNS_GPU_H */

@@ -120,10 +120,16 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("collects Vulkan query results aft
     mkdirSync(join(dir, "src"));
     const core = join(root, "packages/core/src");
     const source = [
-      "import { createGame, DefaultFeatures, Startup, system } from " + JSON.stringify(join(core, "index.ts")) + ";",
-      "import { camera3D } from " + JSON.stringify(join(core, "render/index.ts")) + ";",
+      "import { createGame, DefaultFeatures, Startup, Update, system } from " + JSON.stringify(join(core, "index.ts")) + ";",
+      "import { camera3D, Camera3D } from " + JSON.stringify(join(core, "render/index.ts")) + ";",
       "const game = createGame().use(DefaultFeatures);",
-      "game.addSystem(Startup, system({}, () => { game.world.spawn(camera3D({ bloom: {} })); }));",
+      "let camera, frame = 0;",
+      "game.addSystem(Startup, system({}, () => {",
+      "  camera = game.world.spawn(camera3D({ bloom: {}, fxaa: true, upscaling: \"fsr1\" }));",
+      "}));",
+      "game.addSystem(Update, system({}, () => {",
+      "  game.world.get(camera, Camera3D).renderScale = ++frame <= 4 ? 0.73 : 1;",
+      "}));",
       "export default game;"
     ];
     writeFileSync(join(dir, "src/main.ts"), source.join("\n"));
@@ -133,9 +139,9 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("collects Vulkan query results aft
       "--root",
       dir,
       "--width",
-      "320",
+      "321",
       "--height",
-      "240",
+      "241",
       "--profile",
       "--frames",
       "8"
@@ -147,7 +153,12 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("collects Vulkan query results aft
     for(const name of ["HDR", "Bloom extract", "Blur X", "Blur Y", "Composite"]) {
       expect(gpu.some(e => e.name === "GPU " + name + " (ms)" && (e.args?.ms ?? 0) > 0)).toBe(true);
     }
-    expect(gpu.at(-1)?.ts).toBe(trace.traceEvents.filter(e => e.cat === "frame").at(-1)?.ts);
+    const frames = trace.traceEvents.filter(e => e.cat === "frame");
+    const scaled = frames.slice(0, 4).map(frame => frame.ts);
+    for(const pass of ["EASU", "RCAS"]) {
+      expect(gpu.filter(e => e.name === "GPU " + pass + " (ms)").map(e => e.ts)).toEqual(scaled);
+    }
+    expect(gpu.at(-1)?.ts).toBe(frames.at(-1)?.ts);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

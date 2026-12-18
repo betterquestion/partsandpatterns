@@ -31,6 +31,7 @@ function createFixtureRepo(options: { includeLicense?: boolean } = {}): {
   cpSync(join(repoRoot, "scripts/pack-linux.ts"), join(dir, "scripts/pack-linux.ts"));
   cpSync(join(repoRoot, "packages/core/package.json"), join(dir, "packages/core/package.json"));
   cpSync(join(repoRoot, "packages/native/src/index.ts"), join(dir, "packages/native/src/index.ts"));
+  cpSync(join(repoRoot, "packages/native/LICENSE-FSR1.txt"), join(dir, "packages/native/LICENSE-FSR1.txt"));
   if(includeLicense) {
     cpSync(join(repoRoot, "LICENSE"), join(dir, "LICENSE"));
   }
@@ -137,6 +138,7 @@ describe("scripts/pack-linux", () => {
 
       for(const notice of [
         "package/third-party/QuickJS-NG.txt",
+        "package/third-party/FSR1.txt",
         "package/third-party/SDL3.txt",
         "package/third-party/SDL_image.txt",
         "package/third-party/cgltf.txt",

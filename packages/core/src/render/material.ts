@@ -8,6 +8,7 @@ export type AlphaMode = "opaque" | "mask" | "blend" | "additive";
 
 export interface StandardMaterialData {
   custom?: CustomMaterialOptions,
+  reactive?: boolean,
   baseColor: Color,
   emissive: Color,
   metallic: number,
@@ -26,6 +27,7 @@ export interface StandardMaterialData {
 }
 
 export interface StandardMaterialOptions {
+  readonly reactive?: boolean,
   readonly baseColor?: Color,
   readonly emissive?: Color,
   readonly metallic?: number,
@@ -51,6 +53,14 @@ export function isTransparent(mode: AlphaMode) {
 
 export function CustomMaterial(options: CustomMaterialOptions): StandardMaterialData {
   const material = StandardMaterial({ alphaMode: options.blend === "alpha" ? "blend" : options.blend ?? "opaque", doubleSided: options.cull === "none" });
+  if(options.motion && options.motion !== "off") {
+    if(isTransparent(material.alphaMode) || options.depthTest === false || options.depthWrite === false) {
+      throw new RangeError("Custom motion requires an opaque depth-tested depth writer");
+    }
+    if(options.motion === "rigid" && (options.instanceCount ?? 1) !== 1) {
+      throw new RangeError("Custom instances require a motion shader");
+    }
+  }
   material.custom = options;
   const count = options.instanceCount ?? 1;
   if(!Number.isInteger(count) || count < 1 || count > 0xffffffff) {
@@ -61,6 +71,7 @@ export function CustomMaterial(options: CustomMaterialOptions): StandardMaterial
 
 export function StandardMaterial(options: StandardMaterialOptions = {}): StandardMaterialData {
   return {
+    ...(options.reactive ? { reactive: true } : {}),
     baseColor: options.baseColor ? options.baseColor.clone() : Color.white(),
     emissive: options.emissive ? options.emissive.clone() : Color.black(),
     metallic: options.metallic ?? 0.0,

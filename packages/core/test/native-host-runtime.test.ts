@@ -846,7 +846,10 @@ const game = createGame({ mode: "release" })
     plat.setTextInputEnabled?.(true);
   }))
   .addSystem(Update, system({ kb: Keyboard, ms: Mouse, txt: TextInput }, ({ kb, ms, txt }) => {
-    if(kb.shift) sawShift = true;
+    if(kb.shift && !sawShift) {
+      sawShift = true;
+      console.log("shift-held");
+    }
     if(ms.justPressed("left")) sawClick = true;
     if(ms.wheelY !== 0 || ms.wheelX !== 0) sawWheel = true;
     if(txt.text.length > 0) collectedText += txt.text;
@@ -919,6 +922,12 @@ sleep 0.05
 xdotool mouseup 1
 xdotool click 4
 xdotool keydown Shift_L
+# The window may appear before the first rendered frame. Hold Shift until
+# the application has sampled it, including during cold GPU initialization.
+for i in $(seq 1 60); do
+  if grep -qx shift-held "${outJson}"; then break; fi
+  sleep 0.05
+done
 xdotool key a
 xdotool keyup Shift_L
 xdotool windowsize "$WIN_ID" 800 520
@@ -964,7 +973,7 @@ wait $APP_PID
           throw new Error(`X11 SDL3 event test failed:\n${proc.stderr.toString("utf8")}`);
         }
 
-        const out = JSON.parse(readFileSync(outJson, "utf8").trim()) as {
+        const out = JSON.parse(readFileSync(outJson, "utf8").trim().split("\n").at(-1)!) as {
           windowing: { width: number, height: number, focused: boolean },
           presentation: { logicalWidth: number, logicalHeight: number, pixelWidth: number, pixelHeight: number, dpiScale: number },
           sawShift: boolean,

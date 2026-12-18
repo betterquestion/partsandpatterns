@@ -4,6 +4,9 @@
 #include "gpu_capture.h"
 #include "gpu_programs.h"
 
+#ifdef PP_VULKAN_FP16
+#include <vulkan/vulkan_core.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,17 +41,31 @@ typedef struct PendingMeshDraw {
   float material[PARTS_AND_PATTERNS_GPU_MATERIAL_FLOATS];
 } PendingMeshDraw;
 
+typedef struct MotionDraw {
+  uint32_t index;
+  float previous[16];
+} MotionDraw;
+
 typedef struct PendingCameraPass {
+  enum { VIEW_SCENE, VIEW_DEPTH, VIEW_MOTION, VIEW_REACTIVE } view;
+  float stable_matrices[32];
+  float reproject[16];
+  float jitter_ndc[2];
+  bool taa, reuse;
+  uint32_t camera_id;
+  float history_weight, sharpness;
   GpuTexSlot *target;
   bool clear_color_target;
   bool has_shadow_casters, msaa;
   float clear_color[4];
-  float frame[8]; // camera position.xyz, time, viewport.xy, inverse viewport.xy
+  float frame[12]; // camera position.xyz, time, viewport.xy, inverse viewport.xy, jitter.xy (px), jitter_ndc.xy
   float vs_uniform[36]; // view_proj (16) + light_view_proj (16) + camera_pos (4)
   float fs_lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS];
   // [0]=bloom_intensity, [1]=bloom_threshold, [2]=exposure, [3]=saturation, [4]=tonemap_mode
   float post_fx[5];
   bool fxaa;
+  float render_scale;
+  bool fsr1;
   uint32_t draw_start;
   uint32_t draw_count;
 } PendingCameraPass;
@@ -58,6 +75,19 @@ typedef struct PendingUiBatch {
   uint32_t vertex_offset;
   uint32_t vertex_count;
 } PendingUiBatch;
+
+typedef struct DepthTarget {
+  SDL_GPUTexture *texture;
+  uint32_t width, height;
+} DepthTarget;
+
+typedef struct TaaHistory {
+  uint32_t camera_id;
+  uint32_t target_id;
+  SDL_GPUTexture *color[2];
+  uint32_t w[2], h[2];
+  bool used;
+} TaaHistory;
 
 typedef struct GpuState {
   SDL_Window *window;
@@ -80,11 +110,25 @@ typedef struct GpuState {
   SDL_GPUGraphicsPipeline *shadow_pipeline;
   SDL_GPUGraphicsPipeline *shadow_pipeline_double;
   SDL_GPUGraphicsPipeline *ui_pipeline;
+  SDL_GPUGraphicsPipeline *easu, *rcas, *rcas_overlay;
   SDL_GPUGraphicsPipeline *post_hdr_pipeline;
+  SDL_GPUGraphicsPipeline *post_sdr_pipeline;
   SDL_GPUGraphicsPipeline *post_composite_pipeline;
   SDL_GPUGraphicsPipeline *post_composite_overlay_pipeline;
 
-  SDL_GPUTexture *depth_texture;
+  DepthTarget window_depth, scaled_depth, temporal_depth;
+  MotionDraw *motion_draws;
+  uint32_t motion_count, motion_capacity;
+  SDL_GPUGraphicsPipeline *taa_pipeline, *taa_composite_pipeline, *taa_target_pipeline;
+  SDL_GPUGraphicsPipeline *taau_pipeline, *taau_composite_pipeline;
+  TaaHistory history[MAX_FRAME_CAMERAS];
+  SDL_GPUTexture *reactive;
+  uint32_t reactive_w, reactive_h;
+  SDL_GPUTextureFormat reactive_format;
+  SDL_GPUTexture *velocity;
+  uint32_t velocity_w, velocity_h;
+  SDL_GPUTextureFormat velocity_format;
+  SDL_GPUGraphicsPipeline *motion_pipeline, *motion_pipeline_rg16, *inspect_pipeline, *reactive_opaque, *reactive_pbr[6];
   SDL_GPUTexture *white_texture;
   SDL_GPUSampler *repeat_sampler;
   SDL_GPUSampler *clamp_sampler;
@@ -93,16 +137,17 @@ typedef struct GpuState {
   SDL_GPUShaderFormat shader_format;
   SDL_GPUTexture *shadow_depth_tex;
   SDL_GPUTexture *hdr_color_tex;
+  bool fp16;
+  SDL_GPUTexture *fsr_input, *fsr_output;
+  uint32_t fsr_w, fsr_h, fsr_out_w, fsr_out_h;
   SDL_GPUTexture *ms_color, *ms_depth;
   uint32_t ms_width, ms_height;
-  SDL_GPUGraphicsPipeline *ms_pbr[4], *ms_gizmo;
+  SDL_GPUGraphicsPipeline *ms_pbr[4], *ms_gizmo, *hdr_gizmo;
   bool supports_msaa;
   SDL_GPUTexture *bloom_tex_a;
   SDL_GPUTexture *bloom_tex_b;
   SDL_GPUTextureFormat depth_format;
   SDL_GPUTextureFormat hdr_format;
-  uint32_t depth_w;
-  uint32_t depth_h;
   uint32_t post_w;
   uint32_t post_h;
 
@@ -138,7 +183,7 @@ typedef struct GpuState {
   PendingMeshDraw *draws;
   uint32_t draw_capacity, saved_draws;
   float *joint_data;
-  uint32_t joint_bytes, joint_capacity, palette_capacity;
+  uint32_t joint_bytes, history_bytes, joint_capacity, palette_capacity;
   SDL_GPUBuffer *palette;
   SDL_GPUBuffer *instances;
   SDL_GPUTransferBuffer *instance_upload;
@@ -294,7 +339,7 @@ static SDL_GPUShader *create_shader(
   info.stage = stage;
   info.num_uniform_buffers = num_uniform_buffers;
   info.num_samplers = num_samplers;
-  if (variants == &PP_PBR_VS || variants == &PP_SHADOW_VS) info.num_storage_buffers = 2;
+  if (variants == &PP_PBR_VS || variants == &PP_SHADOW_VS || variants == &PP_MOTION_VS) info.num_storage_buffers = 2;
   return SDL_CreateGPUShader(g_gpu.device, &info);
 }
 
@@ -316,7 +361,7 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
   SDL_GPUTextureFormat color_fmt,
   bool alpha_blend,
   bool double_sided,
-  uint32_t state, bool msaa
+  uint32_t state, bool msaa, bool equal_depth
 ) {
   SDL_GPUVertexBufferDescription pbr_vb_desc[2];
   SDL_GPUVertexAttribute pbr_attrs[10];
@@ -353,6 +398,7 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
   info.depth_stencil_state.enable_depth_test = !(state & 8u) || (state & 16u);
   info.depth_stencil_state.enable_depth_write = (state & 16u) != 0;
   info.depth_stencil_state.compare_op = (state & 8u) ? SDL_GPU_COMPAREOP_ALWAYS : SDL_GPU_COMPAREOP_LESS;
+  if (equal_depth) info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_EQUAL;
   info.target_info.color_target_descriptions = &color_target;
   info.target_info.num_color_targets = 1;
   info.target_info.depth_stencil_format = g_gpu.depth_format;
@@ -364,15 +410,15 @@ static SDL_GPUGraphicsPipeline *mesh_pipeline(
 static SDL_GPUGraphicsPipeline *create_pbr_pipeline_variant(
   SDL_GPUShader *vs, SDL_GPUShader *fs, SDL_GPUTextureFormat fmt, bool blend, bool two_sided
 ) {
-  return mesh_pipeline(vs, fs, fmt, blend, two_sided, blend ? 0u : 16u, false);
+  return mesh_pipeline(vs, fs, fmt, blend, two_sided, blend ? 0u : 16u, false, false);
 }
 
 SDL_GPUDevice *pp_gpu_device(void) { return g_gpu.device; }
 SDL_GPUShaderFormat pp_gpu_format(void) { return g_gpu.shader_format; }
 
-SDL_GPUGraphicsPipeline *pp_gpu_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs, bool hdr, uint32_t flags, bool msaa) {
+SDL_GPUGraphicsPipeline *pp_gpu_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs, bool hdr, uint32_t flags, bool msaa, bool equal) {
   SDL_GPUTextureFormat fmt = hdr ? g_gpu.hdr_format : SDL_GetGPUSwapchainTextureFormat(g_gpu.device, g_gpu.window);
-  return mesh_pipeline(vs, fs, fmt, flags & 1u, flags & 2u, flags, msaa);
+  return mesh_pipeline(vs, fs, fmt, flags & 1u, flags & 2u, flags, msaa, equal);
 }
 
 SDL_GPUTextureSamplerBinding pp_gpu_sampler(uint32_t id, bool nearest, bool clamp) {
@@ -395,20 +441,33 @@ static bool reserve_draw(void) {
   return true;
 }
 
-bool pp_queue_draw(PPDraw *draw, const float *model) {
-  if (!g_gpu.frame_active || !g_gpu.camera_count || !reserve_draw()) return false;
+static void queue_motion(uint32_t index, const float *previous);
+
+bool pp_queue_draw(PPDraw *draw, const float *model, const float *previous) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count) return false;
   PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count-1];
   if (draw->slots[1] > 4) return false;
   for (unsigned i = 0; cam->target && i < draw->slots[1]; i++) {
     if (cam->target->tex_id == draw->slots[9+i]) return false;
   }
+  if (draw->slots[7] & PP_CUSTOM_MOTION) {
+    if (cam->view != VIEW_MOTION || !cam->draw_count || (draw->slots[7] & ~(PP_CUSTOM_MOTION | 2u | 4u))) return false;
+    PPDraw *scene = g_gpu.draws[g_gpu.draw_count - 1].custom;
+    if (!scene || scene->motion || !(scene->slots[7] & 16u) || (scene->slots[7] & 9u) ||
+        scene->slots[6] != draw->slots[6] || scene->slots[8] != draw->slots[8]) return false;
+    scene->motion = draw;
+    return true;
+  }
   GpuMeshSlot *mesh = find_mesh_slot(draw->slots[6], false);
-  if (!mesh) return false;
+  if (!mesh || !reserve_draw()) return false;
   PendingMeshDraw *d = &g_gpu.draws[g_gpu.draw_count++];
   memset(d, 0, sizeof(*d));
   d->custom = draw;
   d->mesh_slot = mesh;
   d->mesh_id = draw->slots[6];
+  if (previous && cam->view == VIEW_MOTION && draw->slots[8] == 1 && (draw->slots[7] & (1u | 8u | 16u)) == 16u) {
+    queue_motion(g_gpu.draw_count - 1, previous);
+  }
   memcpy(d->model, model, sizeof(d->model));
   cam->draw_count++;
   return true;
@@ -416,6 +475,7 @@ bool pp_queue_draw(PPDraw *draw, const float *model) {
 
 static void clear_custom_draws(void) {
   for (unsigned i = 0; i < g_gpu.draw_count; i++) {
+    if (g_gpu.draws[i].custom) free(g_gpu.draws[i].custom->motion);
     free(g_gpu.draws[i].custom);
     g_gpu.draws[i].custom = NULL;
   }
@@ -490,9 +550,9 @@ static bool attach_msaa(uint32_t width, uint32_t height, SDL_GPUColorTargetInfo 
   return true;
 }
 
-static bool ensure_depth_texture(uint32_t w, uint32_t h) {
+static bool ensure_depth_texture(DepthTarget *depth, uint32_t w, uint32_t h) {
   if (w == 0 || h == 0) return false;
-  if (g_gpu.depth_texture && g_gpu.depth_w == w && g_gpu.depth_h == h) {
+  if (depth->texture && depth->width == w && depth->height == h) {
     return true;
   }
   SDL_GPUTextureCreateInfo info;
@@ -500,18 +560,36 @@ static bool ensure_depth_texture(uint32_t w, uint32_t h) {
   info.type = SDL_GPU_TEXTURETYPE_2D;
   info.format = g_gpu.depth_format;
   info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+  if (depth == &g_gpu.temporal_depth) info.usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
   info.width = w;
   info.height = h;
   info.layer_count_or_depth = 1;
   info.num_levels = 1;
   SDL_GPUTexture *new_depth = SDL_CreateGPUTexture(g_gpu.device, &info);
   if (!new_depth) return false;
-  if (g_gpu.depth_texture) {
-    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
+  if (depth->texture) {
+    SDL_ReleaseGPUTexture(g_gpu.device, depth->texture);
   }
-  g_gpu.depth_texture = new_depth;
-  g_gpu.depth_w = w;
-  g_gpu.depth_h = h;
+  depth->texture = new_depth;
+  depth->width = w;
+  depth->height = h;
+  return true;
+}
+
+static bool ensure_sampled_color(SDL_GPUTexture **texture, uint32_t *w, uint32_t *h,
+                               uint32_t width, uint32_t height, SDL_GPUTextureFormat format) {
+  if (*texture && *w == width && *h == height) return true;
+  SDL_GPUTextureCreateInfo info = {
+    .type = SDL_GPU_TEXTURETYPE_2D, .format = format,
+    .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+    .width = width, .height = height, .layer_count_or_depth = 1, .num_levels = 1
+  };
+  SDL_GPUTexture *next = SDL_CreateGPUTexture(g_gpu.device, &info);
+  if (!next) return false;
+  if (*texture) SDL_ReleaseGPUTexture(g_gpu.device, *texture);
+  *texture = next;
+  *w = width;
+  *h = height;
   return true;
 }
 
@@ -679,6 +757,37 @@ static void unpack_lights_uniform(
   }
 }
 
+static SDL_GPUGraphicsPipeline *create_easu_pipeline(SDL_GPUShader *vs, const ShaderVariants *variant) {
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, variant, 0, 1);
+  if (!fs) return NULL;
+  SDL_GPUGraphicsPipeline *pipeline = create_post_pipeline_variant(vs, fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
+  SDL_ReleaseGPUShader(g_gpu.device, fs);
+  return pipeline;
+}
+
+#ifdef PP_VULKAN_FP16
+static SDL_GPUDevice *try_fp16_device(bool debug_mode) {
+  const char *driver = SDL_GetHint(SDL_HINT_GPU_DRIVER);
+  if ((driver && *driver && SDL_strcasecmp(driver, "vulkan") != 0) ||
+      !SDL_GetHintBoolean("PP_GPU_FP16", true)) return NULL;
+
+  VkPhysicalDeviceVulkan12Features features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .shaderFloat16 = VK_TRUE
+  };
+  SDL_GPUVulkanOptions options = { .vulkan_api_version = VK_API_VERSION_1_2, .feature_list = &features };
+  SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_GPUDevice *device = NULL;
+  if (props && SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan") &&
+      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug_mode) &&
+      SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true) &&
+      SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &options)) {
+    device = SDL_CreateGPUDeviceWithProperties(props);
+  }
+  SDL_DestroyProperties(props);
+  return device;
+}
+#endif
+
 bool parts_and_patterns_gpu_init(SDL_Window *window) {
   memset(&g_gpu, 0, sizeof(g_gpu));
   if (!window) return false;
@@ -688,13 +797,22 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
 #else
   bool debug_mode = true;
 #endif
-  SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL, debug_mode, NULL);
-  if (!device) {
-    return false;
-  }
-  if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+  SDL_GPUDevice *device = NULL;
+#ifdef PP_VULKAN_FP16
+  device = try_fp16_device(debug_mode);
+  if (device && !SDL_ClaimWindowForGPUDevice(device, window)) {
     SDL_DestroyGPUDevice(device);
-    return false;
+    device = NULL;
+  }
+#endif
+  const bool fp16 = device != NULL;
+  if (!device) {
+    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL, debug_mode, NULL);
+    if (!device) return false;
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+      SDL_DestroyGPUDevice(device);
+      return false;
+    }
   }
 
   g_gpu.window = window;
@@ -765,14 +883,14 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
     && SDL_GPUTextureSupportsSampleCount(device, g_gpu.depth_format, SDL_GPU_SAMPLECOUNT_4);
   for (unsigned i = 0; g_gpu.supports_msaa && i < 4; i++) {
     bool blend = i & 2u;
-    g_gpu.ms_pbr[i] = mesh_pipeline(pbr_vs, pbr_fs, g_gpu.hdr_format, blend, i & 1u, blend ? 0u : 16u, true);
+    g_gpu.ms_pbr[i] = mesh_pipeline(pbr_vs, pbr_fs, g_gpu.hdr_format, blend, i & 1u, blend ? 0u : 16u, true, false);
     if (!g_gpu.ms_pbr[i]) g_gpu.supports_msaa = false;
   }
   for (unsigned target = 0; target < 3; target++) {
     if (target == 2 && !g_gpu.supports_msaa) break;
     for (unsigned side = 0; side < 2; side++) {
       g_gpu.additive[target][side] = mesh_pipeline(pbr_vs, pbr_fs, target ? g_gpu.hdr_format : swap_fmt,
-        true, side != 0, 32u, target == 2);
+        true, side != 0, 32u, target == 2, false);
       if (target == 2 && !g_gpu.additive[target][side]) g_gpu.supports_msaa = false;
     }
   }
@@ -789,7 +907,32 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   SDL_GPUShader *post_vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
   SDL_GPUShader *post_fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_POST_FS, 1, 2);
   if (post_vs && post_fs) {
+    g_gpu.fp16 = fp16;
+    if (fp16) {
+      ShaderVariants variant = PP_EASU_FS;
+      variant.spv = PP_EASU_FP16_SPV;
+      variant.spv_len = sizeof(PP_EASU_FP16_SPV);
+      g_gpu.easu = create_easu_pipeline(post_vs, &variant);
+    }
+    const bool half_filter = g_gpu.easu != NULL;
+    if (!half_filter) g_gpu.easu = create_easu_pipeline(post_vs, &PP_EASU_FS);
+    if (getenv("PP_GPU_DIAGNOSTICS")) {
+      fprintf(stderr, "EASU precision: %s\n", half_filter ? "FP16" : g_gpu.easu ? "FP32" : "unavailable");
+    }
+    ShaderVariants rcas_var = PP_RCAS_FS;
+    if (fp16) {
+      rcas_var.spv = PP_RCAS_FP16_SPV;
+      rcas_var.spv_len = sizeof(PP_RCAS_FP16_SPV);
+    }
+    SDL_GPUShader *rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &rcas_var, 0, 1);
+    if (!rcas && fp16) rcas = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_RCAS_FS, 0, 1);
+    if (rcas) {
+      g_gpu.rcas = create_post_pipeline_variant(post_vs, rcas, swap_fmt, false);
+      g_gpu.rcas_overlay = create_post_pipeline_variant(post_vs, rcas, swap_fmt, true);
+      SDL_ReleaseGPUShader(device, rcas);
+    }
     g_gpu.post_hdr_pipeline = create_post_pipeline_variant(post_vs, post_fs, g_gpu.hdr_format, false);
+    g_gpu.post_sdr_pipeline = create_post_pipeline_variant(post_vs, post_fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
     g_gpu.post_composite_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, false);
     g_gpu.post_composite_overlay_pipeline = create_post_pipeline_variant(post_vs, post_fs, swap_fmt, true);
   }
@@ -849,10 +992,11 @@ bool parts_and_patterns_gpu_init(SDL_Window *window) {
   giz_pipe_info.target_info.has_depth_stencil_target = true;
 
   g_gpu.gizmo_pipeline = SDL_CreateGPUGraphicsPipeline(device, &giz_pipe_info);
+  SDL_GPUColorTargetDescription giz_hdr = blend_color_target;
+  giz_hdr.format = g_gpu.hdr_format;
+  giz_pipe_info.target_info.color_target_descriptions = &giz_hdr;
+  g_gpu.hdr_gizmo = SDL_CreateGPUGraphicsPipeline(device, &giz_pipe_info);
   if (g_gpu.supports_msaa) {
-    SDL_GPUColorTargetDescription target = blend_color_target;
-    target.format = g_gpu.hdr_format;
-    giz_pipe_info.target_info.color_target_descriptions = &target;
     giz_pipe_info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_4;
     g_gpu.ms_gizmo = SDL_CreateGPUGraphicsPipeline(device, &giz_pipe_info);
   }
@@ -987,7 +1131,65 @@ SDL_Surface *parts_and_patterns_gpu_read_capture(void) {
   return pp_read_capture(&g_gpu.capture, g_gpu.device);
 }
 
+static void release_temporal_targets(bool keep_depth, bool keep_motion, bool keep_reactive) {
+  if (!keep_reactive && g_gpu.reactive) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.reactive);
+    g_gpu.reactive = NULL;
+  }
+  if (!keep_depth && g_gpu.temporal_depth.texture) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.temporal_depth.texture);
+    g_gpu.temporal_depth = (DepthTarget){0};
+  }
+  if (!keep_motion) {
+    if (g_gpu.velocity) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.velocity);
+    g_gpu.velocity = NULL;
+    free(g_gpu.motion_draws);
+    g_gpu.motion_draws = NULL;
+    g_gpu.motion_count = g_gpu.motion_capacity = 0;
+  }
+}
+
+static void release_history_slot(TaaHistory *slot) {
+  for (int i = 0; i < 2; i++) {
+    if (slot->color[i]) SDL_ReleaseGPUTexture(g_gpu.device, slot->color[i]);
+    slot->color[i] = NULL;
+    slot->w[i] = slot->h[i] = 0;
+  }
+  slot->camera_id = slot->target_id = 0;
+  slot->used = false;
+}
+
+static void release_unused_history(bool keep_used) {
+  for (uint32_t i = 0; i < MAX_FRAME_CAMERAS; i++) {
+    if (!keep_used || !g_gpu.history[i].used) release_history_slot(&g_gpu.history[i]);
+  }
+}
+
 void parts_and_patterns_gpu_shutdown(void) {
+  release_unused_history(false);
+  if (g_gpu.taa_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_pipeline);
+  g_gpu.taa_pipeline = NULL;
+  if (g_gpu.taa_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_composite_pipeline);
+  g_gpu.taa_composite_pipeline = NULL;
+  if (g_gpu.taa_target_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_target_pipeline);
+  g_gpu.taa_target_pipeline = NULL;
+  if (g_gpu.taau_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taau_pipeline);
+  g_gpu.taau_pipeline = NULL;
+  if (g_gpu.taau_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taau_composite_pipeline);
+  g_gpu.taau_composite_pipeline = NULL;
+  release_temporal_targets(false, false, false);
+  if (g_gpu.motion_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.motion_pipeline);
+  g_gpu.motion_pipeline = NULL;
+  if (g_gpu.motion_pipeline_rg16) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.motion_pipeline_rg16);
+  g_gpu.motion_pipeline_rg16 = NULL;
+  if (g_gpu.inspect_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.inspect_pipeline);
+  g_gpu.inspect_pipeline = NULL;
+  if (g_gpu.reactive_opaque) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_opaque);
+  g_gpu.reactive_opaque = NULL;
+  for (unsigned i = 0; i < 6; i++) {
+    if (g_gpu.reactive_pbr[i]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_pbr[i]);
+    g_gpu.reactive_pbr[i] = NULL;
+  }
   if (g_gpu.capture.texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.capture.texture);
   clear_custom_draws();
   free(g_gpu.joint_data);
@@ -1031,7 +1233,10 @@ void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.gizmo_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.gizmo_buf);
   if (g_gpu.ui_buf) SDL_ReleaseGPUBuffer(g_gpu.device, g_gpu.ui_buf);
   if (g_gpu.white_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.white_texture);
-  if (g_gpu.depth_texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.depth_texture);
+  if (g_gpu.fsr_input) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.fsr_input);
+  if (g_gpu.fsr_output) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.fsr_output);
+  if (g_gpu.scaled_depth.texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.scaled_depth.texture);
+  if (g_gpu.window_depth.texture) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.window_depth.texture);
   if (g_gpu.repeat_sampler) SDL_ReleaseGPUSampler(g_gpu.device, g_gpu.repeat_sampler);
   if (g_gpu.clamp_sampler) SDL_ReleaseGPUSampler(g_gpu.device, g_gpu.clamp_sampler);
   if (g_gpu.nearest_sampler) SDL_ReleaseGPUSampler(g_gpu.device, g_gpu.nearest_sampler);
@@ -1055,7 +1260,11 @@ void parts_and_patterns_gpu_shutdown(void) {
   if (g_gpu.pbr_hdr_opaque_double) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_hdr_opaque_double);
   if (g_gpu.pbr_hdr_blend_cull) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_hdr_blend_cull);
   if (g_gpu.pbr_hdr_blend_double) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.pbr_hdr_blend_double);
+  if (g_gpu.easu) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.easu);
+  if (g_gpu.rcas) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.rcas);
+  if (g_gpu.rcas_overlay) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.rcas_overlay);
   if (g_gpu.post_hdr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_hdr_pipeline);
+  if (g_gpu.post_sdr_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_sdr_pipeline);
   if (g_gpu.post_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_composite_pipeline);
   if (g_gpu.post_composite_overlay_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.post_composite_overlay_pipeline);
   if (g_gpu.ms_color) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.ms_color);
@@ -1063,6 +1272,7 @@ void parts_and_patterns_gpu_shutdown(void) {
   for (unsigned i = 0; i < 4; i++) {
     if (g_gpu.ms_pbr[i]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.ms_pbr[i]);
   }
+  if (g_gpu.hdr_gizmo) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.hdr_gizmo);
   if (g_gpu.ms_gizmo) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.ms_gizmo);
   if (g_gpu.gizmo_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.gizmo_pipeline);
   if (g_gpu.ui_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.ui_pipeline);
@@ -1266,6 +1476,7 @@ static bool push_camera_pass(
   }
   unsigned tiles = (unsigned)lighting[SHADOW_COUNT];
   lighting[SHADOW_GRID] = tiles <= 1 ? 1 : tiles <= 4 ? 2 : tiles <= 9 ? 3 : 4;
+  cam->render_scale = 1.0f;
   cam->post_fx[0] = 0.0f;
   cam->post_fx[1] = 1.0f;
   cam->post_fx[2] = cam->fs_lights[12];
@@ -1294,7 +1505,8 @@ bool parts_and_patterns_gpu_begin_frame_lights(
   g_gpu.frame_active = true;
   g_gpu.camera_count = 0;
   g_gpu.draw_count = 0;
-  g_gpu.joint_bytes = 0;
+  g_gpu.motion_count = 0;
+  g_gpu.joint_bytes = g_gpu.history_bytes = 0;
   g_gpu.pending_gizmo_floats = 0;
   g_gpu.pending_ui_floats = 0;
   g_gpu.ui_batch_count = 0;
@@ -1353,6 +1565,71 @@ bool parts_and_patterns_gpu_begin_camera(
     lights,
     lights_float_count
   );
+}
+
+void parts_and_patterns_gpu_set_reactive_view(void) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count) return;
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  cam->view = VIEW_REACTIVE;
+}
+
+void parts_and_patterns_gpu_set_temporal_view(bool motion, const float *matrices) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count || !matrices) return;
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  cam->view = motion ? VIEW_MOTION : VIEW_DEPTH;
+  memcpy(cam->stable_matrices, matrices, sizeof(cam->stable_matrices));
+}
+
+void parts_and_patterns_gpu_set_taa(const float *data) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count || !data) return;
+  parts_and_patterns_gpu_set_temporal_view(true, data);
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  cam->taa = true;
+  memcpy(&cam->camera_id, data + 32, sizeof(uint32_t));
+  cam->reuse = data[33] > 0;
+  cam->history_weight = data[34] >= 0 && data[34] < 1 ? data[34] : 0.875f;
+  cam->sharpness = data[35] >= 0 && data[35] <= 1 ? data[35] : 0;
+  memcpy(cam->reproject, data + 36, sizeof(cam->reproject));
+  cam->jitter_ndc[0] = data[52];
+  cam->jitter_ndc[1] = data[53];
+}
+
+// Keep previous transforms out of the normal instance stream. Use draw indices
+// because the pending draw array can move while queuing subsequent meshes.
+void parts_and_patterns_gpu_draw_motion_mesh(uint32_t id, const float *model, const float *material,
+  size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *previous) {
+  uint32_t index = g_gpu.draw_count;
+  parts_and_patterns_gpu_draw_mesh_ex(id, model, material, floats, tex, cast, flags);
+  if (index == g_gpu.draw_count || !previous || g_gpu.cameras[g_gpu.camera_count-1].view != VIEW_MOTION ||
+      (flags & (PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND | PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY))) return;
+  queue_motion(index, previous);
+}
+
+static void queue_motion(uint32_t index, const float *previous) {
+  if (g_gpu.motion_count == g_gpu.motion_capacity) {
+    uint32_t cap, bytes;
+    if (!checked_grow_u32(g_gpu.motion_capacity, 64, g_gpu.motion_count + 1, &cap) ||
+        !checked_mul_size_to_u32(cap, sizeof(MotionDraw), &bytes)) return;
+    MotionDraw *next = realloc(g_gpu.motion_draws, bytes);
+    if (!next) return;
+    g_gpu.motion_draws = next;
+    g_gpu.motion_capacity = cap;
+  }
+  MotionDraw *draw = &g_gpu.motion_draws[g_gpu.motion_count++];
+  draw->index = index;
+  memcpy(draw->previous, previous, sizeof(draw->previous));
+}
+
+void parts_and_patterns_gpu_set_render_scale(float scale, bool fsr1) {
+  if (!g_gpu.frame_active || !g_gpu.camera_count) return;
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  cam->fsr1 = fsr1;
+  cam->render_scale = scale > 0 && scale <= 1 ? scale : 1.0f;
+}
+
+static uint32_t scene_extent(uint32_t output, float scale) {
+  uint32_t pixels = (uint32_t)(output * (double)scale + 0.5);
+  return pixels ? pixels : 1;
 }
 
 void parts_and_patterns_gpu_set_camera_post_fx(
@@ -1420,14 +1697,20 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   }
 }
 
-// Copy borrowed QuickJS pose data before returning. Offsets are exact float
-// integers within the 64 MiB palette limit, including multi-camera repeats.
-bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
-    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length) {
+// Prior poses immediately follow their current pose. Budget them separately
+// so a motion pass cannot consume the 64 MiB reserved for current animation.
+bool parts_and_patterns_gpu_draw_skinned_motion(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length,
+    const float *previous, const float *previous_pose, size_t previous_length) {
   uint32_t bytes, total;
-  if (!g_gpu.frame_active || !pose || !length || length % 16 ||
+  if (!g_gpu.frame_active || !g_gpu.camera_count || !pose || !length || length % 16 ||
       !checked_mul_size_to_u32(length, sizeof(float), &bytes) ||
-      !checked_add_u32(g_gpu.joint_bytes, bytes, &total) || total > 64u * 1024 * 1024) return false;
+      !checked_add_u32(g_gpu.joint_bytes, bytes, &total) ||
+      total - g_gpu.history_bytes > 64u * 1024 * 1024) return false;
+  bool motion = previous && previous_pose && previous_length == length &&
+      g_gpu.cameras[g_gpu.camera_count - 1].view == VIEW_MOTION &&
+      !(flags & (PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND | PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY));
+  if (motion) total += bytes; // At most one matching history per current pose.
   GpuMeshSlot *slot = find_mesh_slot(id, false);
   if (!slot || !slot->skin || length / 16 < slot->required_joints) return false;
   if (total > g_gpu.joint_capacity) {
@@ -1439,14 +1722,26 @@ bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const 
     g_gpu.joint_capacity = capacity;
   }
   uint32_t index = g_gpu.draw_count;
-  parts_and_patterns_gpu_draw_mesh_ex(id, model, material, floats, tex, cast, flags);
+  if (motion) parts_and_patterns_gpu_draw_motion_mesh(id, model, material, floats, tex, cast, flags, previous);
+  else parts_and_patterns_gpu_draw_mesh_ex(id, model, material, floats, tex, cast, flags);
   if (index == g_gpu.draw_count) return false;
   PendingMeshDraw *d = &g_gpu.draws[index];
   d->joint_start = g_gpu.joint_bytes / 64;
   d->joint_count = bytes / 64;
-  memcpy(g_gpu.joint_data + g_gpu.joint_bytes / sizeof(float), pose, bytes);
+  float *dest = g_gpu.joint_data + g_gpu.joint_bytes / sizeof(float);
+  memcpy(dest, pose, bytes);
+  if (motion) {
+    memcpy(dest + length, previous_pose, bytes);
+    g_gpu.history_bytes += bytes;
+  }
   g_gpu.joint_bytes = total;
   return true;
+}
+
+bool parts_and_patterns_gpu_draw_skinned(uint32_t id, const float *model, const float *material,
+    size_t floats, uint32_t tex, bool cast, uint32_t flags, const float *pose, size_t length) {
+  return parts_and_patterns_gpu_draw_skinned_motion(id, model, material, floats, tex, cast, flags,
+      pose, length, NULL, NULL, 0);
 }
 
 void parts_and_patterns_gpu_draw_mesh(
@@ -1583,11 +1878,27 @@ static SDL_GPUGraphicsPipeline *select_pbr_pipeline(uint32_t flags, bool hdr_tar
   return dbl ? g_gpu.pbr_opaque_double : g_gpu.pbr_pipeline;
 }
 
+static bool reactive_draw(const PendingMeshDraw *d) {
+  if (d->custom) return (d->custom->slots[7] & (1u | PP_CUSTOM_REACTIVE)) != 0;
+  return (d->flags & (PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND | PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)) != 0;
+}
+
+static bool render_custom(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PendingCameraPass *cam,
+                          const PendingMeshDraw *d, const PPDraw *program, bool hdr, bool replay) {
+  if (!pp_bind_draw(cmd, pass, program, hdr, cam->msaa, replay, cam->vs_uniform, d->model, cam->frame)) return false;
+  SDL_GPUBufferBinding vb = { .buffer = d->mesh_slot->vertex_buf }, ib = { .buffer = d->mesh_slot->index_buf };
+  SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+  SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+  uint32_t instances = program->slots[8];
+  SDL_DrawGPUIndexedPrimitives(pass, d->mesh_slot->index_count, instances ? instances : 1, 0, 0, 0);
+  return true;
+}
+
 static void render_camera_meshes(
   SDL_GPUCommandBuffer *cmd,
   SDL_GPURenderPass *pass,
   PendingCameraPass *cam,
-  bool hdr_target
+  bool hdr_target, bool reactive_only
 ) {
   if (cam->draw_count == 0) return;
 
@@ -1612,6 +1923,7 @@ static void render_camera_meshes(
   uint32_t end_idx = cam->draw_start + cam->draw_count;
   for (uint32_t i = cam->draw_start; i < end_idx; i++) {
     PendingMeshDraw *d = &g_gpu.draws[i];
+    if (reactive_only && !reactive_draw(d)) continue;
     if (cam->target && cam->target == d->tex_slot) continue; // Avoid read/write feedback.
     if ((d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY) != 0) continue;
     GpuMeshSlot *slot = d->mesh_slot;
@@ -1619,20 +1931,15 @@ static void render_camera_meshes(
 
     if (!env && d->material[9] < 0) continue;
     if (d->custom) {
-      if (!pp_bind_draw(cmd, pass, d->custom, hdr_target, cam->msaa, cam->vs_uniform, d->model, cam->frame)) continue;
-      SDL_GPUBufferBinding vb = { .buffer = slot->vertex_buf }, ib = { .buffer = slot->index_buf };
-      SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-      SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-      // Older packets left the instance count slot zero.
-      uint32_t instances = d->custom->slots[8];
-      SDL_DrawGPUIndexedPrimitives(pass, slot->index_count, instances ? instances : 1, 0, 0, 0);
+      if (!render_custom(cmd, pass, cam, d, d->custom, hdr_target, reactive_only)) continue;
       last_pipe = NULL;
       SDL_PushGPUVertexUniformData(cmd, 0, cam->vs_uniform, sizeof(cam->vs_uniform));
       SDL_PushGPUFragmentUniformData(cmd, 0, cam->fs_lights, sizeof(cam->fs_lights));
       continue;
     }
 
-    SDL_GPUGraphicsPipeline *pipe = select_pbr_pipeline(d->flags, hdr_target, cam->msaa);
+    SDL_GPUGraphicsPipeline *pipe = reactive_only && (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)
+      ? g_gpu.reactive_opaque : select_pbr_pipeline(d->flags, hdr_target, cam->msaa);
     if (!pipe) continue;
     if (pipe != last_pipe) {
       SDL_BindGPUGraphicsPipeline(pass, pipe);
@@ -1675,12 +1982,329 @@ static void render_camera_meshes(
     }
     uint32_t count = instance_run(i, end_idx, false);
     draw_instances(pass, i, count, slot->index_count);
-    g_gpu.saved_draws += count - 1;
+    if (!reactive_only) g_gpu.saved_draws += count - 1;
     i += count - 1;
   }
 }
 
-static void run_post_fullscreen_pass(
+// Replay visible translucent/reactive fragments over transparent black. Standard
+// PBR draws use a lightweight alpha-only shader into R8G8B8A8_UNORM (skipping
+// lighting, shadows and IBL); custom reactive draws fall back to RGBA16F.
+static bool ensure_reactive_pbr_pipelines(void) {
+  if (g_gpu.reactive_pbr[0]) return true;
+  SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_REACTIVE_FS, 1, 1);
+  bool ok = vs && fs;
+  for (unsigned i = 0; ok && i < 6; i++) {
+    bool additive = i >= 4;
+    bool blend = i >= 2;
+    bool dbl = (i & 1u) != 0;
+    g_gpu.reactive_pbr[i] = mesh_pipeline(vs, fs, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+      blend, dbl, additive ? 32u : 0u, false, !blend);
+    if (!g_gpu.reactive_pbr[i]) ok = false;
+  }
+  if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+  if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+  if (!ok) {
+    for (unsigned i = 0; i < 6; i++) {
+      if (g_gpu.reactive_pbr[i]) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.reactive_pbr[i]);
+      g_gpu.reactive_pbr[i] = NULL;
+    }
+  }
+  return ok;
+}
+
+static bool render_reactive(SDL_GPUCommandBuffer *cmd, PendingCameraPass *cam, uint32_t w, uint32_t h) {
+  bool has_custom_reactive = false;
+  for (uint32_t i = cam->draw_start; i < cam->draw_start + cam->draw_count; i++) {
+    if (g_gpu.draws[i].custom && reactive_draw(&g_gpu.draws[i])) {
+      has_custom_reactive = true;
+      break;
+    }
+  }
+  bool fast_pbr = !has_custom_reactive && ensure_reactive_pbr_pipelines();
+  SDL_GPUTextureFormat fmt = fast_pbr ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM : g_gpu.hdr_format;
+  if (!fast_pbr) {
+    for (uint32_t i = cam->draw_start; !g_gpu.reactive_opaque && i < cam->draw_start + cam->draw_count; i++) {
+      if (!(g_gpu.draws[i].flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)) continue;
+      SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_PBR_VS, 1, 0);
+      SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_PBR_FS, 2, 7);
+      if (vs && fs) g_gpu.reactive_opaque = mesh_pipeline(vs, fs, g_gpu.hdr_format, false, true, 0, false, true);
+      if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+      if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+      if (!g_gpu.reactive_opaque) return false;
+    }
+  }
+  if (g_gpu.reactive && g_gpu.reactive_format != fmt) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.reactive);
+    g_gpu.reactive = NULL;
+  }
+  if (!ensure_sampled_color(&g_gpu.reactive, &g_gpu.reactive_w, &g_gpu.reactive_h, w, h, fmt)) return false;
+  g_gpu.reactive_format = fmt;
+  SDL_GPUColorTargetInfo color = {
+    .texture = g_gpu.reactive, .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE
+  };
+  SDL_GPUDepthStencilTargetInfo depth = {
+    .texture = g_gpu.temporal_depth.texture, .load_op = SDL_GPU_LOADOP_LOAD, .store_op = SDL_GPU_STOREOP_STORE
+  };
+  SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+  if (!pass) return false;
+  pp_profile_start_pass(cmd, "Reactive");
+  if (fast_pbr) {
+    SDL_PushGPUVertexUniformData(cmd, 0, cam->vs_uniform, sizeof(cam->vs_uniform));
+    SDL_GPUGraphicsPipeline *last_pipe = NULL;
+    GpuMeshSlot *last_mesh = NULL;
+    SDL_GPUTexture *last_tex = NULL;
+    bool last_atlas = false;
+    uint32_t end_idx = cam->draw_start + cam->draw_count;
+    for (uint32_t i = cam->draw_start; i < end_idx; i++) {
+      PendingMeshDraw *d = &g_gpu.draws[i];
+      if (!reactive_draw(d) || (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_SHADOW_ONLY) != 0) continue;
+      if (cam->target && cam->target == d->tex_slot) continue;
+      GpuMeshSlot *slot = d->mesh_slot;
+      if (!slot || !slot->vertex_buf || !slot->index_buf) continue;
+      bool dbl = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED) != 0;
+      bool additive = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE) != 0;
+      bool blend = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND) != 0;
+      SDL_GPUGraphicsPipeline *pipe = (d->flags & PARTS_AND_PATTERNS_DRAW_FLAG_REACTIVE)
+        ? g_gpu.reactive_pbr[1]
+        : g_gpu.reactive_pbr[(additive ? 4 : blend ? 2 : 0) + (dbl ? 1 : 0)];
+      if (pipe != last_pipe) {
+        SDL_BindGPUGraphicsPipeline(pass, pipe);
+        last_pipe = pipe;
+        last_tex = NULL;
+        last_mesh = NULL;
+      }
+      SDL_PushGPUFragmentUniformData(cmd, 0, d->material, sizeof(d->material));
+      SDL_GPUTexture *bound_tex = (d->tex_slot && d->tex_slot->texture) ? d->tex_slot->texture : g_gpu.white_texture;
+      bool atlas = ((uint32_t)d->material[11] & 1u) != 0;
+      if (bound_tex != last_tex || atlas != last_atlas) {
+        SDL_GPUTextureSamplerBinding base = { bound_tex, atlas ? g_gpu.clamp_sampler : g_gpu.repeat_sampler };
+        SDL_BindGPUFragmentSamplers(pass, 0, &base, 1);
+        last_tex = bound_tex;
+        last_atlas = atlas;
+      }
+      if (slot != last_mesh) {
+        SDL_GPUBufferBinding vb = { .buffer = slot->vertex_buf };
+        SDL_GPUBufferBinding ib = { .buffer = slot->index_buf };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        last_mesh = slot;
+      }
+      uint32_t count = instance_run(i, end_idx, false);
+      draw_instances(pass, i, count, slot->index_count);
+      i += count - 1;
+    }
+  } else {
+    render_camera_meshes(cmd, pass, cam, true, true);
+  }
+  SDL_EndGPURenderPass(pass);
+  pp_profile_end_pass(cmd);
+  return true;
+}
+
+static bool ensure_inspect_pipeline(void) {
+  if (g_gpu.inspect_pipeline) return true;
+  SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_INSPECT_FS, 1, 2);
+  if (vs && fs) g_gpu.inspect_pipeline = create_post_pipeline_variant(vs, fs,
+    SDL_GetGPUSwapchainTextureFormat(g_gpu.device, g_gpu.window), false);
+  if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+  if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+  return g_gpu.inspect_pipeline != NULL;
+}
+
+static bool render_motion(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *cam, uint32_t w, uint32_t h, bool rg16) {
+  if (g_gpu.hdr_format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) return false;
+  SDL_GPUTextureFormat fmt = rg16 ? SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT : g_gpu.hdr_format;
+  SDL_GPUGraphicsPipeline **slot = rg16 ? &g_gpu.motion_pipeline_rg16 : &g_gpu.motion_pipeline;
+  if (!*slot) {
+    SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_MOTION_VS, 1, 0);
+    SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &PP_MOTION_FS, 0, 0);
+    if (vs && fs) *slot = mesh_pipeline(vs, fs, fmt, false, true, 0, false, true);
+    if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+    if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+    if (!*slot) return false;
+  }
+  if (g_gpu.velocity && g_gpu.velocity_format != fmt) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.velocity);
+    g_gpu.velocity = NULL;
+  }
+  if (!ensure_sampled_color(&g_gpu.velocity, &g_gpu.velocity_w, &g_gpu.velocity_h, w, h, fmt)) return false;
+  g_gpu.velocity_format = fmt;
+  SDL_GPUColorTargetInfo color = {
+    .texture = g_gpu.velocity,
+    .clear_color = rg16 ? (SDL_FColor){ 1024.0f, 1024.0f, 0.0f, 0.0f } : (SDL_FColor){ 0.0f, 0.0f, 0.0f, 0.0f },
+    .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE
+  };
+  SDL_GPUDepthStencilTargetInfo depth = {
+    .texture = g_gpu.temporal_depth.texture, .load_op = SDL_GPU_LOADOP_LOAD, .store_op = SDL_GPU_STOREOP_STORE
+  };
+  SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+  if (!pass) return false;
+  pp_profile_start_pass(cmd, "Motion");
+  SDL_BindGPUGraphicsPipeline(pass, *slot);
+  float matrices[64];
+  memcpy(matrices, cam->vs_uniform, 16 * sizeof(float));
+  memcpy(matrices + 16, cam->stable_matrices, sizeof(cam->stable_matrices));
+  for (uint32_t i = 0; i < g_gpu.motion_count; i++) {
+    const MotionDraw *draw = &g_gpu.motion_draws[i];
+    if (draw->index < cam->draw_start) continue;
+    if (draw->index >= cam->draw_start + cam->draw_count) break;
+    GpuMeshSlot *mesh = g_gpu.draws[draw->index].mesh_slot;
+    if (!mesh || !mesh->vertex_buf || !mesh->index_buf) continue;
+    memcpy(matrices + 48, draw->previous, sizeof(draw->previous));
+    SDL_PushGPUVertexUniformData(cmd, 0, matrices, sizeof(matrices));
+    SDL_GPUBufferBinding vb = { .buffer = mesh->vertex_buf };
+    SDL_GPUBufferBinding ib = { .buffer = mesh->index_buf };
+    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+    SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    draw_instances(pass, draw->index, 1, mesh->index_count);
+  }
+  if (!rg16) {
+    for (uint32_t i = cam->draw_start; i < cam->draw_start + cam->draw_count; i++) {
+      PendingMeshDraw *d = &g_gpu.draws[i];
+      if (d->custom && d->custom->motion && d->mesh_slot && d->mesh_slot->vertex_buf && d->mesh_slot->index_buf) {
+        render_custom(cmd, pass, cam, d, d->custom->motion, true, true);
+      }
+    }
+  }
+  SDL_EndGPURenderPass(pass);
+  pp_profile_end_pass(cmd);
+  return true;
+}
+
+static SDL_GPUGraphicsPipeline *create_taa_composite_pipeline(bool upscaling, SDL_GPUTextureFormat out_format) {
+  SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
+  const ShaderVariants *base = upscaling ? &PP_TAAU_COMPOSITE_FS : &PP_TAA_COMPOSITE_FS;
+  ShaderVariants fs_var = *base;
+  if (g_gpu.fp16) {
+    fs_var.spv = upscaling ? PP_TAAU_COMPOSITE_FP16_SPV : PP_TAA_COMPOSITE_FP16_SPV;
+    fs_var.spv_len = upscaling ? sizeof(PP_TAAU_COMPOSITE_FP16_SPV) : sizeof(PP_TAA_COMPOSITE_FP16_SPV);
+  }
+  SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
+  if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, base, 1, 5);
+  SDL_GPUGraphicsPipeline *pipe = NULL;
+  if (vs && fs) {
+    SDL_GPUColorTargetDescription targets[2];
+    memset(targets, 0, sizeof(targets));
+    targets[0].format = g_gpu.hdr_format;
+    targets[1].format = out_format;
+    SDL_GPUGraphicsPipelineCreateInfo info;
+    memset(&info, 0, sizeof(info));
+    info.vertex_shader = vs;
+    info.fragment_shader = fs;
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    info.target_info.color_target_descriptions = targets;
+    info.target_info.num_color_targets = 2;
+    pipe = SDL_CreateGPUGraphicsPipeline(g_gpu.device, &info);
+  }
+  if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+  if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+  return pipe;
+}
+
+static TaaHistory *acquire_history_slot(uint32_t camera_id, uint32_t target_id) {
+  TaaHistory *empty = NULL;
+  TaaHistory *reusable = NULL;
+  for (uint32_t i = 0; i < MAX_FRAME_CAMERAS; i++) {
+    TaaHistory *slot = &g_gpu.history[i];
+    if (slot->color[0] && slot->camera_id == camera_id && slot->target_id == target_id) return slot;
+    if (!empty && !slot->color[0] && !slot->color[1]) empty = slot;
+    if (!reusable && !slot->used) reusable = slot;
+  }
+  if (empty) return empty;
+  if (reusable) {
+    release_history_slot(reusable);
+    return reusable;
+  }
+  return NULL;
+}
+
+static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCameraPass *cam,
+                                    uint32_t w, uint32_t h, bool mask, float vel_mode, bool upscaling,
+                                    SDL_GPUTexture *out_tex, bool linear_out, bool *composited) {
+  *composited = false;
+  bool fuse = out_tex != NULL;
+  SDL_GPUGraphicsPipeline **fused_slot = linear_out ? &g_gpu.taa_target_pipeline
+    : upscaling ? &g_gpu.taau_composite_pipeline : &g_gpu.taa_composite_pipeline;
+  SDL_GPUGraphicsPipeline **plain_slot = upscaling ? &g_gpu.taau_pipeline : &g_gpu.taa_pipeline;
+  if (fuse && !*fused_slot) {
+    SDL_GPUTextureFormat fmt = linear_out ? g_gpu.hdr_format : SDL_GetGPUSwapchainTextureFormat(g_gpu.device, g_gpu.window);
+    *fused_slot = create_taa_composite_pipeline(upscaling, fmt);
+    if (!*fused_slot) fuse = false;
+  }
+  if (!fuse && !*plain_slot) {
+    SDL_GPUShader *vs = create_shader(SDL_GPU_SHADERSTAGE_VERTEX, &PP_POST_VS, 0, 0);
+    const ShaderVariants *base = upscaling ? &PP_TAAU_FS : &PP_TAA_FS;
+    ShaderVariants fs_var = *base;
+    if (g_gpu.fp16) {
+      fs_var.spv = upscaling ? PP_TAAU_FP16_SPV : PP_TAA_FP16_SPV;
+      fs_var.spv_len = upscaling ? sizeof(PP_TAAU_FP16_SPV) : sizeof(PP_TAA_FP16_SPV);
+    }
+    SDL_GPUShader *fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, &fs_var, 1, 5);
+    if (!fs && g_gpu.fp16) fs = create_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, base, 1, 5);
+    if (vs && fs) *plain_slot = create_post_pipeline_variant(vs, fs, g_gpu.hdr_format, false);
+    if (vs) SDL_ReleaseGPUShader(g_gpu.device, vs);
+    if (fs) SDL_ReleaseGPUShader(g_gpu.device, fs);
+    if (!*plain_slot) return NULL;
+  }
+  uint32_t target_id = cam->target ? cam->target->tex_id : 0;
+  TaaHistory *slot = acquire_history_slot(cam->camera_id, target_id);
+  if (!slot) return NULL;
+  bool reuse = cam->reuse && slot->color[0] && slot->camera_id == cam->camera_id &&
+               slot->target_id == target_id && slot->w[0] == w && slot->h[0] == h;
+  for (int i = 0; i < 2; i++) {
+    if (!ensure_sampled_color(&slot->color[i], &slot->w[i], &slot->h[i], w, h, g_gpu.hdr_format)) return NULL;
+  }
+  SDL_GPUColorTargetInfo targets[2] = {
+    { .texture = slot->color[1], .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE },
+    { .texture = out_tex, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE }
+  };
+  SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, targets, fuse ? 2 : 1, NULL);
+  if (!pass) return NULL;
+  pp_profile_start_pass(cmd, "TAA");
+  SDL_BindGPUGraphicsPipeline(pass, fuse ? *fused_slot : *plain_slot);
+  float uniforms[28];
+  memcpy(uniforms, cam->reproject, 16 * sizeof(float));
+  uniforms[16] = reuse ? cam->history_weight : 0.0f;
+  uniforms[17] = cam->sharpness;
+  uniforms[18] = mask ? 1.0f : 0.0f;
+  uniforms[19] = !memcmp(cam->stable_matrices, cam->stable_matrices + 16, 64) ? 1.0f : 0.0f;
+  uniforms[20] = vel_mode;
+  uniforms[21] = cam->jitter_ndc[0];
+  uniforms[22] = cam->jitter_ndc[1];
+  uniforms[23] = 0.0f;
+  uniforms[24] = cam->post_fx[2];
+  uniforms[25] = cam->post_fx[3];
+  uniforms[26] = linear_out ? -1.0f : cam->post_fx[4];
+  uniforms[27] = 0.0f;
+  SDL_PushGPUFragmentUniformData(cmd, 0, uniforms, sizeof(uniforms));
+  SDL_GPUTextureSamplerBinding textures[5] = {
+    { g_gpu.hdr_color_tex, upscaling ? g_gpu.clamp_sampler : g_gpu.nearest_sampler },
+    { reuse ? slot->color[0] : g_gpu.white_texture, g_gpu.clamp_sampler },
+    { vel_mode > 0.5f && g_gpu.velocity ? g_gpu.velocity : g_gpu.white_texture, g_gpu.nearest_sampler },
+    { g_gpu.temporal_depth.texture, g_gpu.nearest_sampler },
+    { mask ? g_gpu.reactive : g_gpu.white_texture, g_gpu.nearest_sampler }
+  };
+  SDL_BindGPUFragmentSamplers(pass, 0, textures, 5);
+  SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+  SDL_EndGPURenderPass(pass);
+  pp_profile_end_pass(cmd);
+  SDL_GPUTexture *old = slot->color[0];
+  slot->color[0] = slot->color[1];
+  slot->color[1] = old;
+  slot->camera_id = cam->camera_id;
+  slot->target_id = target_id;
+  slot->used = true;
+  *composited = fuse;
+  return slot->color[0];
+}
+
+static bool run_post_fullscreen_pass(
   SDL_GPUCommandBuffer *cmd,
   SDL_GPUTexture *target_tex,
   SDL_GPULoadOp load_op,
@@ -1688,7 +2312,7 @@ static void run_post_fullscreen_pass(
   SDL_GPUGraphicsPipeline *pipeline,
   SDL_GPUTexture *tex0,
   SDL_GPUTexture *tex1,
-  const float post_uniform_8[8]
+  const float post_uniform_12[12]
 ) {
   SDL_GPUColorTargetInfo cinfo;
   memset(&cinfo, 0, sizeof(cinfo));
@@ -1703,28 +2327,32 @@ static void run_post_fullscreen_pass(
   cinfo.store_op = SDL_GPU_STOREOP_STORE;
 
   SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &cinfo, 1, NULL);
-  if (!pass) return;
-  pp_profile_start_pass(cmd, post_uniform_8[0] == 0 ? "Bloom extract" :
-    post_uniform_8[0] == 1 ? "Blur X" : post_uniform_8[0] == 2 ? "Blur Y" : "Composite");
+  if (!pass) return false;
+  // Dedicated FSR shaders use one texture and no post uniforms.
+  bool inspect = pipeline == g_gpu.inspect_pipeline;
+  pp_profile_start_pass(cmd, inspect ? "Inspect" : !post_uniform_12 ? (pipeline == g_gpu.easu ? "EASU" : "RCAS") :
+    post_uniform_12[0] == 0 ? "Bloom extract" : post_uniform_12[0] == 1 ? "Blur X" :
+    post_uniform_12[0] == 2 ? "Blur Y" : "Composite");
   SDL_BindGPUGraphicsPipeline(pass, pipeline);
-  SDL_PushGPUFragmentUniformData(cmd, 0, post_uniform_8, 8 * sizeof(float));
+  if (post_uniform_12) SDL_PushGPUFragmentUniformData(cmd, 0, post_uniform_12, 12 * sizeof(float));
   SDL_GPUTextureSamplerBinding bindings[2] = {
-    { tex0 ? tex0 : g_gpu.white_texture, g_gpu.clamp_sampler },
-    { tex1 ? tex1 : g_gpu.white_texture, g_gpu.clamp_sampler }
+    { tex0 ? tex0 : g_gpu.white_texture, inspect ? g_gpu.nearest_sampler : g_gpu.clamp_sampler },
+    { tex1 ? tex1 : g_gpu.white_texture, inspect ? g_gpu.nearest_sampler : g_gpu.clamp_sampler }
   };
-  SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
+  SDL_BindGPUFragmentSamplers(pass, 0, bindings, post_uniform_12 ? 2 : 1);
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
   SDL_EndGPURenderPass(pass);
   pp_profile_end_pass(cmd);
+  return true;
 }
 
 static void render_gizmos_in_pass(
   SDL_GPUCommandBuffer *cmd,
   SDL_GPURenderPass *pass,
   const float *view_proj_16,
-  uint32_t gizmo_vert_count, bool msaa
+  uint32_t gizmo_vert_count, SDL_GPUGraphicsPipeline *pipeline
 ) {
-  SDL_BindGPUGraphicsPipeline(pass, msaa ? g_gpu.ms_gizmo : g_gpu.gizmo_pipeline);
+  SDL_BindGPUGraphicsPipeline(pass, pipeline);
   SDL_PushGPUVertexUniformData(cmd, 0, view_proj_16, 16 * sizeof(float));
   SDL_GPUBufferBinding vb_bind = { .buffer = g_gpu.gizmo_buf, .offset = 0 };
   SDL_BindGPUVertexBuffers(pass, 0, &vb_bind, 1);
@@ -1759,9 +2387,11 @@ static void render_ui_in_pass(
 
 uint32_t parts_and_patterns_gpu_saved_draws(void) { return g_gpu.saved_draws; }
 
-void parts_and_patterns_gpu_end_frame(void) {
+bool parts_and_patterns_gpu_end_frame(void) {
   g_gpu.saved_draws = 0;
-  if (!g_gpu.frame_active) return;
+  if (!g_gpu.frame_active) return false;
+  bool submitted = false, used_depth = false, used_motion = false, used_reactive = false;
+  for (uint32_t i = 0; i < MAX_FRAME_CAMERAS; i++) g_gpu.history[i].used = false;
   g_gpu.frame_active = false;
 
   if (g_gpu.camera_count == 0) goto reset_frame;
@@ -1783,7 +2413,7 @@ void parts_and_patterns_gpu_end_frame(void) {
     goto reset_frame;
   }
 
-  if (swap_tex && !ensure_depth_texture(swap_w, swap_h)) {
+  if (swap_tex && !ensure_depth_texture(&g_gpu.window_depth, swap_w, swap_h)) {
     SDL_CancelGPUCommandBuffer(cmd);
     goto reset_frame;
   }
@@ -1875,6 +2505,10 @@ void parts_and_patterns_gpu_end_frame(void) {
     cam->frame[5] = height;
     cam->frame[6] = 1.0f / width;
     cam->frame[7] = 1.0f / height;
+    cam->frame[8] = 0.5f * cam->jitter_ndc[0] * width;
+    cam->frame[9] = -0.5f * cam->jitter_ndc[1] * height;
+    cam->frame[10] = cam->jitter_ndc[0];
+    cam->frame[11] = cam->jitter_ndc[1];
     bool is_first_cam = ci == first_window;
     bool is_last_cam = ci == last_window;
     if (is_first_cam) cam->clear_color_target = true;
@@ -1953,6 +2587,71 @@ void parts_and_patterns_gpu_end_frame(void) {
 
     // Keep scene color linear. Display transforms belong to the consuming camera.
     if (cam->target) {
+      bool target_taa = cam->taa && cam->clear_color_target && cam->view != VIEW_SCENE &&
+                        g_gpu.pbr_hdr_opaque_cull != NULL &&
+                        ensure_depth_texture(&g_gpu.temporal_depth, cam->target->width, cam->target->height) &&
+                        ensure_post_targets(cam->target->width, cam->target->height, false);
+      if (target_taa) {
+        uint32_t tw = cam->target->width, th = cam->target->height;
+        SDL_GPUColorTargetInfo hdr_color = {
+          .texture = g_gpu.hdr_color_tex,
+          .clear_color = { cam->clear_color[0], cam->clear_color[1], cam->clear_color[2], cam->clear_color[3] },
+          .load_op = SDL_GPU_LOADOP_CLEAR,
+          .store_op = SDL_GPU_STOREOP_STORE
+        };
+        SDL_GPUDepthStencilTargetInfo depth_info = {
+          .texture = g_gpu.temporal_depth.texture, .clear_depth = 1.0f,
+          .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE
+        };
+        cam->msaa = false;
+        SDL_GPURenderPass *offscreen = SDL_BeginGPURenderPass(cmd, &hdr_color, 1, &depth_info);
+        if (offscreen) {
+          pp_profile_start_pass(cmd, "RenderTexture");
+          render_camera_meshes(cmd, offscreen, cam, true, false);
+          SDL_EndGPURenderPass(offscreen);
+          pp_profile_end_pass(cmd);
+        }
+        used_depth = true;
+        bool mask = cam->view == VIEW_REACTIVE;
+        bool motion = cam->view == VIEW_MOTION;
+        bool has_custom_motion = false, has_motion_draws = false;
+        for (uint32_t i = cam->draw_start; motion && i < cam->draw_start + cam->draw_count; i++) {
+          if (!mask) mask = reactive_draw(&g_gpu.draws[i]);
+          if (g_gpu.draws[i].custom && g_gpu.draws[i].custom->motion) has_custom_motion = true;
+        }
+        if (motion && !has_custom_motion) {
+          for (uint32_t i = 0; i < g_gpu.motion_count; i++) {
+            uint32_t idx = g_gpu.motion_draws[i].index;
+            if (idx >= cam->draw_start && idx < cam->draw_start + cam->draw_count) {
+              has_motion_draws = true;
+              break;
+            }
+          }
+        }
+        bool run_motion = motion && (has_motion_draws || has_custom_motion);
+        bool motion_rg16 = run_motion && !has_custom_motion &&
+          SDL_GPUTextureSupportsFormat(g_gpu.device, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
+            SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        bool ready = (!mask || render_reactive(cmd, cam, tw, th)) &&
+                     (!run_motion || render_motion(cmd, cam, tw, th, motion_rg16));
+        used_motion |= ready && run_motion;
+        used_reactive |= ready && mask;
+        bool target_composited = false;
+        if (ready) {
+          float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
+          resolve_taa(cmd, cam, tw, th, mask, vel_mode, false, cam->target->texture, true, &target_composited);
+        }
+        if (!target_composited) {
+          SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+          if (copy) {
+            SDL_GPUTextureLocation src = { .texture = g_gpu.hdr_color_tex };
+            SDL_GPUTextureLocation dst = { .texture = cam->target->texture };
+            SDL_CopyGPUTextureToTexture(copy, &src, &dst, tw, th, 1, false);
+            SDL_EndGPUCopyPass(copy);
+          }
+        }
+        continue;
+      }
       SDL_GPUColorTargetInfo color = {
         .texture = cam->target->texture,
         .clear_color = { cam->clear_color[0], cam->clear_color[1], cam->clear_color[2], cam->clear_color[3] },
@@ -1967,7 +2666,7 @@ void parts_and_patterns_gpu_end_frame(void) {
       SDL_GPURenderPass *offscreen = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
       if (offscreen) {
         pp_profile_start_pass(cmd, "RenderTexture");
-        render_camera_meshes(cmd, offscreen, cam, true);
+        render_camera_meshes(cmd, offscreen, cam, true, false);
         SDL_EndGPURenderPass(offscreen);
         pp_profile_end_pass(cmd);
       }
@@ -1976,14 +2675,31 @@ void parts_and_patterns_gpu_end_frame(void) {
 
     // --- Main Camera Pass (HDR + Bloom pipeline OR direct swapchain pass) ---
     bool use_bloom = cam->post_fx[0] > 0.0001f;
-    bool use_hdr = (use_bloom || (cam->fs_lights[CAMERA_MSAA] > 0 && g_gpu.supports_msaa) || cam->fxaa || cam->post_fx[4] == PARTS_AND_PATTERNS_TONEMAP_AGX) &&
+    uint32_t scene_w = scene_extent(swap_w, cam->render_scale);
+    uint32_t scene_h = scene_extent(swap_h, cam->render_scale);
+    bool scaled = scene_w != swap_w || scene_h != swap_h;
+    bool taa = cam->taa;
+    bool diagnostic = cam->view != VIEW_SCENE && (taa || ensure_inspect_pipeline()) &&
+                      ensure_depth_texture(&g_gpu.temporal_depth, scene_w, scene_h);
+    if (diagnostic && !taa) use_bloom = false;
+    bool use_hdr = (diagnostic || scaled || use_bloom || (cam->fs_lights[CAMERA_MSAA] > 0 && g_gpu.supports_msaa) || cam->fxaa || cam->post_fx[4] == PARTS_AND_PATTERNS_TONEMAP_AGX) &&
                      g_gpu.pbr_hdr_opaque_cull != NULL &&
                      g_gpu.post_hdr_pipeline != NULL &&
                      g_gpu.post_composite_pipeline != NULL &&
                      g_gpu.post_composite_overlay_pipeline != NULL &&
-                     ensure_post_targets(swap_w, swap_h, use_bloom);
+                     (diagnostic || !scaled || ((!draw_gizmos_now || g_gpu.hdr_gizmo) &&
+                       ensure_depth_texture(&g_gpu.scaled_depth, scene_w, scene_h))) &&
+                     ensure_post_targets(scene_w, scene_h, use_bloom);
 
     if (use_hdr) {
+      cam->frame[4] = (float)scene_w;
+      cam->frame[5] = (float)scene_h;
+      cam->frame[6] = 1.0f / scene_w;
+      cam->frame[7] = 1.0f / scene_h;
+      cam->frame[8] = 0.5f * cam->jitter_ndc[0] * (float)scene_w;
+      cam->frame[9] = -0.5f * cam->jitter_ndc[1] * (float)scene_h;
+      cam->frame[10] = cam->jitter_ndc[0];
+      cam->frame[11] = cam->jitter_ndc[1];
       // 1. Render camera meshes into linear HDR target
       SDL_GPUColorTargetInfo hdr_color;
       memset(&hdr_color, 0, sizeof(hdr_color));
@@ -2004,46 +2720,94 @@ void parts_and_patterns_gpu_end_frame(void) {
 
       SDL_GPUDepthStencilTargetInfo depth_info;
       memset(&depth_info, 0, sizeof(depth_info));
-      depth_info.texture = g_gpu.depth_texture;
+      depth_info.texture = diagnostic ? g_gpu.temporal_depth.texture : scaled ? g_gpu.scaled_depth.texture : g_gpu.window_depth.texture;
       depth_info.clear_depth = 1.0f;
       depth_info.load_op = SDL_GPU_LOADOP_CLEAR;
-      depth_info.store_op = draw_gizmos_now ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
+      depth_info.store_op = diagnostic || draw_gizmos_now ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
 
-      cam->msaa = cam->fs_lights[CAMERA_MSAA] > 0 && (!draw_gizmos_now || g_gpu.ms_gizmo)
-        && attach_msaa(swap_w, swap_h, &hdr_color, &depth_info);
+      cam->msaa = !diagnostic && cam->fs_lights[CAMERA_MSAA] > 0 && (!draw_gizmos_now || g_gpu.ms_gizmo)
+        && attach_msaa(scene_w, scene_h, &hdr_color, &depth_info);
       pp_profile_start_pass(cmd, "HDR");
       SDL_GPURenderPass *hdr_pass = SDL_BeginGPURenderPass(cmd, &hdr_color, 1, &depth_info);
       if (!hdr_pass) {
         SDL_CancelGPUCommandBuffer(cmd);
         goto reset_frame;
       }
-      render_camera_meshes(cmd, hdr_pass, cam, true);
-      if (cam->msaa && draw_gizmos_now) {
-        render_gizmos_in_pass(cmd, hdr_pass, cam->vs_uniform, gizmo_vert_count, true);
+      render_camera_meshes(cmd, hdr_pass, cam, true, false);
+      if (diagnostic && !taa) draw_gizmos_now = false;
+      if ((scaled || cam->msaa || taa) && draw_gizmos_now && g_gpu.hdr_gizmo) {
+        render_gizmos_in_pass(cmd, hdr_pass, cam->vs_uniform, gizmo_vert_count, cam->msaa ? g_gpu.ms_gizmo : g_gpu.hdr_gizmo);
         draw_gizmos_now = false;
       }
       SDL_EndGPURenderPass(hdr_pass);
       pp_profile_end_pass(cmd);
 
+      SDL_GPUTexture *source = g_gpu.hdr_color_tex;
+      bool mask = cam->view == VIEW_REACTIVE;
+      bool motion = cam->view == VIEW_MOTION;
+      bool ready = false;
+      bool taa_composited = false;
+      SDL_GPUTexture *bloom_source = g_gpu.hdr_color_tex;
+      if (diagnostic) {
+        used_depth = true;
+        bool has_custom_motion = false;
+        bool has_motion_draws = false;
+        for (uint32_t i = cam->draw_start; motion && i < cam->draw_start + cam->draw_count; i++) {
+          if (!mask) mask = reactive_draw(&g_gpu.draws[i]);
+          if (g_gpu.draws[i].custom && g_gpu.draws[i].custom->motion) has_custom_motion = true;
+        }
+        if (motion && taa && !has_custom_motion) {
+          for (uint32_t i = 0; i < g_gpu.motion_count; i++) {
+            uint32_t idx = g_gpu.motion_draws[i].index;
+            if (idx >= cam->draw_start && idx < cam->draw_start + cam->draw_count) {
+              has_motion_draws = true;
+              break;
+            }
+          }
+        }
+        bool run_motion = motion && (!taa || has_motion_draws || has_custom_motion);
+        bool motion_rg16 = run_motion && taa && !has_custom_motion &&
+          SDL_GPUTextureSupportsFormat(g_gpu.device, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
+            SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        ready = (!mask || render_reactive(cmd, cam, scene_w, scene_h)) &&
+                (!run_motion || render_motion(cmd, cam, scene_w, scene_h, motion_rg16));
+        used_motion |= ready && run_motion;
+        used_reactive |= ready && mask;
+        if (taa && ready) {
+          bool taau = scaled && !cam->fsr1;
+          uint32_t out_w = taau ? swap_w : scene_w;
+          uint32_t out_h = taau ? swap_h : scene_h;
+          float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
+          bool fuse = !use_bloom && (!scaled || taau) && cam->clear_color_target && !cam->fxaa &&
+            cam->post_fx[4] != PARTS_AND_PATTERNS_TONEMAP_AGX;
+          SDL_GPUTexture *result = resolve_taa(cmd, cam, out_w, out_h, mask, vel_mode, taau,
+            fuse ? swap_tex : NULL, false, &taa_composited);
+          if (result) {
+            source = result;
+            if (taau) scaled = false;
+            else bloom_source = result;
+          }
+        }
+      }
       if (use_bloom) {
         // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
-        const float zero_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-        float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.hdr_color_tex, g_gpu.white_texture, extract_u);
+        float extract_u[12] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, bloom_source, g_gpu.white_texture, extract_u);
 
         // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
-        float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_v1[8] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_h2[8] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_v2[8] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
-        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_CLEAR, zero_clear, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
+        float blur_h1[12] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v1[12] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_h2[12] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v2[12] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
+        run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v2);
       }
 
       // 4. Composite HDR + Bloom -> Grading -> Tonemapping -> sRGB onto swapchain
-      float comp_u[8] = {
+      bool taa_unfused = taa && !taa_composited && source != g_gpu.hdr_color_tex;
+      float comp_u[12] = {
         3.0f,
         use_bloom ? cam->post_fx[0] : 0.0f,
         cam->post_fx[2],
@@ -2051,18 +2815,54 @@ void parts_and_patterns_gpu_end_frame(void) {
         cam->post_fx[4],
         cam->clear_color_target ? 0.0f : 1.0f,
         cam->fxaa ? 1.0f : 0.0f,
+        scaled ? 1.0f : 0.0f,
+        taa_unfused && !(scaled && cam->fsr1) ? cam->sharpness : 0.0f,
+        taa_unfused && !cam->clear_color_target ? 1.0f : 0.0f,
+        0.0f,
         0.0f
       };
-      run_post_fullscreen_pass(
-        cmd,
-        swap_tex,
-        cam->clear_color_target ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
-        cam->clear_color,
-        cam->clear_color_target ? g_gpu.post_composite_pipeline : g_gpu.post_composite_overlay_pipeline,
-        g_gpu.hdr_color_tex,
-        use_bloom ? g_gpu.bloom_tex_a : g_gpu.white_texture,
-        comp_u
-      );
+      // FSR 1 consumes anti-aliased, display-referred color before UI.
+      SDL_GPUGraphicsPipeline *composite = cam->clear_color_target
+        ? g_gpu.post_composite_pipeline : g_gpu.post_composite_overlay_pipeline;
+      const float *uniforms = comp_u;
+      SDL_GPUGraphicsPipeline *rcas = cam->clear_color_target ? g_gpu.rcas : g_gpu.rcas_overlay;
+      SDL_GPUTexture *secondary = use_bloom ? g_gpu.bloom_tex_a : g_gpu.white_texture;
+      if (diagnostic && !taa) {
+        if (ready) {
+          if (mask) secondary = g_gpu.reactive;
+          composite = g_gpu.inspect_pipeline;
+          comp_u[0] = motion ? 1.0f : mask ? 2.0f : 0.0f;
+          comp_u[2] = mask ? 1.0f : 0.0f;
+          comp_u[1] = cam->vs_uniform[3] || cam->vs_uniform[7] || cam->vs_uniform[11] ? 1.0f : 0.0f;
+          source = motion ? g_gpu.velocity : g_gpu.temporal_depth.texture;
+        }
+      } else if (scaled && cam->fsr1 && g_gpu.easu && rcas && g_gpu.post_sdr_pipeline &&
+          ensure_sampled_color(&g_gpu.fsr_input, &g_gpu.fsr_w, &g_gpu.fsr_h, scene_w, scene_h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) &&
+          ensure_sampled_color(&g_gpu.fsr_output, &g_gpu.fsr_out_w, &g_gpu.fsr_out_h, swap_w, swap_h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)) {
+        comp_u[7] = 0;
+        if (run_post_fullscreen_pass(cmd, g_gpu.fsr_input, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_sdr_pipeline,
+                                     source, use_bloom ? g_gpu.bloom_tex_a : g_gpu.white_texture, comp_u) &&
+            run_post_fullscreen_pass(cmd, g_gpu.fsr_output, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.easu,
+                                     g_gpu.fsr_input, NULL, NULL)) {
+          source = g_gpu.fsr_output;
+          composite = rcas;
+          uniforms = NULL;
+        } else {
+          comp_u[7] = 1;
+        }
+      }
+      if (!taa_composited) {
+        run_post_fullscreen_pass(
+          cmd,
+          swap_tex,
+          cam->clear_color_target ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD,
+          NULL,
+          composite,
+          source,
+          secondary,
+          uniforms
+        );
+      }
 
       // 5. Gizmos / UI overlay on swapchain if scheduled for this camera
       if (draw_gizmos_now || draw_ui_now) {
@@ -2074,7 +2874,7 @@ void parts_and_patterns_gpu_end_frame(void) {
 
         SDL_GPUDepthStencilTargetInfo ov_depth;
         memset(&ov_depth, 0, sizeof(ov_depth));
-        ov_depth.texture = g_gpu.depth_texture;
+        ov_depth.texture = g_gpu.window_depth.texture;
         ov_depth.clear_depth = 1.0f;
         ov_depth.load_op = draw_gizmos_now ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
         ov_depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -2083,7 +2883,7 @@ void parts_and_patterns_gpu_end_frame(void) {
         if (ov_pass) {
           pp_profile_start_pass(cmd, "Overlay");
           if (draw_gizmos_now) {
-            render_gizmos_in_pass(cmd, ov_pass, cam->vs_uniform, gizmo_vert_count, false);
+            render_gizmos_in_pass(cmd, ov_pass, cam->vs_uniform, gizmo_vert_count, g_gpu.gizmo_pipeline);
           }
           if (draw_ui_now) {
             render_ui_in_pass(cmd, ov_pass, swap_w, swap_h);
@@ -2106,7 +2906,7 @@ void parts_and_patterns_gpu_end_frame(void) {
 
       SDL_GPUDepthStencilTargetInfo depth_info;
       memset(&depth_info, 0, sizeof(depth_info));
-      depth_info.texture = g_gpu.depth_texture;
+      depth_info.texture = g_gpu.window_depth.texture;
       depth_info.clear_depth = 1.0f;
       depth_info.load_op = SDL_GPU_LOADOP_CLEAR;
       depth_info.store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -2118,10 +2918,10 @@ void parts_and_patterns_gpu_end_frame(void) {
         goto reset_frame;
       }
 
-      render_camera_meshes(cmd, pass, cam, false);
+      render_camera_meshes(cmd, pass, cam, false, false);
 
       if (draw_gizmos_now) {
-        render_gizmos_in_pass(cmd, pass, cam->vs_uniform, gizmo_vert_count, false);
+        render_gizmos_in_pass(cmd, pass, cam->vs_uniform, gizmo_vert_count, g_gpu.gizmo_pipeline);
       }
 
       if (draw_ui_now) {
@@ -2134,15 +2934,19 @@ void parts_and_patterns_gpu_end_frame(void) {
   }
 
   if (present && present != swap_tex) pp_present_capture(&g_gpu.capture, cmd, present);
-  pp_profile_submit(cmd);
+  submitted = pp_profile_submit(cmd);
 
 reset_frame:
+  release_unused_history(submitted);
+  g_gpu.motion_count = 0;
+  release_temporal_targets(used_depth, used_motion, used_reactive);
   clear_custom_draws();
   pp_profile_cancel();
   g_gpu.camera_count = 0;
   g_gpu.draw_count = 0;
-  g_gpu.joint_bytes = 0;
+  g_gpu.joint_bytes = g_gpu.history_bytes = 0;
   g_gpu.pending_gizmo_floats = 0;
   g_gpu.pending_ui_floats = 0;
   g_gpu.ui_batch_count = 0;
+  return submitted;
 }

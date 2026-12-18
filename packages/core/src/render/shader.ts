@@ -32,6 +32,10 @@ export interface ShaderBindings {
 }
 
 export interface CustomMaterialOptions extends ShaderBindings {
+  /** Opaque depth writers only. Companion shaders receive the temporal uniform block. */
+  readonly motion?: "off" | "rigid" | Omit<ShaderBindings, "uniforms">,
+  /** Include this surface in the reactive mask even with opaque blending. */
+  readonly reactive?: boolean,
   readonly blend?: "opaque" | "alpha" | "additive",
   readonly cull?: "none" | "back" | "front",
   readonly depthTest?: boolean,
@@ -94,7 +98,7 @@ export function uploadShader(gpu: NativeHostGpuBinding, id: number, shader: Shad
 }
 
 /** Shared draw and dispatch layout. Native code copies all data before returning. */
-export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOptions | ComputePassOptions, mesh = 0, model?: Float32Array) {
+export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOptions | ComputePassOptions, mesh = 0, model?: Float32Array, previous?: Float32Array, motionPass = false) {
   const textures = binding.textures ?? [];
   const inputs = binding.inputs ?? [];
   const compute = "groups" in binding;
@@ -108,7 +112,9 @@ export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOpt
     const blend = binding.blend === "alpha" || binding.blend === "additive";
     const additive = binding.blend === "additive" ? 32 : 0;
     const cull = binding.cull === "none" ? 2 : binding.cull === "front" ? 4 : 0;
-    slots[7] = Number(blend) | additive | cull | (binding.depthTest === false ? 8 : 0) | ((binding.depthWrite ?? !blend) ? 16 : 0);
+    const depth = (binding.depthTest === false ? 8 : 0) | ((binding.depthWrite ?? !blend) ? 16 : 0);
+    // Bits 6 and 7 are packet metadata, separate from the pipeline state.
+    slots[7] = Number(blend) | additive | cull | depth | (motionPass ? 64 : 0) | (binding.reactive ? 128 : 0);
   }
   for(const [i, { texture, sampler }] of textures.entries()) {
     if(sampler === "nearest") slots[4] = slots[4]! | (1 << i);
@@ -119,5 +125,5 @@ export function bindShader(gpu: NativeHostGpuBinding, binding: CustomMaterialOpt
   slots.set(outputs, 9 + textures.length + inputs.length);
   const data = binding.uniforms;
   const bytes = data ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : empty;
-  return model ? gpu.drawCustom?.(slots, bytes, model) : gpu.dispatchCompute?.(slots, bytes);
+  return model ? gpu.drawCustom?.(slots, bytes, model, previous) : gpu.dispatchCompute?.(slots, bytes);
 }

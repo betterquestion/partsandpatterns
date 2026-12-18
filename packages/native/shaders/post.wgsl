@@ -7,8 +7,11 @@ struct PostUniforms {
   // x = tonemap_mode (0=none, 1=reinhard, 2=aces, 3=agx)
   // y = is_overlay (0=opaque target, 1=overlay blend)
   // z = fxaa
-  // w = reserved
+  // w = spatial upscale
   params1: vec4<f32>,
+  // x = taa display sharpening (unfused path only; history remains unsharpened)
+  // y = derive overlay alpha from TAA history depth (1 - depth > 0)
+  params2: vec4<f32>,
 };
 
 @group(2) @binding(0) var u_tex0: texture_2d<f32>;
@@ -74,7 +77,7 @@ fn edge_luma(c: vec4<f32>) -> f32 {
   return sqrt(y / (1.0 + y));
 }
 
-fn fxaa(center: vec4<f32>, px: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+fn fxaa(center: vec4<f32>, uv: vec2<f32>, px: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
   let hi = dims - vec2<i32>(1);
   let nw = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(-1,-1), vec2<i32>(0), hi), 0));
   let ne = edge_luma(textureLoad(u_tex0, clamp(px + vec2<i32>(1,-1), vec2<i32>(0), hi), 0));
@@ -87,7 +90,6 @@ fn fxaa(center: vec4<f32>, px: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
   let reduce = max((nw + ne + sw + se) / 32.0, 1.0 / 128.0);
   let scale = min(abs(gradient.x), abs(gradient.y)) + reduce;
   let dir = clamp(gradient / scale, vec2<f32>(-8.0), vec2<f32>(8.0)) / vec2<f32>(dims);
-  let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / vec2<f32>(dims);
   let near = 0.5 * (textureSampleLevel(u_tex0, u_linear, uv - dir / 6.0, 0.0) + textureSampleLevel(u_tex0, u_linear, uv + dir / 6.0, 0.0));
   let wide = 0.5 * near + 0.25 * (textureSampleLevel(u_tex0, u_linear, uv - dir * 0.5, 0.0) + textureSampleLevel(u_tex0, u_linear, uv + dir * 0.5, 0.0));
   let y = edge_luma(wide);
@@ -138,9 +140,32 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   // Mode 3: Composite HDR + Bloom -> Exposure -> Saturation -> Tonemap -> sRGB
   let hdr_dims = vec2<i32>(textureDimensions(u_tex0, 0));
   let hdr_max = max(hdr_dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
-  var hdr = textureLoad(u_tex0, clamp(px, vec2<i32>(0, 0), hdr_max), 0);
-  if (u_post.params1.z > 0.5) { hdr = fxaa(hdr, px, hdr_dims); }
-  let bloom = textureSampleLevel(u_tex1, u_linear, in.uv, 0.0).rgb;
+  var hdr: vec4<f32>;
+  var source_px = px;
+  var uv = (vec2<f32>(px) + vec2<f32>(0.5)) / vec2<f32>(hdr_dims);
+  if (u_post.params1.w > 0.5) {
+    uv = in.uv;
+    source_px = clamp(vec2<i32>(uv * vec2<f32>(hdr_dims)), vec2<i32>(0), hdr_max);
+    hdr = textureSampleLevel(u_tex0, u_linear, uv, 0.0);
+  } else {
+    hdr = textureLoad(u_tex0, px, 0);
+  }
+  if (u_post.params1.z > 0.5) { hdr = fxaa(hdr, uv, source_px, hdr_dims); }
+  if (u_post.params2.x > 0.0) {
+    let n = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(0, -1), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let s = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(0, 1), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let w = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(-1, 0), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let e = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(1, 0), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let c = max(hdr.rgb, vec3<f32>(0.0));
+    let lo = min(c, min(min(n, s), min(w, e)));
+    let hi = max(c, max(max(n, s), max(w, e)));
+    let blur = (n + s + w + e) * 0.25;
+    hdr = vec4<f32>(clamp(c + (c - blur) * u_post.params2.x, lo, hi), hdr.a);
+  }
+  var bloom = vec3<f32>(0.0);
+  if (u_post.params0.y > 0.0) {
+    bloom = textureSampleLevel(u_tex1, u_linear, in.uv, 0.0).rgb;
+  }
 
   let bloom_intensity = max(u_post.params0.y, 0.0);
   let exposure = max(u_post.params0.z, 0.0);
@@ -166,6 +191,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
   let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   let bloom_energy = max(bloom.r, max(bloom.g, bloom.b)) * bloom_intensity;
-  let out_alpha = select(1.0, clamp(hdr.a + bloom_energy, 0.0, 1.0), is_overlay > 0.5);
+  let src_alpha = select(hdr.a, select(0.0, 1.0, hdr.a > 1e-5), u_post.params2.y > 0.5);
+  let out_alpha = select(1.0, clamp(src_alpha + bloom_energy, 0.0, 1.0), is_overlay > 0.5);
   return vec4<f32>(srgb, out_alpha);
 }

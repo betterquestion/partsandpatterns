@@ -44,6 +44,8 @@ export {
   SpotLight,
   Sprite,
   Fxaa,
+  TAA,
+  TemporalSampling,
   Tonemapping,
   Visibility,
   type AmbientLightState,
@@ -56,6 +58,7 @@ export {
   type ViewportSize,
   type VisibilityMode
 } from "./components.ts";
+export type { TemporalFrame } from "./temporal.ts";
 export {
   buildSpriteModelMatrix,
   computeDirectionalShadowMatrix,

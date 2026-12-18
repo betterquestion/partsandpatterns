@@ -225,7 +225,7 @@ describe("partsandpatterns/platform", () => {
       globalHolder.__partsAndPatternsHost = {
         abiVersion: ABI_VERSION,
         jsRuntime: "quickjs-ng",
-        sdlVersion: "3.2.30",
+        sdlVersion: "3.4.22",
         fs: {
           readAssetBytes: () => new Uint8Array(0),
           readAssetText: () => "",

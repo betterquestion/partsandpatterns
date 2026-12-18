@@ -105,6 +105,8 @@ const BaseCamera3D = Component.Struct(
     environment: handle<TextureData>(),
     environmentIntensity: f32(1),
     skybox: bool(true),
+    upscaling: managed<"bilinear" | "fsr1">(() => "bilinear"),
+    renderScale: f32(1),
     shadowDistance: f32(120),
     order: i32(0),
     active: bool(true)
@@ -225,7 +227,24 @@ export const ColorGrading = Component.Struct(
   }
 );
 
+/** Temporal AA on a 3D camera. Increment reset on cuts. */
+export const TAA = Component.Struct("TAA", {
+  jitterScale: f32(1),
+  sequenceLength: i32(8),
+  historyWeight: f32(0.875),
+  sharpness: f32(0),
+  reset: i32(0)
+});
+
 export const Fxaa = Component.Tag("Fxaa");
+
+/** Opt into transform history. Increment reset on a camera cut. Jitter alone does not resolve aliases. */
+export const TemporalSampling = Component.Struct("TemporalSampling", {
+  debugView: managed<"off" | "depth" | "motion" | "reactive">(() => "off"),
+  jitterScale: f32(0),
+  sequenceLength: i32(8),
+  reset: i32(0)
+});
 
 export type TonemappingMode = "none" | "reinhard" | "aces" | "agx";
 
@@ -257,6 +276,9 @@ export interface Camera3DBundleOptions {
   },
   readonly bloom?: { readonly intensity?: number, readonly threshold?: number },
   readonly colorGrading?: { readonly exposure?: number, readonly saturation?: number },
+  readonly upscaling?: "bilinear" | "fsr1",
+  /** Fraction of window resolution per axis, in (0, 1]. */
+  readonly renderScale?: number,
   readonly fxaa?: boolean,
   readonly msaa?: boolean,
   readonly environment?: Handle<TextureData>,
@@ -278,6 +300,8 @@ export function camera3D(options: Camera3DBundleOptions = {}): ComponentInput[] 
       far: proj?.far ?? 1000,
       clearColor: options.clearColor ?? Color.linear(0.05, 0.06, 0.09, 1),
       target: options.target,
+      upscaling: options.upscaling ?? "bilinear",
+      renderScale: options.renderScale ?? 1,
       msaa: options.msaa ?? false,
       environment: options.environment,
       environmentIntensity: options.environmentIntensity ?? 1,

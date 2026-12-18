@@ -35,7 +35,7 @@ Install the `.tgz` asset from a [GitHub release](https://github.com/betterquesti
 | Component | Status | Where / Notes |
 | :--- | :--- | :--- |
 | `quickjs-ng` (v0.9.0) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` |
-| `SDL3` (3.2.30) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (window, GPU, input, `SDL_AudioStream`) |
+| `SDL3` (3.4.22) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (window, GPU, input, `SDL_AudioStream`) |
 | `SDL3_image` (3.2.6) | Shipped | Fetched & statically linked in `packages/native/CMakeLists.txt` (built-in STB PNG/JPG/BMP/TGA decoders) |
 | `cgltf` (v1.9) | Shipped | Header-only glTF 2.0 / GLB parser fetched in `packages/native/CMakeLists.txt` |
 | `libcurl` | Shipped (optional) | Discovered via `find_package(CURL QUIET)` in `packages/native/CMakeLists.txt` for native HTTP |

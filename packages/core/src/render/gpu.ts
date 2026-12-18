@@ -1,4 +1,5 @@
 import { cascadeSplits, localShadowViews } from "./shadows.ts";
+import { motionUniforms } from "./temporal.ts";
 import { bindShader, uploadShader, type ShaderData, type ComputePassOptions } from "./shader.ts";
 import { RenderGraph } from "./graph.ts";
 export { RenderGraph, type RenderNode } from "./graph.ts";
@@ -51,11 +52,14 @@ export interface ExtractedCamera {
   },
   readonly bloom?: ExtractedBloom,
   readonly colorGrading?: ExtractedColorGrading,
+  readonly upscaling?: "bilinear" | "fsr1",
+  readonly renderScale?: number,
   readonly fxaa?: boolean,
   readonly tonemapping?: TonemappingMode
 }
 
 export interface ExtractedMeshDraw {
+  readonly entity?: Entity,
   readonly tint?: Color,
   readonly skinMatrices?: Float32Array,
   readonly materialHandle?: number,
@@ -115,6 +119,8 @@ export interface ExtractedSpotLight {
 }
 
 export interface ExtractedCameraPass {
+  readonly taa?: { historyWeight: number, sharpness: number },
+  readonly temporal?: import("./temporal.ts").TemporalFrame,
   readonly camera: ExtractedCamera,
   readonly opaqueMeshes: ExtractedMeshDraw[],
   readonly transparentMeshes: ExtractedMeshDraw[],
@@ -173,7 +179,16 @@ export interface RenderBackend {
   uploadTexture(handle: Handle<TextureData>, texture: TextureData): boolean,
   deleteMesh?(handle: Handle<MeshData>): boolean | void,
   deleteTexture?(handle: Handle<TextureData>): boolean | void,
-  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void
+  /** Return false to discard temporal history after a skipped or incomplete submission. */
+  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void | boolean
+}
+
+function floatsEqual(a: Float32Array, b: Float32Array): boolean {
+  if(a.length !== b.length) return false;
+  for(let i = 0; i < a.length; i++) {
+    if(a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function isValidMeshData(mesh: MeshData): boolean {
@@ -291,6 +306,7 @@ export const GPU_DRAW_FLAG_DOUBLE_SIDED = 1 << 0;
 export const GPU_DRAW_FLAG_ALPHA_BLEND = 1 << 1;
 export const GPU_DRAW_FLAG_SHADOW_ONLY = 1 << 2;
 export const GPU_DRAW_FLAG_ADDITIVE = 1 << 3;
+const GPU_DRAW_FLAG_REACTIVE = 1 << 4;
 
 export const GPU_LIGHTS_FLOAT_COUNT = 408;
 export const GPU_MATERIAL_FLOAT_COUNT = 24;
@@ -601,7 +617,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
     mapIds[3] = mat.emissiveTexture ?? 0;
   }
 
-  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void {
+  renderFrame(packet: RenderFramePacket, stats: RenderStatsData): void | boolean {
     const passes: readonly ExtractedCameraPass[] = packet.cameraPasses
       ? packet.cameraPasses
       : packet.cameras.map(camera => ({
@@ -623,19 +639,38 @@ export class NativeGpuRenderBackend implements RenderBackend {
     let draws = 0;
     let tris = 0;
     let frameBegun = false;
+    let accepted = 0;
     const drawnOpaqueInPass = new Set<ExtractedMeshDraw>();
     const gpu = this.gpu;
     const meshTris = this.meshTris;
-    function drawCustom(draw: ExtractedMeshDraw) {
-      if(bindShader(gpu, draw.material.custom!, draw.meshHandle, draw.modelMatrix.data)) {
-        draws++;
-        tris += (meshTris.get(draw.meshHandle) ?? 0) * (draw.material.custom!.instanceCount ?? 1);
-      }
+    function drawCustom(draw: ExtractedMeshDraw, temporal?: ExtractedCameraPass["temporal"], dynamicOnly = false) {
+      const custom = draw.material.custom!;
+      const previous = temporal?.previousModel(draw);
+      const moved = !dynamicOnly || !previous || !floatsEqual(draw.modelMatrix.data, previous.data);
+      const rigid = custom.motion === "rigid" && moved ? previous?.data : undefined;
+      if(!bindShader(gpu, custom, draw.meshHandle, draw.modelMatrix.data, rigid)) return;
+      draws++;
+      tris += (meshTris.get(draw.meshHandle) ?? 0) * (custom.instanceCount ?? 1);
+
+      if(!previous || !temporal || typeof custom.motion !== "object") return;
+      const uniforms = motionUniforms(temporal, draw, previous);
+      if(!uniforms) return;
+      const binding = {
+        ...custom.motion,
+        uniforms,
+        instanceCount: custom.instanceCount,
+        cull: custom.cull,
+        depthWrite: false
+      };
+      // The color draw is already queued. Missing companion resources leave
+      // invalid velocity for this surface without dropping its scene color.
+      bindShader(gpu, binding, draw.meshHandle, draw.modelMatrix.data, undefined, true);
     }
 
     for(let ci = 0; ci < passes.length; ci++) {
       const pass = passes[ci]!;
       const cam = pass.camera;
+      const rasterVP = pass.temporal?.current.rasterViewProjection ?? cam.viewProjectionMatrix;
       if(cam.target && !this.gpu.setCameraTarget) continue;
       const camLayers = (cam.layers ?? 1) >>> 0;
 
@@ -787,7 +822,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
         lightWords[208] = cam.environment;
         scratchLights[209] = Math.max(0, cam.environmentIntensity ?? 1);
         scratchLights[210] = cam.skybox === false ? 0 : 1;
-        scratchLights.set((cam.viewProjectionMatrix.invert() ?? Mat4.identity()).data, 212);
+        scratchLights.set((rasterVP.invert() ?? Mat4.identity()).data, 212);
       }
       scratchLights[211] = cam.msaa ? 1 : 0;
       scratchLights[239] = packet.elapsed ?? 0;
@@ -799,12 +834,12 @@ export class NativeGpuRenderBackend implements RenderBackend {
           cam.clearColor.g,
           cam.clearColor.b,
           cam.clearColor.a,
-          cam.viewProjectionMatrix.data,
+          rasterVP.data,
           lightViewProj.data,
           scratchCameraPos,
           scratchLights
         );
-        if(!passBegun) return;
+        if(!passBegun) return false;
         frameBegun = true;
       } else if(this.gpu.beginCamera) {
         passBegun = this.gpu.beginCamera(
@@ -813,7 +848,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
           cam.clearColor.g,
           cam.clearColor.b,
           cam.clearColor.a,
-          cam.viewProjectionMatrix.data,
+          rasterVP.data,
           lightViewProj.data,
           scratchCameraPos,
           scratchLights
@@ -825,7 +860,28 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
 
       if(cam.target && !this.gpu.setCameraTarget!(cam.target)) continue;
-      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, cam.fxaa ?? false);
+      accepted++;
+      const temporal = this.gpu.setTemporalView ? pass.temporal : undefined;
+      const motion = temporal && (!!pass.taa || temporal.debugView === "motion");
+      const dynamicMotionOnly = !!pass.taa && temporal?.debugView !== "motion";
+      if(temporal && (pass.taa || temporal.debugView !== "off")) {
+        const matrices = new Float32Array(pass.taa ? 54 : 32);
+        matrices.set(temporal.current.viewProjection.data);
+        if(temporal.previous) matrices.set(temporal.previous.viewProjection.data, 16);
+        if(pass.taa) {
+          new Uint32Array(matrices.buffer)[32] = cam.entity!;
+          matrices[33] = temporal.previous ? 1 : 0;
+          matrices[34] = pass.taa.historyWeight;
+          matrices[35] = pass.taa.sharpness;
+          const invCurrent = temporal.previous ? temporal.current.viewProjection.invert() : null;
+          const reproject = invCurrent ? temporal.previous!.viewProjection.multiply(invCurrent) : Mat4.identity();
+          matrices.set(reproject.data, 36);
+          matrices[52] = 2 * temporal.current.jitterX / temporal.width;
+          matrices[53] = -2 * temporal.current.jitterY / temporal.height;
+        }
+        this.gpu.setTemporalView!(!!motion, matrices, temporal.debugView === "reactive");
+      }
+      this.gpu.setPostFx?.(bloomIntensity, bloomThreshold, exposure, saturation, tonemapCode, pass.taa ? false : cam.fxaa ?? false, cam.renderScale ?? 1, cam.upscaling === "fsr1");
 
       if(cam.environment && cam.skybox !== false && this.ensureQuad()) {
         scratchMaterial.fill(0);
@@ -840,11 +896,19 @@ export class NativeGpuRenderBackend implements RenderBackend {
         const d = pass.opaqueMeshes[i]!;
         drawnOpaqueInPass.add(d);
         if(d.material.custom) {
-          drawCustom(d);
+          drawCustom(d, motion ? temporal : undefined, dynamicMotionOnly);
           continue;
         }
         this.packMaterial(d.material, shadowsEnabled && d.receiveShadows, scratchMaterial, d.tint);
-        const drawFlags = d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0;
+        const drawFlags = (d.material.doubleSided ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0) |
+          (d.material.reactive && (motion || temporal?.debugView === "reactive") ? GPU_DRAW_FLAG_REACTIVE : 0);
+        const prevModel = motion ? temporal.previousModel(d) : undefined;
+        const prevSkin = motion && d.skinMatrices ? temporal.previousSkin(d) : undefined;
+        const submitMotion = prevModel !== undefined && (
+          !dynamicMotionOnly ||
+          !floatsEqual(d.modelMatrix.data, prevModel.data) ||
+          (d.skinMatrices !== undefined && prevSkin !== undefined && !floatsEqual(d.skinMatrices, prevSkin))
+        );
         this.gpu.drawMesh(
           d.meshHandle,
           d.modelMatrix.data,
@@ -852,7 +916,9 @@ export class NativeGpuRenderBackend implements RenderBackend {
           d.material.baseColorTexture ?? 0,
           shadowsEnabled && d.castShadows,
           drawFlags,
-          d.skinMatrices
+          d.skinMatrices,
+          submitMotion ? prevModel.data : undefined,
+          submitMotion ? prevSkin : undefined
         );
         draws++;
         tris += this.meshTris.get(d.meshHandle) ?? 0;
@@ -948,7 +1014,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
-    if(!frameBegun) return;
+    if(!frameBegun) return false;
     const gizmoVerts = Math.floor(packet.gizmoVertices.length / 7);
     if(gizmoVerts >= 2) {
       this.gpu.drawGizmoLines(packet.gizmoVertices);
@@ -966,13 +1032,16 @@ export class NativeGpuRenderBackend implements RenderBackend {
       }
     }
 
-    draws -= this.gpu.endFrame() ?? 0;
+    const saved = this.gpu.endFrame();
+    if(saved === false) return false;
+    draws -= saved ?? 0;
 
     stats.drawCalls = draws;
     stats.triangles = tris;
     stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length;
     stats.visibleSprites = packet.sprites.length;
     stats.gizmoSegments = Math.floor(gizmoVerts / 2);
+    return accepted === passes.length;
   }
 }
 

@@ -184,7 +184,7 @@ world.spawn(
 
 `Skin()` opts into deformation for built-in materials and their shadow passes. The animation system evaluates the pose in TypeScript. The native renderer uploads influences with the mesh and copies joint matrices into a shared storage buffer each frame. Compatible characters can share a draw even when their animation times differ. A missing pose uses the bind mesh.
 
-For procedural animation, omit the player and pass `Skin({ matrices })` with consecutive column-major 4×4 matrices in joint order, each computed as the world joint transform times its inverse bind matrix. The native frame budget is 64 MiB for all submitted palettes, including repeated camera submissions. Animated visibility uses a conservative bound covering the transformed bind sphere for every joint.
+For procedural animation, omit the player and pass `Skin({ matrices })` with consecutive column-major 4×4 matrices in joint order, each computed as the world joint transform times its inverse bind matrix. The native frame budget is 64 MiB for current palettes, including repeated camera submissions. Motion draws can upload up to another 64 MiB of matching previous poses. Animated visibility uses a conservative bound covering the transformed bind sphere for every joint.
 
 Custom shaders own their vertex deformation. The CPU helper `applyLinearBlendSkinning` remains available for tools and CPU geometry queries. This example assumes mesh influences, skeleton and clip data are already available.
 
@@ -204,6 +204,110 @@ commands.spawn(camera3D({
 The default 3D tone mapper remains ACES. Set `Tonemapping({ mode: "agx" })` for a softer highlight roll-off or add `Fxaa()` to a camera for edge smoothing. Each option enables the HDR composite independently. The bloom blur runs only for positive bloom intensity. UI is composited afterwards.
 
 The AgX approximation uses Rec.2020 primaries, the [AgX base transform](https://github.com/google/filament/pull/7236) and a [polynomial contrast fit](https://iolite-engine.com/blog_posts/minimal_agx_implementation). See also the [three.js tone mapping reference](https://github.com/mrdoob/three.js/blob/dev/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js).
+
+### Window render scale
+
+Use `camera3D({ renderScale: 0.75 })` or set the same field on `Camera3D`. At 1920×1080 the scene renders at 1440×810. UI and text still render at 1920×1080. The projection retains the window aspect ratio. Each internal dimension rounds to the nearest pixel with a minimum of one. Values outside (0, 1] and non-finite values use the default of 1. Explicit texture targets retain their requested dimensions and 2D cameras are unchanged.
+
+Scaled cameras render into a smaller HDR color and depth pair. Custom material frame globals report the internal viewport. MSAA and bloom use scene dimensions. By default the final WGSL composite samples scene color with a clamped bilinear filter and applies grading before drawing the UI. FXAA uses source texels for edge detection. This is a portable spatial filter with no history or motion vectors. If the required targets or pipelines are unavailable the renderer falls back to direct window rendering.
+
+Scaling enables the same HDR path as FXAA. It tone maps the clear color, whereas a direct window pass writes that color unchanged. Keep the same HDR effects enabled at both scales when comparing quality. The composite adds work at output resolution, so measure frame times before choosing a scale. Cameras with different internal sizes currently share one set of post-processing targets and may trigger reallocations.
+
+#### FSR 1 spatial upscaling
+
+Select `camera3D({ renderScale: 0.75, upscaling: "fsr1", fxaa: true })` for the WGSL adaptation of [AMD’s FP32 reference](https://github.com/GPUOpen-Effects/FidelityFX-FSR/blob/master/ffx-fsr/ffx_fsr1.h). Use anti-aliasing to reduce edge artifacts. The renderer grades and tone maps at scene resolution, runs edge-adaptive spatial upsampling (EASU) at window resolution, then applies robust contrast-adaptive sharpening (RCAS) with half a stop of attenuation before UI. Native scale bypasses both passes. If either intermediate target cannot be created, the camera retains bilinear upscaling. The first intermediate uses the HDR target format to preserve gradients for edge detection. The second stores display-referred color in RGBA8.
+
+EASU and RCAS use separate fragment shaders. Where the central four texels differ by at most two 8-bit levels in every channel, EASU uses bilinear interpolation within the same clamp range. The filter gathers the central four texels by channel and returns immediately for constant blocks. At edges it samples the other eight texels with fixed offsets and shares the rotated distance calculation across all twelve taps. Alpha uses bilinear interpolation. RCAS skips sharpening on constant neighborhoods. These are local adaptations of the reference algorithm.
+
+On Linux with SDL 3.4.22, the renderer requests Vulkan 1.2 with `shaderFloat16` at device creation. If the request or window claim fails, it retries ordinary SDL device creation. The Vulkan shader uses half precision for the filter taps and running sum. Coordinates, edge detection, final clamping and RCAS remain full precision. If the half shader or pipeline fails to initialize, the renderer tries the full-precision shader. Other backends use FP32.
+
+Set `PP_GPU_FP16=0` before launch to force the standard path. Set `PP_GPU_DIAGNOSTICS=1` to print the selected EASU pipeline precision at startup. The pipeline is only used when a scaled camera requests FSR 1.
+
+With SDL 3.4.22 at 720p on the N100, median combined EASU and RCAS time at 50% scale went from 1.832 ms with FP32 to 1.772 ms with mixed precision. The largest observed RGB channel difference across the three scaled gallery captures was 3 out of 255. Performance and rounding can vary by GPU.
+
+Reference FP32 median summed GPU pass times on the Intel N100 with Mesa Vulkan at 1280×720, FXAA on, development build:
+
+| Render scale | Source | Gallery, bilinear | Gallery, FSR 1 | Eight lights, FSR 1 |
+| --- | --- | ---: | ---: | ---: |
+| Native | 1280×720 | 4.72 ms | 4.72 ms | 9.04 ms |
+| 75% | 960×540 | 3.43 ms | 4.67 ms | 7.28 ms |
+| 50% | 640×360 | 2.46 ms | 3.36 ms | 4.64 ms |
+| 25% | 320×180 | 1.83 ms | 2.57 ms | 2.97 ms |
+
+Native bypasses reconstruction. The optimized EASU and RCAS passes together took 1.79–1.93 ms in these scenes. The 25% case is a stress test outside the usual FSR 1 presets. Highlights and silhouettes degrade substantially. Texture detail, output size and lighting cost affect the break-even point.
+
+To repeat, disable the two animation systems in Materials Gallery, enable FXAA on the camera and vary the scale and filter. For the heavier variant add seven point lights with intensity 80 and range 14 at positions `[i - 3, 2, i % 2 ? 2 : -2]` for indices 0 through 6. Run each setting three times with `--width 1280 --height 720 --no-vsync --profile --frames 90 --screenshot frame.png`. Sum GPU counters for each submission in the trace, exclude the first 20 frames and the final capture frame, and take the median across all three runs. These figures exclude presentation and CPU work.
+
+#### Temporal sampling for render graph nodes
+
+Attach `TemporalSampling()` to a 3D camera to track transforms without moving the image. For a jitter diagnostic use the following setup.
+
+```ts
+const camera = world.spawn(
+  ...camera3D({ renderScale: 0.75 }),
+  TemporalSampling({ jitterScale: 1, sequenceLength: 8 })
+);
+```
+
+Each sampled camera pass exposes `pass.temporal`. Its `width` and `height` describe the internal image in pixels. `outputWidth` and `outputHeight` describe the presentation surface or texture target. Explicit targets always use their full size. The current and previous samples contain exposure, the stable view-projection matrix and the raster matrix. Halton bases 2 and 3 generate offsets in internal pixels, positive right and down. Culling and picking use the stable projection. Standalone sampling defaults to zero jitter. Use TAA for accumulation. Enabling jitter alone can cause visible shimmer.
+
+Use `pass.temporal.previousModel(draw)` for the previous model transform and `pass.temporal.previousSkin(draw)` for the previous joint matrices of a visible skinned mesh. The renderer snapshots poses before animation can overwrite them. Adding or removing a pose, changing the joint count or swapping the mesh handle invalidates the match. Reset the camera history manually if you reorder joints without changing their count or mesh handle. Tile chunks, sprites and custom instances have no tracked pose. Use stable matrices to compute motion so that jitter does not register as movement.
+
+Increment `world.get(camera, TemporalSampling)!.reset` on a camera cut. A missing previous sample also signals a first frame, skipped camera, failed submission, target or size change, projection type switch, or sampling configuration change. Continuous camera motion and exposure changes preserve history. A custom backend can return `false` from `renderFrame` to discard the frame.
+
+#### Inspecting depth, motion and reactive coverage
+
+Set `TemporalSampling({ debugView: "depth" })`, `TemporalSampling({ debugView: "motion", jitterScale: 1 })` or `TemporalSampling({ debugView: "reactive" })` on a 3D window camera. Change `world.get(camera, TemporalSampling)!.debugView` to `"off"` to restore the scene. This is the default. Texture-target cameras continue to render normally.
+
+- **Depth** samples the stored hardware depth at internal resolution. Near surfaces are bright. The diagnostic expands the far end of the perspective depth range for visibility.
+- **Motion** draws visible opaque rigid and skinned meshes against that depth with an equality test. Gray means stationary. Red and green encode horizontal and vertical offsets from the current pixel to its previous location, with positive directions right and down. The display saturates at ±16 internal pixels. Black indicates no valid correspondence, including the first sampled frame and camera cuts. A static scene should stay gray even when jitter changes.
+- The underlying RGBA16F texture stores signed UV displacement, previous projected depth and a validity flag. Add the displacement to the current stable UV to find the previous stable UV. Check image bounds before reading history. The shader excludes projection jitter from displacement. TAA stores reversed depth alongside the previous linear color for disocclusion tests.
+- **Reactive** shows the per-pixel weight for reducing history reuse. Black means zero and white means one. The renderer replays alpha-blended and additive draws over transparent black against scene depth, including custom materials, 3D camera sprites and particles. The mask is the alpha channel of that separate HDR target. Two visible 50% layers produce 75% coverage. Fully occluded or zero-alpha fragments contribute nothing. Add `reactive: true` to a standard or custom opaque material for animated surface effects. A custom shader controls its coverage through output alpha.
+- The motion pass draws each eligible mesh separately. Transparent layers keep the underlying opaque velocity. The motion visualization darkens it by the reactive coverage without modifying the stored vector. TAA reads both textures. Sprites, sky and tile chunks have no individual vectors. The views use single-sample depth and bypass bloom, grading, FXAA, FSR and gizmos. UI stays at output resolution. The renderer releases the extra textures after a submitted frame no longer needs them. A failed diagnostic allocation falls back to scene color.
+
+The Vulkan test in `packages/core/test/cli.test.ts` compares frames with identical final poses and different previous camera, model and joint transforms. The two-joint fixture at `packages/core/test/fixtures/motion` shows uniform motion at frames 4 and 12, a bend at frames 13 and 14, and a stationary mesh at frame 16. Run it on a Vulkan desktop with `PP_TEST_VULKAN=1 bun test packages/core/test/cli.test.ts -t "captures rigid motion"`.
+
+#### Custom material motion
+
+Custom materials default to `motion: "off"`. Choose `motion: "rigid"` for one opaque depth-writing mesh whose vertex shader applies only the model and camera transforms. For vertex deformation or procedural instances, supply a companion graphics shader. Both paths require depth testing and depth writes. The renderer tests against the scene depth and leaves velocity invalid when history is missing.
+
+```ts
+const surface = CustomMaterial({
+  shader: surfaceShader,
+  uniforms: displacement,
+  motion: { shader: velocityShader }
+});
+```
+
+Use the [surface shader](../packages/core/test/fixtures/custom-motion/src/surface.wgsl) and [companion shader](../packages/core/test/fixtures/custom-motion/src/velocity.wgsl) together. The companion receives the same jittered view-projection and model bindings as the color pass. Match its raster position exactly. The material block at group 3 binding 0 contains the following fields in order.
+
+| Byte offset | Data |
+| --- | --- |
+| 0 | Current stable view-projection matrix |
+| 64 | Previous stable view-projection matrix |
+| 128 | Previous model matrix |
+| 192 | Four floats holding current time, previous time in seconds, internal width and height |
+| 208 | Current material uniform bytes |
+| 208 + stride | Previous material uniform bytes |
+
+The stride rounds the source uniform size up to 16 bytes. Each snapshot can occupy up to 1,936 bytes within the 4,096-byte block. The renderer snapshots typed array slices before the next update. Changing the shader handles, instance count or uniform size invalidates the match. Supply textures and storage buffers explicitly in `motion.textures` and `motion.inputs`. The renderer does not snapshot those resources or remap reordered instances. Keep instance identity stable or reset history.
+
+Interpolate both stable clip positions, divide each by its own W in the fragment stage and output the previous UV minus the current UV, previous projected depth and validity. The [test scene](../packages/core/test/fixtures/custom-motion/src/main.ts) compares rigid motion at frame 4 with shader displacement at frame 8. Frames 10 through 24 exercise occlusion, overlap, additive blending and explicit masks. Run `PP_TEST_VULKAN=1 bun test packages/core/test/cli.test.ts -t "captures custom motion"` with the shader tools on the path.
+
+#### Temporal anti-aliasing
+
+Attach `TAA()` to the first window camera (3D). The default eight-sample sequence uses a jitter scale of 1, history weight of 0.875 and sharpness of 0. Increment `world.get(camera, TAA)!.reset` on a camera cut. A diagnostic view takes priority over TAA. TAA takes priority over FXAA and MSAA. Other cameras and explicit texture targets remain independent and do not accumulate color. The primary camera owns two RGBA16F images at scene resolution, about 14 MiB together at 720p. Removing the component releases them on the next submitted frame.
+
+The resolve runs before bloom, grading, spatial upscaling and UI. It reprojects using stable motion, clips history to a 3×3 RGB neighborhood and reduces its weight by the reactive mask. It rejects moving samples with mismatched depth. Stationary samples can retain history across subpixel coverage changes, including the clear background when the camera is fixed. This heuristic can leave trails on newly revealed surfaces. Moving silhouettes can remain jagged. Allocation failure can leave an unresolved jittered frame.
+
+On the Intel N100 with Vulkan, Materials Gallery at 1280×720 and full scale took median GPU times of 3.65 ms without AA, 4.72 ms with FXAA and 5.97 ms with TAA. During a horizontal camera pan the medians were 3.62, 4.70 and 5.50 ms respectively. Disable the two animation systems, use each mode alone and set camera X to `(frame - 90) * 0.02` for the pan, counting from 1. Rotate mode order over three runs with `--profile --no-vsync --frames 90 --screenshot frame.png`. Sum GPU pass durations for frames 21–89. These measurements exclude CPU work and presentation.
+
+#### Future reconstruction providers
+
+Keep camera resolution independent of provider selection. A temporal resolve belongs after scene rendering and before display grading and UI. Issues [#129](https://github.com/betterquestion/partsandpatterns/issues/129) and [#127](https://github.com/betterquestion/partsandpatterns/issues/127) still need broader camera support and further validation of moving edges and disocclusions.
+
+- Evaluate FSR 2 and later temporal implementations against the portable path once the shared temporal inputs exist. Measure disocclusion artifacts, stability and GPU time.
+- For [#128](https://github.com/betterquestion/partsandpatterns/issues/128) and [#130](https://github.com/betterquestion/partsandpatterns/issues/130), verify native device access, resource synchronization, SDK packaging and redistribution on each supported target. Test DLSS on RTX hardware, XeSS with a supported runtime, MetalFX on Apple hardware and FSR 4 on supported Radeon hardware. Require a successful runtime capability check before offering a provider. Keep the portable filter available when a provider is missing.
 
 ### Distance fog
 

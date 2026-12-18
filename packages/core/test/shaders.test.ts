@@ -58,10 +58,13 @@ test("checks vertex material slots and rejects writes and oversized uniforms", (
 
 test("keeps optional frame data separate from material uniforms", () => {
   const frame = { set: 3, binding: 0, type: "Frame", block_size: 32 };
+  const frameWithJitter = { set: 3, binding: 0, type: "Frame", block_size: 48 };
   const material = { ...frame, block_size: 16 };
   expect(shaderLayout("fs", { entryPoints: [{}], ubos: [frame] }, true).uniformBytes).toBe(0);
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [frameWithJitter] }, true).uniformBytes).toBe(0);
   expect(shaderLayout("fs", { entryPoints: [{}], ubos: [material, { ...frame, binding: 1 }] }, true).uniformBytes).toBe(16);
-  expect(() => shaderLayout("fs", { entryPoints: [{}], ubos: [material] }, true)).toThrow(/32-byte/);
+  expect(shaderLayout("fs", { entryPoints: [{}], ubos: [material, { ...frameWithJitter, binding: 1 }] }, true).uniformBytes).toBe(16);
+  expect(() => shaderLayout("fs", { entryPoints: [{}], ubos: [material] }, true)).toThrow(/32-byte or 48-byte/);
 });
 
 test("orders compute passes before draws, preserves uniform slices and releases shader assets", () => {
@@ -100,6 +103,9 @@ test("orders compute passes before draws, preserves uniform slices and releases 
   const desc = { code, threads: [8, 1, 1], uniformBytes: 4, textures: 0, inputs: [], outputs: [16] };
   const shader = assets.add(Shader, { ...desc, kind: "compute" });
   const fragment = assets.add(Shader, { ...desc, kind: "graphics", vertex: code, inputs: [16], textures: 1, outputs: [], uniformBytes: 0 });
+  expect(() => CustomMaterial({ shader: fragment, blend: "alpha", motion: "rigid" })).toThrow(/opaque/);
+  expect(() => CustomMaterial({ shader: fragment, depthWrite: false, motion: { shader: fragment } })).toThrow(/depth/);
+  expect(() => CustomMaterial({ shader: fragment, instanceCount: 2, motion: "rigid" })).toThrow(/instances/);
   const a = assets.add(StorageBuffer, new Uint8Array(16));
   const b = assets.add(StorageBuffer, new Uint8Array(16));
   const texture = assets.add(Texture, { width: 1, height: 1, pixels: new Uint8Array(4) });

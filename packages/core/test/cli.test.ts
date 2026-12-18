@@ -598,3 +598,88 @@ it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures the final window frame a
     rmSync(root, { recursive: true, force: true });
   }
 }, 60000);
+
+function motionCaptures(name: string, check: (capture: (frame: number) => Buffer) => void) {
+  const root = makeTempWorkspace("pp-motion-");
+  const fixture = join(import.meta.dir, "fixtures", name, "src/main.ts");
+  try {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/main.ts"), "export { default } from " + JSON.stringify(fixture) + ";");
+    function capture(frames: number) {
+      const file = join(root, frames + ".png");
+      const result = spawnSync(process.execPath, [
+        CLI_ENTRY,
+        "run",
+        "--root",
+        root,
+        "--width",
+        "161",
+        "--height",
+        "97",
+        "--frames",
+        String(frames),
+        "--screenshot",
+        file
+      ], { encoding: "utf8", timeout: 15000 });
+      expect(result.status, result.stderr).toBe(0);
+      return readFileSync(file);
+    }
+    check(capture);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures rigid motion and skinning independently of jitter and resets on cuts", () => {
+  motionCaptures("motion", capture => {
+    // Same final pose and jitter phase. Only the preceding transforms differ.
+    const invalid = capture(1);
+    const still = capture(2);
+    const right = capture(4);
+    expect(still.equals(invalid)).toBe(false);
+    expect(right.equals(still)).toBe(false);
+    expect(capture(6).equals(right)).toBe(true);
+    expect(capture(8).equals(right)).toBe(false);
+    expect(capture(9).equals(invalid)).toBe(true);
+    expect(capture(11).equals(invalid)).toBe(true);
+    // Moving both joints must match rigid motion. Moving just the upper
+    // joint must produce a gradient instead of a uniform velocity.
+    expect(capture(12).equals(right)).toBe(true);
+    const bend = capture(14);
+    for(const uniform of [still, right, invalid]) expect(bend.equals(uniform)).toBe(false);
+    expect(capture(16).equals(still)).toBe(true);
+  });
+}, 60000);
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("captures custom motion and visible reactive coverage", () => {
+  motionCaptures("custom-motion", capture => {
+    const invalid = capture(1);
+    const still = capture(2);
+    const rigid = capture(4);
+    expect(still.equals(invalid)).toBe(false);
+    expect(rigid.equals(still)).toBe(false);
+    expect(capture(6).equals(still)).toBe(true);
+    expect(capture(8).equals(rigid)).toBe(true);
+    expect(capture(9).equals(invalid)).toBe(true);
+    expect(capture(10).equals(invalid)).toBe(true); // Occluded glass
+    const half = capture(12);
+    expect(half.equals(still)).toBe(true); // Half coverage and zero velocity are both mid-gray.
+    expect(capture(14).equals(half)).toBe(true); // Additive
+    expect(capture(16).equals(half)).toBe(true); // Custom alpha
+    const overlap = capture(18);
+    const full = capture(20);
+    for(const other of [invalid, half, full]) expect(overlap.equals(other)).toBe(false);
+    expect(capture(22).equals(full)).toBe(true); // Explicit standard and custom masks
+    expect(capture(26).equals(still)).toBe(false); // Glass attenuates background motion confidence.
+  });
+}, 60000);
+
+it.skipIf(process.env.PP_TEST_VULKAN !== "1")("resolves TAA history and restarts after a cut or removal", () => {
+  motionCaptures("taa", capture => {
+    const first = capture(1);
+    expect(capture(5).equals(first)).toBe(false);
+    expect(capture(7).equals(first)).toBe(true);
+    expect(capture(9).equals(first)).toBe(false);
+    expect(capture(10).equals(first)).toBe(true);
+  });
+}, 60000);

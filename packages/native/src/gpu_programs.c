@@ -11,7 +11,7 @@ typedef struct {
   bool vertex_frame, fragment_frame;
   SDL_GPUShader *vertex, *fragment;
   SDL_GPUComputePipeline *compute;
-  SDL_GPUGraphicsPipeline *pipelines[3][PIPELINE_STATES];
+  SDL_GPUGraphicsPipeline *pipelines[4][PIPELINE_STATES];
 } Program;
 
 typedef struct {
@@ -35,7 +35,7 @@ static Storage *buffer_for(uint32_t id) {
 
 static void release(Program *p) {
   SDL_GPUDevice *device = pp_gpu_device();
-  for (unsigned i = 0; i < 3; i++) {
+  for (unsigned i = 0; i < 4; i++) {
     for (unsigned j = 0; j < PIPELINE_STATES; j++) {
       if (p->pipelines[i][j]) SDL_ReleaseGPUGraphicsPipeline(device, p->pipelines[i][j]);
     }
@@ -210,7 +210,7 @@ static bool resolve(const Program *p, const uint32_t *s, Resources *r) {
   return true;
 }
 
-bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t len, const float *model) {
+bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t len, const float *model, const float *previous) {
   // id, samplers, reads, writes, nearest mask, clamp mask, dispatch XYZ or mesh/state/instance count, resource IDs
   if (count < 9 || !s[0] || len > 4096) return false;
   Program *p = program_for(s[0]);
@@ -219,13 +219,13 @@ bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t
   Resources r = {0};
   if (!resolve(p, s, &r)) return false;
   if (model) {
-    if (s[7] >= PIPELINE_STATES) return false;
+    if (s[7] & ~(PP_CUSTOM_MOTION | PP_CUSTOM_REACTIVE | (PIPELINE_STATES - 1u))) return false;
     PPDraw *draw = calloc(1, sizeof(*draw) + len);
     if (!draw) return false;
     memcpy(draw->slots, s, count * sizeof(*s));
     draw->length = (uint32_t)len;
     if (len) memcpy(draw->data, data, len);
-    if (pp_queue_draw(draw, model)) return true;
+    if (pp_queue_draw(draw, model, previous)) return true;
     free(draw);
     return false;
   }
@@ -246,20 +246,25 @@ bool pp_run_program(const uint32_t *s, size_t count, const uint8_t *data, size_t
   return SDL_SubmitGPUCommandBuffer(cmd);
 }
 
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame) {
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, bool replay, const float *vp, const float *model, const float *frame) {
   const uint32_t *s = draw->slots;
   Program *p = program_for(s[0]);
   Resources r = {0};
   if (!p || p->compute || p->textures != s[1] || p->inputs != s[2] || p->uniform_bytes > draw->length || !resolve(p, s, &r)) return false;
-  SDL_GPUGraphicsPipeline **pipe = &p->pipelines[msaa ? 2 : hdr][s[7]];
-  if (!*pipe) *pipe = pp_gpu_pipeline(p->vertex, p->fragment, hdr, s[7], msaa);
+  uint32_t state = s[7] & (PIPELINE_STATES - 1u);
+  // Replaying a depth writer must match its visible fragments without changing depth.
+  bool equal = replay && ((state & 16u) || (s[7] & PP_CUSTOM_MOTION));
+  if (replay) state &= ~16u;
+  if (equal) state &= ~8u;
+  SDL_GPUGraphicsPipeline **pipe = &p->pipelines[equal ? 3 : msaa ? 2 : hdr][state];
+  if (!*pipe) *pipe = pp_gpu_pipeline(p->vertex, p->fragment, hdr, state, msaa, equal);
   if (!*pipe) return false;
   SDL_BindGPUGraphicsPipeline(pass, *pipe);
   SDL_PushGPUVertexUniformData(cmd, 0, vp, 64);
   SDL_PushGPUVertexUniformData(cmd, 1, model, 64);
   if (p->vertex_bytes) SDL_PushGPUVertexUniformData(cmd, 2, draw->data, p->vertex_bytes);
-  if (p->vertex_frame) SDL_PushGPUVertexUniformData(cmd, 2 + (p->vertex_bytes != 0), frame, 32);
-  if (p->fragment_frame) SDL_PushGPUFragmentUniformData(cmd, p->fragment_bytes != 0, frame, 32);
+  if (p->vertex_frame) SDL_PushGPUVertexUniformData(cmd, 2 + (p->vertex_bytes != 0), frame, 48);
+  if (p->fragment_frame) SDL_PushGPUFragmentUniformData(cmd, p->fragment_bytes != 0, frame, 48);
   if (p->vertex_inputs) SDL_BindGPUVertexStorageBuffers(pass, 0, r.input, p->vertex_inputs);
   if (p->fragment_bytes) SDL_PushGPUFragmentUniformData(cmd, 0, draw->data, p->fragment_bytes);
   if (p->textures) SDL_BindGPUFragmentSamplers(pass, 0, r.samplers, p->textures);

@@ -281,6 +281,8 @@ describe("partsandpatterns/render", () => {
       meshId?: number,
       drawFlags?: number,
       postFx?: number[],
+      fsr1?: boolean,
+      renderScale?: number,
       fxaa?: boolean,
       lights?: Float32Array
     }> = [];
@@ -297,8 +299,8 @@ describe("partsandpatterns/render", () => {
         calls.push({ kind: "beginCamera", clearColorTarget, lights: new Float32Array(lights) });
         return true;
       },
-      setPostFx(bi, bt, exp, sat, tm, fxaa = false) {
-        calls.push({ kind: "setPostFx", fxaa, postFx: [bi, bt, exp, sat, tm] });
+      setPostFx(bi, bt, exp, sat, tm, fxaa = false, renderScale = 1, fsr1 = false) {
+        calls.push({ kind: "setPostFx", fsr1, renderScale, fxaa, postFx: [bi, bt, exp, sat, tm] });
       },
       drawMesh(meshId, _model, _mat, _tex, _cast, drawFlags) {
         calls.push({ kind: "drawMesh", meshId, drawFlags });
@@ -330,6 +332,8 @@ describe("partsandpatterns/render", () => {
         transform: Transform.fromXYZ(0, 0, 6).lookingAt(0, 0, 0),
         bloom: { intensity: 0.5, threshold: 1.2 },
         colorGrading: { exposure: 1.5, saturation: 0.5 },
+        upscaling: "fsr1",
+        renderScale: 0.75,
         fxaa: true,
         tonemapping: "reinhard"
       }),
@@ -401,6 +405,8 @@ describe("partsandpatterns/render", () => {
     expect(postFxCalls[0]!.postFx![3]).toBeCloseTo(0.5);
     expect(postFxCalls[0]!.postFx![4]).toBe(1); // reinhard
     expect(postFxCalls[1]!.postFx).toEqual([0, 1, 1, 1, 3]); // AgX
+    expect(postFxCalls.map(c => c.fsr1)).toEqual([true, false, false]);
+    expect(postFxCalls.map(c => c.renderScale)).toEqual([0.75, 1, 1]);
     expect(postFxCalls.map(c => c.fxaa)).toEqual([true, false, false]);
     expect(postFxCalls[2]!.postFx).toEqual([0, 1, 1, 1, 0]); // 2d defaults to none
 

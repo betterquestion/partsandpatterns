@@ -1,6 +1,7 @@
 #ifndef MOCK_SDL3_SDL_H
 #define MOCK_SDL3_SDL_H
 #define SDL_GPU_CULLMODE_FRONT 2
+#define SDL_GPU_COMPAREOP_EQUAL 3
 #define SDL_GPU_COMPAREOP_ALWAYS 7
 
 #include <stdbool.h>
@@ -57,7 +58,8 @@ typedef enum SDL_GPUTextureFormat {
   SDL_GPU_TEXTUREFORMAT_R32_FLOAT = 2,
   SDL_GPU_TEXTUREFORMAT_D32_FLOAT = 3,
   SDL_GPU_TEXTUREFORMAT_D24_UNORM = 4,
-  SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT = 5
+  SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT = 5,
+  SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT = 6
 } SDL_GPUTextureFormat;
 
 typedef uint32_t SDL_GPUTextureUsageFlags;
@@ -119,7 +121,8 @@ typedef enum SDL_GPUCompareOp {
 
 typedef enum SDL_GPULoadOp {
   SDL_GPU_LOADOP_LOAD = 0,
-  SDL_GPU_LOADOP_CLEAR = 1
+  SDL_GPU_LOADOP_CLEAR = 1,
+  SDL_GPU_LOADOP_DONT_CARE = 2
 } SDL_GPULoadOp;
 
 typedef enum SDL_GPUStoreOp {
@@ -269,6 +272,11 @@ typedef struct SDL_GPUTextureRegion {
   uint32_t w, h, d;
 } SDL_GPUTextureRegion;
 
+typedef struct SDL_GPUTextureLocation {
+  SDL_GPUTexture *texture;
+  uint32_t mip_level, layer, x, y, z;
+} SDL_GPUTextureLocation;
+
 typedef struct SDL_GPUColorTargetInfo {
   SDL_GPUTexture *resolve_texture;
   SDL_GPUTexture *texture;
@@ -327,6 +335,7 @@ bool SDL_WaitAndAcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command_buffer,
 SDL_GPUCopyPass *SDL_BeginGPUCopyPass(SDL_GPUCommandBuffer *command_buffer);
 void SDL_UploadToGPUBuffer(SDL_GPUCopyPass *copy_pass, const SDL_GPUTransferBufferLocation *source, const SDL_GPUBufferRegion *destination, bool cycle);
 void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTransferInfo *source, const SDL_GPUTextureRegion *destination, bool cycle);
+void SDL_CopyGPUTextureToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, uint32_t w, uint32_t h, uint32_t d, bool cycle);
 void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass);
 
 SDL_GPURenderPass *SDL_BeginGPURenderPass(SDL_GPUCommandBuffer *command_buffer, const SDL_GPUColorTargetInfo *color_target_infos, uint32_t num_color_targets, const SDL_GPUDepthStencilTargetInfo *depth_stencil_target_info);

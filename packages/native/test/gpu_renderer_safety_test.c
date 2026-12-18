@@ -21,8 +21,8 @@ void pp_present_capture(const FrameCapture *capture, SDL_GPUCommandBuffer *cmd, 
 }
 
 void pp_release_programs(void) {}
-bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, const float *vp, const float *model, const float *frame) {
-  (void)cmd; (void)pass; (void)draw; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
+bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, bool replay, const float *vp, const float *model, const float *frame) {
+  (void)cmd; (void)pass; (void)draw; (void)replay; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
   return false;
 }
 
@@ -323,6 +323,10 @@ void SDL_UploadToGPUTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureTran
   assert(!source->transfer_buffer->mapped && !(source->offset % 512) && !(source->pixels_per_row % 64));
   assert(source->offset + source->pixels_per_row * 4 * destination->h <= source->transfer_buffer->size);
 }
+void SDL_CopyGPUTextureToTexture(SDL_GPUCopyPass *copy_pass, const SDL_GPUTextureLocation *source, const SDL_GPUTextureLocation *destination, uint32_t w, uint32_t h, uint32_t d, bool cycle) {
+  (void)w; (void)h; (void)d; (void)cycle;
+  assert(copy_pass != NULL && source != NULL && source->texture != NULL && destination != NULL && destination->texture != NULL);
+}
 void SDL_EndGPUCopyPass(SDL_GPUCopyPass *copy_pass) {
   assert(copy_pass != NULL);
   free(copy_pass);
@@ -615,7 +619,7 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   // Empty scenes only run a main pass.
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
   reset_frame_counters();
-  parts_and_patterns_gpu_end_frame();
+  assert(parts_and_patterns_gpu_end_frame());
   assert(g_mock.render_pass_count == 1 && g_mock.submitted_cmds == 1);
   reset_faults();
 
@@ -623,7 +627,7 @@ static void test_gizmo_append_ui_stride_and_pass_faults(SDL_Window *win) {
   assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights16));
   g_mock.fail_begin_render_pass_at = 1;
   reset_frame_counters();
-  parts_and_patterns_gpu_end_frame();
+  assert(!parts_and_patterns_gpu_end_frame());
   assert(g_mock.canceled_cmds == 1 && g_mock.submitted_cmds == 0 && g_mock.live_cmds == 0);
   reset_faults();
 
@@ -685,6 +689,25 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
   reset_frame_counters();
   parts_and_patterns_gpu_end_frame();
   assert(g_mock.draw_indexed_calls == 1 && g_mock.instances == 100 && !g_gpu.joint_bytes);
+
+  // A mismatched previous palette must never index into the next instance.
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  float previous_pose[32] = {0};
+  previous_pose[28] = -5;
+  parts_and_patterns_gpu_set_temporal_view(true, previous_pose);
+  for (int i = 0; i < 3; i++) {
+    pose[28] = (float)i;
+    assert(parts_and_patterns_gpu_draw_skinned_motion(101, identity16, mat16, 16, 0, false, 0,
+        pose, 32, identity16, previous_pose, i == 1 ? 16 : 32));
+  }
+  previous_pose[28] = 123;
+  assert(g_gpu.motion_count == 2 && g_gpu.motion_draws[1].index == 2);
+  assert(g_gpu.draws[1].joint_start == 4 && g_gpu.draws[2].joint_start == 6);
+  assert(g_gpu.joint_data[32 + 28] == -5 && g_gpu.joint_data[128 + 28] == -5);
+  assert(g_gpu.joint_bytes == 5 * sizeof(pose) && g_gpu.history_bytes == 2 * sizeof(pose));
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_mock.draw_indexed_calls == 3 && g_mock.instances == 5 && !g_gpu.history_bytes);
   assert(parts_and_patterns_gpu_upload_mesh(101, verts, 24, indices, 3) && !rig->skin);
   assert(parts_and_patterns_gpu_delete_mesh(101));
 
@@ -715,6 +738,136 @@ static void test_delete_multicam_pipelines_and_post_fx(SDL_Window *win) {
     assert(g_mock.bound_pipelines[0] == g_gpu.pbr_hdr_opaque_cull);
     assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
   }
+  // Scaling alone requests a composite, with full-resolution overlay depth.
+  assert(scene_extent(641, 0.5f) == 321 && scene_extent(1, 0.1f) == 1);
+  for (int attempt = 0; attempt < 5; attempt++) {
+    assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+    assert(g_gpu.cameras[0].render_scale == 1);
+    parts_and_patterns_gpu_set_render_scale(attempt == 2 ? -1 : 0.5f, attempt >= 3);
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0u);
+    reset_frame_counters();
+    if (attempt == 0) g_mock.fail_create_texture_at = 1;
+    // A failed full-size EASU allocation must retain bilinear scaling.
+    if (attempt == 3) g_mock.fail_create_texture_at = 2;
+    parts_and_patterns_gpu_end_frame();
+    assert(g_gpu.window_depth.width == 640 && g_gpu.window_depth.height == 480);
+    if (attempt == 1 || attempt >= 3) {
+      assert(g_gpu.post_w == 320 && g_gpu.post_h == 240);
+      assert(g_gpu.scaled_depth.width == 320 && g_gpu.scaled_depth.height == 240);
+      assert(g_gpu.cameras[0].frame[4] == 320 && g_gpu.cameras[0].frame[5] == 240);
+      if (attempt == 4) {
+        assert(g_gpu.fsr_input->w == 320 && g_gpu.fsr_input->h == 240);
+        assert(g_gpu.fsr_input->format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        assert(g_gpu.fsr_output->w == 640 && g_gpu.fsr_output->h == 480);
+        assert(g_gpu.fsr_output->format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+        assert(g_mock.draw_primitives_calls == 3);
+        assert(g_mock.bound_pipelines[2] == g_gpu.easu && g_mock.bound_pipelines[3] == g_gpu.rcas);
+      } else {
+        assert(g_mock.draw_primitives_calls == 1);
+        assert(g_mock.bound_pipelines[1] == g_gpu.post_composite_pipeline);
+      }
+    } else {
+      assert(g_mock.draw_primitives_calls == 0 && g_gpu.cameras[0].frame[4] == 640);
+    }
+  }
+  // Diagnostic targets are transient. Missing history must clear the
+  // velocity target, and an allocation failure must preserve scene rendering.
+  float stable[32];
+  memcpy(stable, identity16, sizeof(float) * 16);
+  memcpy(stable + 16, identity16, sizeof(float) * 16);
+  assert(!g_gpu.velocity && !g_gpu.temporal_depth.texture);
+  for (int frame = 0; frame < 5; frame++) {
+    assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+    parts_and_patterns_gpu_set_render_scale(0.5f, false);
+    if (frame < 4) parts_and_patterns_gpu_set_temporal_view(frame != 3, stable);
+    if (frame == 1) parts_and_patterns_gpu_draw_motion_mesh(100, identity16, mat16, 16, 200, false, 0, identity16);
+    else parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+    reset_frame_counters();
+    if (!frame) g_mock.fail_create_texture_at = 1;
+    assert(parts_and_patterns_gpu_end_frame());
+    assert(g_mock.draw_indexed_calls == (frame == 1 ? 2 : 1));
+    assert(g_mock.draw_primitives_calls == 1);
+    assert((g_gpu.temporal_depth.texture != NULL) == (frame >= 1 && frame <= 3));
+    if (frame == 1 || frame == 2) {
+      assert(g_gpu.velocity && g_gpu.velocity->w == 320 && g_gpu.velocity->h == 240);
+      assert(g_mock.render_pass_count == 3 && g_mock.bound_pipelines[1] == g_gpu.motion_pipeline);
+    } else {
+      assert(!g_gpu.velocity && !g_gpu.motion_draws && g_mock.render_pass_count == 2);
+    }
+  }
+  // A reactive pass replays only transparent draws, preserves the normal
+  // instance savings and releases its target when no camera needs it.
+  for (int frame = 0; frame < 3; frame++) {
+    assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+    if (frame == 0) parts_and_patterns_gpu_set_reactive_view();
+    if (frame == 1) parts_and_patterns_gpu_set_temporal_view(true, stable);
+    parts_and_patterns_gpu_set_render_scale(0.5f, false);
+    parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+    for (int i = 0; i < 2; i++) {
+      parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND);
+    }
+    reset_frame_counters();
+    assert(parts_and_patterns_gpu_end_frame());
+    assert(parts_and_patterns_gpu_saved_draws() == 1);
+    assert(g_mock.draw_indexed_calls == (frame == 2 ? 2 : 3));
+    assert((g_gpu.velocity != NULL) == (frame == 1));
+    if (frame == 2) assert(!g_gpu.reactive);
+    else assert(g_gpu.reactive && g_gpu.reactive->w == 320 && g_gpu.reactive->h == 240);
+  }
+  // TAA skips empty motion passes, uses RG16F for dynamic-only motion, and fuses
+  // display composition unless bloom, scaling, FXAA or AgX require a separate pass.
+  float taa_data[54] = {0};
+  memcpy(taa_data, identity16, sizeof(float) * 16);
+  memcpy(taa_data + 16, identity16, sizeof(float) * 16);
+  memcpy(taa_data + 36, identity16, sizeof(float) * 16);
+  taa_data[33] = 1.0f;
+  taa_data[34] = 0.875f;
+  for (int frame = 0; frame < 4; frame++) {
+    assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+    parts_and_patterns_gpu_set_taa(taa_data);
+    parts_and_patterns_gpu_set_render_scale(frame == 3 ? 0.5f : 1.0f, false);
+    parts_and_patterns_gpu_set_camera_post_fx(frame == 2 ? 0.5f : 0.0f, 1.0f, 1.0f, 1.0f, PARTS_AND_PATTERNS_TONEMAP_ACES, false);
+    if (frame == 1) parts_and_patterns_gpu_draw_motion_mesh(100, identity16, mat16, 16, 200, false, 0, identity16);
+    else parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+    reset_frame_counters();
+    assert(parts_and_patterns_gpu_end_frame());
+    if (frame == 0) {
+      assert(!g_gpu.velocity && g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taa_composite_pipeline);
+    } else if (frame == 1) {
+      assert(g_gpu.velocity && g_gpu.velocity_format == SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT);
+      assert(g_mock.render_pass_count == 3 && g_mock.bound_pipelines[1] == g_gpu.motion_pipeline_rg16 &&
+             g_mock.bound_pipelines[2] == g_gpu.taa_composite_pipeline);
+    } else if (frame == 2) {
+      assert(!g_gpu.velocity && g_mock.bound_pipelines[1] == g_gpu.taa_pipeline);
+    } else {
+      assert(!g_gpu.velocity && g_gpu.post_w == 320 && g_gpu.post_h == 240);
+      assert(g_gpu.history[0].w[0] == 640 && g_gpu.history[0].h[0] == 480);
+      assert(g_mock.render_pass_count == 2 && g_mock.bound_pipelines[1] == g_gpu.taau_composite_pipeline);
+    }
+  }
+  // Verify per-camera and render-target TAA history slots and automatic release on removal.
+  assert(parts_and_patterns_gpu_create_render_texture(301, 256, 128));
+  float taa_rt[54] = {0};
+  ((uint32_t *)taa_rt)[32] = 2u;
+  taa_rt[34] = 0.875f;
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  assert(parts_and_patterns_gpu_set_camera_target(301));
+  parts_and_patterns_gpu_set_taa(taa_rt);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  assert(parts_and_patterns_gpu_begin_camera(true, 0, 0, 0, 1, identity16, identity16, cam4, lights208, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_gpu.taa_target_pipeline && g_gpu.history[0].color[0] && g_gpu.history[1].color[0]);
+  assert(g_gpu.history[1].target_id == 301 && g_gpu.history[1].w[0] == 256 && g_gpu.history[1].h[0] == 128);
+  // Drop render-target TAA on next frame: only its slot is released while window camera keeps history.
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights208));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 200, false, 0);
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_gpu.history[0].color[0] && !g_gpu.history[1].color[0]);
+  parts_and_patterns_gpu_delete_texture(301);
   // Verify the full atlas and resolve path with a single caster.
   lights208[211] = 1;
   lights208[228] = 10;
@@ -862,10 +1015,10 @@ static void test_render_targets(SDL_Window *win) {
   custom->slots[1] = 2;
   custom->slots[6] = 15;
   custom->slots[10] = 1;
-  assert(!pp_queue_draw(custom, data));
+  assert(!pp_queue_draw(custom, data, NULL));
   assert(g_gpu.draw_count == 0);
   custom->slots[10] = 2;
-  assert(pp_queue_draw(custom, data));
+  assert(pp_queue_draw(custom, data, NULL));
   assert(parts_and_patterns_gpu_begin_camera(false, 0, 0, 0, 1, data, data, data, data, 16));
   assert(parts_and_patterns_gpu_set_camera_target(1));
   assert(g_gpu.cameras[0].clear_color_target && !g_gpu.cameras[1].clear_color_target);
