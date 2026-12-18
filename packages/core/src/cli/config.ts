@@ -1,3 +1,9 @@
+export type NativePluginConfig = string | {
+  readonly plugin: string,
+  /** Allow startup/export to continue if this plugin is unavailable or unsupported on the target. */
+  readonly optional?: boolean
+};
+
 export interface PartsAndPatternsConfig {
   /** Entrypoint TypeScript/JavaScript module that default-exports a `Game`. Defaults to `"src/main.ts"`. */
   readonly entry?: string,
@@ -13,8 +19,8 @@ export interface PartsAndPatternsConfig {
   readonly height?: number,
   /** Release executable name (also used for saves) and optional pack policy. */
   readonly build?: { readonly name?: string, readonly assets?: PackOptions },
-  /** Optional native plugin shared library paths to load at startup. */
-  readonly plugins?: readonly string[]
+  /** Native plugin packages or shared library paths to load at startup. */
+  readonly plugins?: readonly NativePluginConfig[]
 }
 
 export function defineConfig(config: PartsAndPatternsConfig): PartsAndPatternsConfig {

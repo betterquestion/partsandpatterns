@@ -1,8 +1,9 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import { assertNativeHostBuilt } from "../native/index.ts";
 import type { PartsAndPatternsConfig } from "./config.ts";
+import type { ResolvedNativePlugin } from "./helpers.ts";
 import { readLayout, words, writePacks } from "./packs.ts";
 
 interface ExportOptions {
@@ -10,7 +11,7 @@ interface ExportOptions {
   staging: string,
   bundle: string,
   assets: string,
-  plugins: string[],
+  plugins: ReadonlyArray<string | ResolvedNativePlugin>,
   title: string,
   width: number,
   height: number,
@@ -60,13 +61,29 @@ export function exportGame(options: ExportOptions) {
     files.push("data/" + pack.name);
   }
   if(plugins.length) mkdirSync(join(output, "plugins"));
-  for(const [i, plugin] of plugins.entries()) {
-    const extension = extname(plugin);
-    if(!/^\.[a-zA-Z0-9]+$/.test(extension)) throw new Error("Expected a native library extension: " + plugin);
+  const copiedPluginFiles = new Set<string>();
+  for(const [i, raw] of plugins.entries()) {
+    const pluginPath = typeof raw === "string" ? raw : raw.entry;
+    const deps = typeof raw === "string" ? [] : raw.dependencies;
+    const optional = typeof raw === "string" ? false : raw.optional;
+    const extension = extname(pluginPath);
+    if(!/^\.[a-zA-Z0-9]+$/.test(extension)) throw new Error("Expected a native library extension: " + pluginPath);
     const filename = "plugin-" + i + extension;
-    copyFileSync(plugin, join(output, "plugins", filename));
-    parts.push(field(filename));
+    copyFileSync(pluginPath, join(output, "plugins", filename));
+    copiedPluginFiles.add(filename);
+    parts.push(field((optional ? "?" : "") + filename));
     files.push("plugins/" + filename);
+    for(const dep of deps) {
+      const depName = basename(dep);
+      if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(depName)) {
+        throw new Error("Invalid native plugin dependency filename: " + dep);
+      }
+      if(!copiedPluginFiles.has(depName)) {
+        copyFileSync(dep, join(output, "plugins", depName));
+        copiedPluginFiles.add(depName);
+        files.push("plugins/" + depName);
+      }
+    }
   }
   parts.push(readFileSync(options.bundle));
   const payload = Buffer.concat(parts);

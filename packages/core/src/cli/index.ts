@@ -23,7 +23,7 @@ import {
   createSerializedRebuildQueue,
   formatHelpText,
   parseArgs,
-  resolveNativePluginPath,
+  resolveNativePlugin,
   validatePositiveInt,
   type SerializedRebuildQueue
 } from "./helpers.ts";
@@ -354,12 +354,15 @@ async function main(): Promise<void> {
 
     if(args.command === "build") {
       if((args.assetsDir ?? config.assetsDir) !== undefined && !existsSync(assetsDir)) throw new Error("Missing assets directory: " + assetsDir);
+      const resolvedPlugins = plugins
+        .map(plugin => resolveNativePlugin(args.rootDir, plugin))
+        .filter((p): p is NonNullable<typeof p> => p !== null);
       const executable = exportGame({
         root: args.rootDir,
         staging: outDir,
         assets: assetsDir,
         bundle: bundlePath,
-        plugins: plugins.map(plugin => resolveNativePluginPath(args.rootDir, plugin)),
+        plugins: resolvedPlugins,
         title,
         width,
         height,
@@ -398,7 +401,9 @@ async function main(): Promise<void> {
       hostArgs.push("--max-fps", String(args.maxFps));
     }
     for(const plugin of plugins) {
-      hostArgs.push("--plugin", resolveNativePluginPath(args.rootDir, plugin));
+      const resolved = resolveNativePlugin(args.rootDir, plugin);
+      if(!resolved) continue;
+      hostArgs.push(resolved.optional ? "--optional-plugin" : "--plugin", resolved.entry);
     }
 
     if(!devModules) {
