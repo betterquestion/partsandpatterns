@@ -79,10 +79,46 @@ void pp_queries_destroy(PPQueries *q)
     q->destroy(q->device, q->pool, NULL);
     SDL_free(q);
 }
+
+bool pp_vulkan_interop_device(SDL_GPUDevice *device, PartsAndPatternsGpuDeviceInfo *out)
+{
+    if (!device || !out || !device->driverData) return false;
+    const char *driver = SDL_GetGPUDeviceDriver(device);
+    if (!driver || SDL_strcmp(driver, "vulkan") != 0) return false;
+    VulkanRenderer *r = (VulkanRenderer *)device->driverData;
+    out->native_instance = (void *)r->instance;
+    out->native_physical_device = (void *)r->physicalDevice;
+    out->native_device = (void *)r->logicalDevice;
+    out->native_queue = (void *)r->unifiedQueue;
+    out->native_queue_family = r->queueFamilyIndex;
+    out->native_get_instance_proc_addr = (void (*)(void))SDL_Vulkan_GetVkGetInstanceProcAddr();
+    out->native_get_device_proc_addr = (void (*)(void))r->vkGetDeviceProcAddr;
+    return true;
+}
+
+void *pp_vulkan_interop_cmd(SDL_GPUCommandBuffer *cmd)
+{
+    if (!cmd) return NULL;
+    return (void *)((VulkanCommandBuffer *)cmd)->commandBuffer;
+}
+
+bool pp_vulkan_interop_texture(SDL_GPUTexture *tex, PartsAndPatternsGpuTextureHandle *out)
+{
+    if (!tex || !out) return false;
+    VulkanTextureContainer *c = (VulkanTextureContainer *)tex;
+    if (!c->activeTexture) return false;
+    out->native_handle = (uint64_t)(uintptr_t)c->activeTexture->image;
+    out->native_view = (uint64_t)(uintptr_t)c->activeTexture->fullView;
+    out->native_format = (uint32_t)SDLToVK_TextureFormat[c->header.info.format];
+    return true;
+}
 #else
 PPQueries *pp_queries_create(SDL_GPUCommandBuffer *cmd, Uint32 capacity) { return NULL; }
 void pp_queries_reset(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 capacity) {}
 void pp_queries_stamp(PPQueries *q, SDL_GPUCommandBuffer *cmd, Uint32 index) {}
 bool pp_queries_read(PPQueries *q, Uint32 pairs, double *ms) { return false; }
 void pp_queries_destroy(PPQueries *q) {}
+bool pp_vulkan_interop_device(SDL_GPUDevice *device, PartsAndPatternsGpuDeviceInfo *out) { (void)device; (void)out; return false; }
+void *pp_vulkan_interop_cmd(SDL_GPUCommandBuffer *cmd) { (void)cmd; return NULL; }
+bool pp_vulkan_interop_texture(SDL_GPUTexture *tex, PartsAndPatternsGpuTextureHandle *out) { (void)tex; (void)out; return false; }
 #endif

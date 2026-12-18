@@ -12,7 +12,8 @@ export const CapabilityId = {
   Http: 7,
   Audio: 8,
   Physics2D: 9,
-  Physics3D: 10
+  Physics3D: 10,
+  Reconstruction: 11
 } as const;
 export type CapabilityIdValue = (typeof CapabilityId)[keyof typeof CapabilityId];
 

@@ -308,6 +308,10 @@ if(PP_VULKAN_TIMESTAMPS AND SDL_VULKAN)
     TARGET_DIRECTORY SDL3-static PROPERTIES HEADER_FILE_ONLY TRUE)
   configure_file(src/vulkan_timestamps.c.in vulkan_timestamps.c @ONLY)
   target_sources(SDL3-static PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/vulkan_timestamps.c")
+  target_include_directories(SDL3-static PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/generated"
+  )
   target_sources(host-services PRIVATE src/gpu_profile.c)
   target_compile_definitions(host-services PUBLIC PP_VULKAN_TIMESTAMPS=1)
 endif()

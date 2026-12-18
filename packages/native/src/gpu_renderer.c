@@ -1,8 +1,12 @@
 #include "parts_and_patterns_gpu.h"
+#include "parts_and_patterns_plugin_loader.h"
 #include "shaders_embed.h"
 #include "gpu_profile.h"
 #include "gpu_capture.h"
 #include "gpu_programs.h"
+#ifdef PP_VULKAN_TIMESTAMPS
+#include "vulkan_timestamps.h"
+#endif
 
 #ifdef PP_VULKAN_FP16
 #include <vulkan/vulkan_core.h>
@@ -122,6 +126,11 @@ typedef struct GpuState {
   SDL_GPUGraphicsPipeline *taa_pipeline, *taa_composite_pipeline, *taa_target_pipeline;
   SDL_GPUGraphicsPipeline *taau_pipeline, *taau_composite_pipeline;
   TaaHistory history[MAX_FRAME_CAMERAS];
+  const PartsAndPatternsReconstructionVtable *recon_plugin;
+  bool recon_initialized;
+  bool recon_failed;
+  SDL_GPUTexture *recon_output;
+  uint32_t recon_w, recon_h;
   SDL_GPUTexture *reactive;
   uint32_t reactive_w, reactive_h;
   SDL_GPUTextureFormat reactive_format;
@@ -1150,6 +1159,9 @@ static void release_temporal_targets(bool keep_depth, bool keep_motion, bool kee
 }
 
 static void release_history_slot(TaaHistory *slot) {
+  if (g_gpu.recon_plugin && g_gpu.recon_initialized && g_gpu.recon_plugin->reset_camera && slot->camera_id) {
+    g_gpu.recon_plugin->reset_camera(g_gpu.recon_plugin->user_data, slot->camera_id, slot->target_id);
+  }
   for (int i = 0; i < 2; i++) {
     if (slot->color[i]) SDL_ReleaseGPUTexture(g_gpu.device, slot->color[i]);
     slot->color[i] = NULL;
@@ -1165,8 +1177,23 @@ static void release_unused_history(bool keep_used) {
   }
 }
 
+static void shutdown_reconstruction_plugin(void) {
+  if (g_gpu.recon_output) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.recon_output);
+    g_gpu.recon_output = NULL;
+  }
+  g_gpu.recon_w = g_gpu.recon_h = 0;
+  if (g_gpu.recon_plugin && g_gpu.recon_initialized && g_gpu.recon_plugin->shutdown) {
+    g_gpu.recon_plugin->shutdown(g_gpu.recon_plugin->user_data);
+  }
+  g_gpu.recon_plugin = NULL;
+  g_gpu.recon_initialized = false;
+  g_gpu.recon_failed = false;
+}
+
 void parts_and_patterns_gpu_shutdown(void) {
   release_unused_history(false);
+  shutdown_reconstruction_plugin();
   if (g_gpu.taa_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_pipeline);
   g_gpu.taa_pipeline = NULL;
   if (g_gpu.taa_composite_pipeline) SDL_ReleaseGPUGraphicsPipeline(g_gpu.device, g_gpu.taa_composite_pipeline);
@@ -2304,6 +2331,175 @@ static SDL_GPUTexture *resolve_taa(SDL_GPUCommandBuffer *cmd, const PendingCamer
   return slot->color[0];
 }
 
+static PartsAndPatternsGpuBackend current_gpu_backend(void) {
+  const char *driver = g_gpu.device ? SDL_GetGPUDeviceDriver(g_gpu.device) : NULL;
+  if (!driver) return PARTS_AND_PATTERNS_GPU_BACKEND_UNKNOWN;
+  if (strcmp(driver, "vulkan") == 0) return PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN;
+  if (strcmp(driver, "direct3d12") == 0) return PARTS_AND_PATTERNS_GPU_BACKEND_D3D12;
+  if (strcmp(driver, "metal") == 0) return PARTS_AND_PATTERNS_GPU_BACKEND_METAL;
+  return PARTS_AND_PATTERNS_GPU_BACKEND_UNKNOWN;
+}
+
+static void fill_gpu_device_info(PartsAndPatternsGpuDeviceInfo *info) {
+  memset(info, 0, sizeof(*info));
+  info->struct_size = sizeof(*info);
+  info->backend = current_gpu_backend();
+  info->driver_name = g_gpu.device ? SDL_GetGPUDeviceDriver(g_gpu.device) : NULL;
+  info->shader_formats = (uint32_t)g_gpu.shader_format;
+  info->sdl_device = g_gpu.device;
+  SDL_PropertiesID props = g_gpu.device ? SDL_GetGPUDeviceProperties(g_gpu.device) : 0;
+  if (props) {
+    info->device_name = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, NULL);
+    info->driver_info = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, NULL);
+    if (!info->driver_info) {
+      info->driver_info = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, NULL);
+    }
+  }
+#ifdef PP_VULKAN_TIMESTAMPS
+  if (info->backend == PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN) {
+    pp_vulkan_interop_device(g_gpu.device, info);
+  }
+#endif
+}
+
+static void fill_texture_handle(SDL_GPUTexture *tex, uint32_t w, uint32_t h,
+                                SDL_GPUTextureFormat fmt, PartsAndPatternsGpuTextureHandle *out) {
+  memset(out, 0, sizeof(*out));
+  if (!tex) return;
+  out->sdl_texture = tex;
+  out->width = w;
+  out->height = h;
+  out->sdl_format = (uint32_t)fmt;
+#ifdef PP_VULKAN_TIMESTAMPS
+  if (current_gpu_backend() == PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN) {
+    pp_vulkan_interop_texture(tex, out);
+  }
+#endif
+}
+
+static const PartsAndPatternsReconstructionVtable *get_reconstruction_plugin(void) {
+  const PartsAndPatternsReconstructionVtable *vtable =
+    (const PartsAndPatternsReconstructionVtable *)parts_and_patterns_plugins_get_capability(
+      PARTS_AND_PATTERNS_CAP_RECONSTRUCTION);
+  if (!vtable || vtable->struct_size < sizeof(*vtable) ||
+      vtable->abi_version != PARTS_AND_PATTERNS_RECONSTRUCTION_ABI_VERSION ||
+      !vtable->reconstruct) {
+    return NULL;
+  }
+  if (vtable != g_gpu.recon_plugin) {
+    if (g_gpu.recon_plugin && g_gpu.recon_initialized && g_gpu.recon_plugin->shutdown) {
+      g_gpu.recon_plugin->shutdown(g_gpu.recon_plugin->user_data);
+    }
+    g_gpu.recon_plugin = vtable;
+    g_gpu.recon_initialized = false;
+    g_gpu.recon_failed = false;
+  }
+  if (g_gpu.recon_failed) return NULL;
+  if (!g_gpu.recon_initialized) {
+    if (vtable->init) {
+      PartsAndPatternsGpuDeviceInfo info;
+      fill_gpu_device_info(&info);
+      if (vtable->init(vtable->user_data, &info) != 0) {
+        g_gpu.recon_failed = true;
+        return NULL;
+      }
+    }
+    g_gpu.recon_initialized = true;
+  }
+  return vtable;
+}
+
+static bool ensure_recon_output(uint32_t w, uint32_t h) {
+  if (g_gpu.recon_output && g_gpu.recon_w == w && g_gpu.recon_h == h) return true;
+  if (g_gpu.recon_output) SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.recon_output);
+  g_gpu.recon_output = NULL;
+  g_gpu.recon_w = g_gpu.recon_h = 0;
+  SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  if (SDL_GPUTextureSupportsFormat(g_gpu.device, g_gpu.hdr_format, SDL_GPU_TEXTURETYPE_2D,
+        usage | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE)) {
+    usage |= SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
+  }
+  SDL_GPUTextureCreateInfo info;
+  memset(&info, 0, sizeof(info));
+  info.type = SDL_GPU_TEXTURETYPE_2D;
+  info.format = g_gpu.hdr_format;
+  info.usage = usage;
+  info.width = w;
+  info.height = h;
+  info.layer_count_or_depth = 1;
+  info.num_levels = 1;
+  g_gpu.recon_output = SDL_CreateGPUTexture(g_gpu.device, &info);
+  if (!g_gpu.recon_output) return false;
+  g_gpu.recon_w = w;
+  g_gpu.recon_h = h;
+  return true;
+}
+
+static SDL_GPUTexture *run_plugin_reconstruction(
+  SDL_GPUCommandBuffer *cmd,
+  const PendingCameraPass *cam,
+  uint32_t scene_w,
+  uint32_t scene_h,
+  uint32_t out_w,
+  uint32_t out_h,
+  bool has_motion,
+  bool has_reactive,
+  SDL_GPUTexture *direct_output
+) {
+  const PartsAndPatternsReconstructionVtable *vtable = get_reconstruction_plugin();
+  if (!vtable) return NULL;
+  SDL_GPUTexture *dst = direct_output;
+  if (!dst) {
+    if (!ensure_recon_output(out_w, out_h)) return NULL;
+    dst = g_gpu.recon_output;
+  }
+  PartsAndPatternsReconstructionFrame frame;
+  memset(&frame, 0, sizeof(frame));
+  frame.struct_size = sizeof(frame);
+  frame.camera_id = cam->camera_id;
+  frame.target_id = cam->target ? cam->target->tex_id : 0;
+  frame.render_width = scene_w;
+  frame.render_height = scene_h;
+  frame.output_width = out_w;
+  frame.output_height = out_h;
+  if (!cam->reuse) frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_RESET;
+  if (has_motion && g_gpu.velocity) frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_HAS_MOTION;
+  if (has_reactive && g_gpu.reactive) frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_HAS_REACTIVE;
+  if (!cam->clear_color_target) frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_IS_OVERLAY;
+  frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_LINEAR_OUTPUT;
+  if (!memcmp(cam->stable_matrices, cam->stable_matrices + 16, 64)) {
+    frame.flags |= PARTS_AND_PATTERNS_RECON_FLAG_CAMERA_STATIC;
+  }
+  frame.jitter_px[0] = cam->frame[8];
+  frame.jitter_px[1] = cam->frame[9];
+  frame.jitter_ndc[0] = cam->jitter_ndc[0];
+  frame.jitter_ndc[1] = cam->jitter_ndc[1];
+  frame.exposure = cam->post_fx[2];
+  frame.sharpness = cam->sharpness;
+  frame.history_weight = cam->history_weight;
+  frame.elapsed_time = cam->frame[3];
+  memcpy(frame.view_proj, cam->stable_matrices, 16 * sizeof(float));
+  memcpy(frame.prev_view_proj, cam->stable_matrices + 16, 16 * sizeof(float));
+  memcpy(frame.reproject, cam->reproject, 16 * sizeof(float));
+  frame.sdl_command_buffer = cmd;
+#ifdef PP_VULKAN_TIMESTAMPS
+  if (current_gpu_backend() == PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN) {
+    frame.native_command_buffer = pp_vulkan_interop_cmd(cmd);
+  }
+#endif
+  fill_texture_handle(g_gpu.hdr_color_tex, scene_w, scene_h, g_gpu.hdr_format, &frame.color);
+  fill_texture_handle(g_gpu.temporal_depth.texture, scene_w, scene_h, g_gpu.depth_format, &frame.depth);
+  if (has_motion && g_gpu.velocity) {
+    fill_texture_handle(g_gpu.velocity, scene_w, scene_h, g_gpu.velocity_format, &frame.motion);
+  }
+  if (has_reactive && g_gpu.reactive) {
+    fill_texture_handle(g_gpu.reactive, scene_w, scene_h, g_gpu.reactive_format, &frame.reactive);
+  }
+  fill_texture_handle(dst, out_w, out_h, g_gpu.hdr_format, &frame.output);
+  if (vtable->reconstruct(vtable->user_data, &frame) != 0) return NULL;
+  return dst;
+}
+
 static bool run_post_fullscreen_pass(
   SDL_GPUCommandBuffer *cmd,
   SDL_GPUTexture *target_tex,
@@ -2390,7 +2586,7 @@ uint32_t parts_and_patterns_gpu_saved_draws(void) { return g_gpu.saved_draws; }
 bool parts_and_patterns_gpu_end_frame(void) {
   g_gpu.saved_draws = 0;
   if (!g_gpu.frame_active) return false;
-  bool submitted = false, used_depth = false, used_motion = false, used_reactive = false;
+  bool submitted = false, used_depth = false, used_motion = false, used_reactive = false, used_recon = false;
   for (uint32_t i = 0; i < MAX_FRAME_CAMERAS; i++) g_gpu.history[i].used = false;
   g_gpu.frame_active = false;
 
@@ -2638,8 +2834,15 @@ bool parts_and_patterns_gpu_end_frame(void) {
         used_reactive |= ready && mask;
         bool target_composited = false;
         if (ready) {
-          float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
-          resolve_taa(cmd, cam, tw, th, mask, vel_mode, false, cam->target->texture, true, &target_composited);
+          SDL_GPUTexture *plugin_out = run_plugin_reconstruction(cmd, cam, tw, th, tw, th,
+            run_motion, mask, cam->target->texture);
+          if (plugin_out) {
+            target_composited = true;
+            used_recon = true;
+          } else {
+            float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
+            resolve_taa(cmd, cam, tw, th, mask, vel_mode, false, cam->target->texture, true, &target_composited);
+          }
         }
         if (!target_composited) {
           SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
@@ -2747,6 +2950,7 @@ bool parts_and_patterns_gpu_end_frame(void) {
       bool motion = cam->view == VIEW_MOTION;
       bool ready = false;
       bool taa_composited = false;
+      bool plugin_reconstructed = false;
       SDL_GPUTexture *bloom_source = g_gpu.hdr_color_tex;
       if (diagnostic) {
         used_depth = true;
@@ -2777,15 +2981,25 @@ bool parts_and_patterns_gpu_end_frame(void) {
           bool taau = scaled && !cam->fsr1;
           uint32_t out_w = taau ? swap_w : scene_w;
           uint32_t out_h = taau ? swap_h : scene_h;
-          float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
-          bool fuse = !use_bloom && (!scaled || taau) && cam->clear_color_target && !cam->fxaa &&
-            cam->post_fx[4] != PARTS_AND_PATTERNS_TONEMAP_AGX;
-          SDL_GPUTexture *result = resolve_taa(cmd, cam, out_w, out_h, mask, vel_mode, taau,
-            fuse ? swap_tex : NULL, false, &taa_composited);
-          if (result) {
-            source = result;
+          SDL_GPUTexture *plugin_out = run_plugin_reconstruction(cmd, cam, scene_w, scene_h,
+            out_w, out_h, run_motion, mask, NULL);
+          if (plugin_out) {
+            source = plugin_out;
+            plugin_reconstructed = true;
+            used_recon = true;
             if (taau) scaled = false;
-            else bloom_source = result;
+            else bloom_source = plugin_out;
+          } else {
+            float vel_mode = !run_motion ? 0.0f : motion_rg16 ? 1.0f : 2.0f;
+            bool fuse = !use_bloom && (!scaled || taau) && cam->clear_color_target && !cam->fxaa &&
+              cam->post_fx[4] != PARTS_AND_PATTERNS_TONEMAP_AGX;
+            SDL_GPUTexture *result = resolve_taa(cmd, cam, out_w, out_h, mask, vel_mode, taau,
+              fuse ? swap_tex : NULL, false, &taa_composited);
+            if (result) {
+              source = result;
+              if (taau) scaled = false;
+              else bloom_source = result;
+            }
           }
         }
       }
@@ -2806,7 +3020,7 @@ bool parts_and_patterns_gpu_end_frame(void) {
       }
 
       // 4. Composite HDR + Bloom -> Grading -> Tonemapping -> sRGB onto swapchain
-      bool taa_unfused = taa && !taa_composited && source != g_gpu.hdr_color_tex;
+      bool taa_unfused = taa && !taa_composited && !plugin_reconstructed && source != g_gpu.hdr_color_tex;
       float comp_u[12] = {
         3.0f,
         use_bloom ? cam->post_fx[0] : 0.0f,
@@ -2938,6 +3152,11 @@ bool parts_and_patterns_gpu_end_frame(void) {
 
 reset_frame:
   release_unused_history(submitted);
+  if ((!submitted || !used_recon) && g_gpu.recon_output) {
+    SDL_ReleaseGPUTexture(g_gpu.device, g_gpu.recon_output);
+    g_gpu.recon_output = NULL;
+    g_gpu.recon_w = g_gpu.recon_h = 0;
+  }
   g_gpu.motion_count = 0;
   release_temporal_targets(used_depth, used_motion, used_reactive);
   clear_custom_draws();

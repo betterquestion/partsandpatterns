@@ -46,6 +46,93 @@ typedef int (*PartsAndPatternsPluginInitFn)(const PartsAndPatternsHostApi *api);
 
 #define PARTS_AND_PATTERNS_PLUGIN_INIT_SYMBOL "parts_and_patterns_plugin_init_v1"
 
+#define PARTS_AND_PATTERNS_RECONSTRUCTION_ABI_VERSION 1
+
+typedef enum PartsAndPatternsGpuBackend {
+  PARTS_AND_PATTERNS_GPU_BACKEND_UNKNOWN = 0,
+  PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN = 1,
+  PARTS_AND_PATTERNS_GPU_BACKEND_D3D12 = 2,
+  PARTS_AND_PATTERNS_GPU_BACKEND_METAL = 3
+} PartsAndPatternsGpuBackend;
+
+typedef enum PartsAndPatternsReconstructionFlags {
+  PARTS_AND_PATTERNS_RECON_FLAG_RESET = 1u << 0,
+  PARTS_AND_PATTERNS_RECON_FLAG_HAS_MOTION = 1u << 1,
+  PARTS_AND_PATTERNS_RECON_FLAG_HAS_REACTIVE = 1u << 2,
+  PARTS_AND_PATTERNS_RECON_FLAG_IS_OVERLAY = 1u << 3,
+  PARTS_AND_PATTERNS_RECON_FLAG_LINEAR_OUTPUT = 1u << 4,
+  PARTS_AND_PATTERNS_RECON_FLAG_CAMERA_STATIC = 1u << 5
+} PartsAndPatternsReconstructionFlags;
+
+typedef struct PartsAndPatternsGpuDeviceInfo {
+  uint32_t struct_size;
+  PartsAndPatternsGpuBackend backend;
+  const char *driver_name;
+  const char *device_name;
+  const char *driver_info;
+  uint32_t shader_formats;
+  void *sdl_device;
+  void *native_instance;
+  void *native_physical_device;
+  void *native_device;
+  void *native_queue;
+  uint32_t native_queue_family;
+  void (*native_get_instance_proc_addr)(void);
+  void (*native_get_device_proc_addr)(void);
+} PartsAndPatternsGpuDeviceInfo;
+
+typedef struct PartsAndPatternsGpuTextureHandle {
+  void *sdl_texture;
+  uint64_t native_handle;
+  uint64_t native_view;
+  uint32_t width;
+  uint32_t height;
+  uint32_t sdl_format;
+  uint32_t native_format;
+} PartsAndPatternsGpuTextureHandle;
+
+typedef struct PartsAndPatternsReconstructionFrame {
+  uint32_t struct_size;
+  uint32_t camera_id;
+  uint32_t target_id;
+  uint32_t render_width;
+  uint32_t render_height;
+  uint32_t output_width;
+  uint32_t output_height;
+  uint32_t flags;
+  float jitter_px[2];
+  float jitter_ndc[2];
+  float exposure;
+  float sharpness;
+  float history_weight;
+  float elapsed_time;
+  float view_proj[16];
+  float prev_view_proj[16];
+  float reproject[16];
+  void *sdl_command_buffer;
+  void *native_command_buffer;
+  PartsAndPatternsGpuTextureHandle color;
+  PartsAndPatternsGpuTextureHandle depth;
+  PartsAndPatternsGpuTextureHandle motion;
+  PartsAndPatternsGpuTextureHandle reactive;
+  PartsAndPatternsGpuTextureHandle output;
+} PartsAndPatternsReconstructionFrame;
+
+/**
+ * Capability vtable registered under PARTS_AND_PATTERNS_CAP_RECONSTRUCTION.
+ * `reconstruct` returns 0 when it writes linear HDR scene color into
+ * `frame->output`, or non-zero to fall back to the built-in path.
+ */
+typedef struct PartsAndPatternsReconstructionVtable {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  void *user_data;
+  int (*init)(void *user_data, const PartsAndPatternsGpuDeviceInfo *device);
+  int (*reconstruct)(void *user_data, const PartsAndPatternsReconstructionFrame *frame);
+  void (*reset_camera)(void *user_data, uint32_t camera_id, uint32_t target_id);
+  void (*shutdown)(void *user_data);
+} PartsAndPatternsReconstructionVtable;
+
 #ifdef __cplusplus
 }
 #endif

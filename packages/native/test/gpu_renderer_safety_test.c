@@ -21,6 +21,24 @@ void pp_present_capture(const FrameCapture *capture, SDL_GPUCommandBuffer *cmd, 
 }
 
 void pp_release_programs(void) {}
+static void *g_mock_recon_cap = NULL;
+void *parts_and_patterns_plugins_get_capability(PartsAndPatternsCapabilityId cap_id) {
+  return cap_id == PARTS_AND_PATTERNS_CAP_RECONSTRUCTION ? g_mock_recon_cap : NULL;
+}
+const char *SDL_GetGPUDeviceDriver(SDL_GPUDevice *device) {
+  (void)device;
+  return "vulkan";
+}
+SDL_PropertiesID SDL_GetGPUDeviceProperties(SDL_GPUDevice *device) {
+  (void)device;
+  return 1u;
+}
+const char *SDL_GetStringProperty(SDL_PropertiesID props, const char *name, const char *default_value) {
+  (void)props;
+  if (strcmp(name, SDL_PROP_GPU_DEVICE_NAME_STRING) == 0) return "MockGPU";
+  if (strcmp(name, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING) == 0) return "MockDriver 1.0";
+  return default_value;
+}
 bool pp_bind_draw(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const PPDraw *draw, bool hdr, bool msaa, bool replay, const float *vp, const float *model, const float *frame) {
   (void)cmd; (void)pass; (void)draw; (void)replay; (void)hdr; (void)msaa; (void)vp; (void)model; (void)frame;
   return false;
@@ -1030,6 +1048,104 @@ static void test_render_targets(SDL_Window *win) {
   assert(!g_mock.live_textures);
 }
 
+typedef struct MockReconState {
+  int init_calls;
+  int reconstruct_calls;
+  int shutdown_calls;
+  int return_code;
+  PartsAndPatternsGpuDeviceInfo last_device;
+  PartsAndPatternsReconstructionFrame last_frame;
+} MockReconState;
+
+static int mock_recon_init(void *user_data, const PartsAndPatternsGpuDeviceInfo *device) {
+  MockReconState *st = (MockReconState *)user_data;
+  st->init_calls++;
+  st->last_device = *device;
+  return 0;
+}
+
+static int mock_recon_run(void *user_data, const PartsAndPatternsReconstructionFrame *frame) {
+  MockReconState *st = (MockReconState *)user_data;
+  st->reconstruct_calls++;
+  st->last_frame = *frame;
+  return st->return_code;
+}
+
+static void mock_recon_shutdown(void *user_data) {
+  MockReconState *st = (MockReconState *)user_data;
+  st->shutdown_calls++;
+}
+
+static void test_reconstruction_plugin_hook(SDL_Window *win) {
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_init(win));
+  const float verts[8 * 3] = { 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 };
+  const uint32_t idx[3] = { 0, 1, 2 };
+  assert(parts_and_patterns_gpu_upload_mesh(100, verts, 3, idx, 3));
+  float identity16[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+  float cam4[4] = { 0, 0, 5, 1 };
+  float lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS] = {0};
+  float mat16[16] = { 1,1,1,1, 0, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+  float taa_data[54] = {0};
+  memcpy(taa_data, identity16, sizeof(identity16));
+  memcpy(taa_data + 16, identity16, sizeof(identity16));
+  memcpy(taa_data + 36, identity16, sizeof(identity16));
+  ((uint32_t *)taa_data)[32] = 7u;
+  taa_data[34] = 0.875f;
+  taa_data[35] = 0.25f;
+  taa_data[52] = 0.002f;
+  taa_data[53] = -0.004f;
+
+  MockReconState st = {0};
+  PartsAndPatternsReconstructionVtable vtable = {
+    .struct_size = sizeof(vtable),
+    .abi_version = PARTS_AND_PATTERNS_RECONSTRUCTION_ABI_VERSION,
+    .user_data = &st,
+    .init = mock_recon_init,
+    .reconstruct = mock_recon_run,
+    .shutdown = mock_recon_shutdown
+  };
+  g_mock_recon_cap = &vtable;
+
+  // 1. Plugin returns 0: reconstructs 0.5x scaled HDR into 640x480 recon_output and bypasses built-in TAAU.
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_set_render_scale(0.5f, false);
+  parts_and_patterns_gpu_set_camera_post_fx(0.0f, 1.0f, 1.75f, 1.0f, PARTS_AND_PATTERNS_TONEMAP_ACES, false);
+  parts_and_patterns_gpu_draw_motion_mesh(100, identity16, mat16, 16, 0, false, 0, identity16);
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(st.init_calls == 1 && st.reconstruct_calls == 1);
+  assert(st.last_device.backend == PARTS_AND_PATTERNS_GPU_BACKEND_VULKAN);
+  assert(st.last_device.sdl_device == g_gpu.device);
+  assert(strcmp(st.last_device.device_name, "MockGPU") == 0);
+  assert(st.last_frame.camera_id == 7u && st.last_frame.target_id == 0u);
+  assert(st.last_frame.render_width == 320 && st.last_frame.render_height == 240);
+  assert(st.last_frame.output_width == 640 && st.last_frame.output_height == 480);
+  assert(st.last_frame.exposure == 1.75f && st.last_frame.sharpness == 0.25f);
+  assert(st.last_frame.color.sdl_texture == g_gpu.hdr_color_tex);
+  assert(st.last_frame.depth.sdl_texture == g_gpu.temporal_depth.texture);
+  assert(st.last_frame.motion.sdl_texture == g_gpu.velocity);
+  assert(st.last_frame.output.sdl_texture == g_gpu.recon_output);
+  assert((st.last_frame.flags & PARTS_AND_PATTERNS_RECON_FLAG_RESET) != 0);
+  assert((st.last_frame.flags & PARTS_AND_PATTERNS_RECON_FLAG_HAS_MOTION) != 0);
+  assert(!g_gpu.taau_composite_pipeline && !g_gpu.taa_composite_pipeline);
+
+  // 2. Plugin declines (returns -1): falls back cleanly to built-in TAAU and releases recon_output.
+  st.return_code = -1;
+  assert(parts_and_patterns_gpu_begin_frame(0, 0, 0, 1, identity16, identity16, cam4, lights));
+  parts_and_patterns_gpu_set_taa(taa_data);
+  parts_and_patterns_gpu_set_render_scale(0.5f, false);
+  parts_and_patterns_gpu_draw_mesh_ex(100, identity16, mat16, 16, 0, false, 0);
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(st.reconstruct_calls == 2 && g_gpu.taau_composite_pipeline != NULL && g_gpu.recon_output == NULL);
+
+  parts_and_patterns_gpu_shutdown();
+  assert(st.shutdown_calls == 1);
+  g_mock_recon_cap = NULL;
+  assert(!g_mock.live_textures);
+}
+
 int main(void) {
   SDL_Window win = { .id = 1 };
   supported = SDL_GPU_SHADERFORMAT_MSL;
@@ -1055,6 +1171,7 @@ int main(void) {
   test_mesh_upload_faults_and_atomic_replacement(&win);
   test_gizmo_append_ui_stride_and_pass_faults(&win);
   test_delete_multicam_pipelines_and_post_fx(&win);
+  test_reconstruction_plugin_hook(&win);
   printf("ALL GPU RENDERER SAFETY TESTS PASSED\n");
   return 0;
 }
