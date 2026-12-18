@@ -1,0 +1,37 @@
+{
+  "name": "@partsandpatterns/upscaling",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "partsAndPatterns": {
+    "upscalingProviders": {
+      "dlss": {
+        "optional": true,
+        "redistributable": true
+      },
+      "fsr": {
+        "optional": true,
+        "redistributable": true
+      },
+      "xess": {
+        "optional": true,
+        "redistributable": true
+      },
+      "metalfx": {
+        "optional": true,
+        "redistributable": true
+      }
+    }
+  },
+  "dependencies": {
+    "partsandpatterns": "workspace:*"
+  },
+  "scripts": {
+    "test": "bun test test"
+  }
+}

@@ -4,6 +4,15 @@ export type NativePluginConfig = string | {
   readonly optional?: boolean
 };
 
+export interface UpscalingConfig {
+  /**
+   * Restrict which native upscaling provider plugins are included in exports and
+   * loaded at startup (e.g. `["dlss", "fsr"]`). Omit to include all applicable,
+   * redistributable providers for the target platform.
+   */
+  readonly include?: readonly string[]
+}
+
 export interface PartsAndPatternsConfig {
   /** Entrypoint TypeScript/JavaScript module that default-exports a `Game`. Defaults to `"src/main.ts"`. */
   readonly entry?: string,
@@ -20,7 +29,9 @@ export interface PartsAndPatternsConfig {
   /** Release executable name (also used for saves) and optional pack policy. */
   readonly build?: { readonly name?: string, readonly assets?: PackOptions },
   /** Native plugin packages or shared library paths to load at startup. */
-  readonly plugins?: readonly NativePluginConfig[]
+  readonly plugins?: readonly NativePluginConfig[],
+  /** Upscaling provider export configuration for `@partsandpatterns/upscaling`. */
+  readonly upscaling?: UpscalingConfig
 }
 
 export function defineConfig(config: PartsAndPatternsConfig): PartsAndPatternsConfig {

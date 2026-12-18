@@ -23,7 +23,7 @@
     "example:match-3": "bun --cwd examples/match-3 partsandpatterns",
     "example:rally-racer-3d": "bun --cwd examples/rally-racer-3d partsandpatterns",
     "example:island-hopper-3d": "bun --cwd examples/island-hopper-3d partsandpatterns",
-    "test": "bun test packages/core/test packages/physics-2d/test packages/physics-3d/test scripts",
+    "test": "bun test packages/core/test packages/physics-2d/test packages/physics-3d/test packages/upscaling/test scripts",
     "typecheck": "bun x tsc --noEmit",
     "lint": "bun x oxlint && bun scripts/check-boundaries.ts",
     "lint:fix": "bun x oxlint --fix",
