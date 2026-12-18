@@ -2312,7 +2312,7 @@ static bool run_post_fullscreen_pass(
   SDL_GPUGraphicsPipeline *pipeline,
   SDL_GPUTexture *tex0,
   SDL_GPUTexture *tex1,
-  const float post_uniform_8[8]
+  const float post_uniform_12[12]
 ) {
   SDL_GPUColorTargetInfo cinfo;
   memset(&cinfo, 0, sizeof(cinfo));
@@ -2330,16 +2330,16 @@ static bool run_post_fullscreen_pass(
   if (!pass) return false;
   // Dedicated FSR shaders use one texture and no post uniforms.
   bool inspect = pipeline == g_gpu.inspect_pipeline;
-  pp_profile_start_pass(cmd, inspect ? "Inspect" : !post_uniform_8 ? (pipeline == g_gpu.easu ? "EASU" : "RCAS") :
-    post_uniform_8[0] == 0 ? "Bloom extract" : post_uniform_8[0] == 1 ? "Blur X" :
-    post_uniform_8[0] == 2 ? "Blur Y" : "Composite");
+  pp_profile_start_pass(cmd, inspect ? "Inspect" : !post_uniform_12 ? (pipeline == g_gpu.easu ? "EASU" : "RCAS") :
+    post_uniform_12[0] == 0 ? "Bloom extract" : post_uniform_12[0] == 1 ? "Blur X" :
+    post_uniform_12[0] == 2 ? "Blur Y" : "Composite");
   SDL_BindGPUGraphicsPipeline(pass, pipeline);
-  if (post_uniform_8) SDL_PushGPUFragmentUniformData(cmd, 0, post_uniform_8, 8 * sizeof(float));
+  if (post_uniform_12) SDL_PushGPUFragmentUniformData(cmd, 0, post_uniform_12, 12 * sizeof(float));
   SDL_GPUTextureSamplerBinding bindings[2] = {
     { tex0 ? tex0 : g_gpu.white_texture, inspect ? g_gpu.nearest_sampler : g_gpu.clamp_sampler },
     { tex1 ? tex1 : g_gpu.white_texture, inspect ? g_gpu.nearest_sampler : g_gpu.clamp_sampler }
   };
-  SDL_BindGPUFragmentSamplers(pass, 0, bindings, post_uniform_8 ? 2 : 1);
+  SDL_BindGPUFragmentSamplers(pass, 0, bindings, post_uniform_12 ? 2 : 1);
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
   SDL_EndGPURenderPass(pass);
   pp_profile_end_pass(cmd);
@@ -2791,14 +2791,14 @@ bool parts_and_patterns_gpu_end_frame(void) {
       }
       if (use_bloom) {
         // 2. Bloom bright-pass extract + 2x2 downsample (hdr -> bloom_tex_a)
-        float extract_u[8] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f };
+        float extract_u[12] = { 0.0f, cam->post_fx[1], cam->post_fx[2], cam->post_fx[3], cam->post_fx[4], 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, bloom_source, g_gpu.white_texture, extract_u);
 
         // 3. Separable 9-tap Gaussian blur (2 passes H+V with stride 1 then stride 2)
-        float blur_h1[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_v1[8] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_h2[8] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float blur_v2[8] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_h1[12] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v1[12] = { 2.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_h2[12] = { 1.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        float blur_v2[12] = { 2.0f, 2.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h1);
         run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_a, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_b, g_gpu.white_texture, blur_v1);
         run_post_fullscreen_pass(cmd, g_gpu.bloom_tex_b, SDL_GPU_LOADOP_DONT_CARE, NULL, g_gpu.post_hdr_pipeline, g_gpu.bloom_tex_a, g_gpu.white_texture, blur_h2);
@@ -2806,7 +2806,8 @@ bool parts_and_patterns_gpu_end_frame(void) {
       }
 
       // 4. Composite HDR + Bloom -> Grading -> Tonemapping -> sRGB onto swapchain
-      float comp_u[8] = {
+      bool taa_unfused = taa && !taa_composited && source != g_gpu.hdr_color_tex;
+      float comp_u[12] = {
         3.0f,
         use_bloom ? cam->post_fx[0] : 0.0f,
         cam->post_fx[2],
@@ -2814,7 +2815,11 @@ bool parts_and_patterns_gpu_end_frame(void) {
         cam->post_fx[4],
         cam->clear_color_target ? 0.0f : 1.0f,
         cam->fxaa ? 1.0f : 0.0f,
-        scaled ? 1.0f : 0.0f
+        scaled ? 1.0f : 0.0f,
+        taa_unfused && !(scaled && cam->fsr1) ? cam->sharpness : 0.0f,
+        taa_unfused && !cam->clear_color_target ? 1.0f : 0.0f,
+        0.0f,
+        0.0f
       };
       // FSR 1 consumes anti-aliased, display-referred color before UI.
       SDL_GPUGraphicsPipeline *composite = cam->clear_color_target

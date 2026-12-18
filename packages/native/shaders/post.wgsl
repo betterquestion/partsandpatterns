@@ -9,6 +9,9 @@ struct PostUniforms {
   // z = fxaa
   // w = spatial upscale
   params1: vec4<f32>,
+  // x = taa display sharpening (unfused path only; history remains unsharpened)
+  // y = derive overlay alpha from TAA history depth (1 - depth > 0)
+  params2: vec4<f32>,
 };
 
 @group(2) @binding(0) var u_tex0: texture_2d<f32>;
@@ -148,6 +151,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     hdr = textureLoad(u_tex0, px, 0);
   }
   if (u_post.params1.z > 0.5) { hdr = fxaa(hdr, uv, source_px, hdr_dims); }
+  if (u_post.params2.x > 0.0) {
+    let n = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(0, -1), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let s = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(0, 1), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let w = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(-1, 0), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let e = max(textureLoad(u_tex0, clamp(source_px + vec2<i32>(1, 0), vec2<i32>(0), hdr_max), 0).rgb, vec3<f32>(0.0));
+    let c = max(hdr.rgb, vec3<f32>(0.0));
+    let lo = min(c, min(min(n, s), min(w, e)));
+    let hi = max(c, max(max(n, s), max(w, e)));
+    let blur = (n + s + w + e) * 0.25;
+    hdr = vec4<f32>(clamp(c + (c - blur) * u_post.params2.x, lo, hi), hdr.a);
+  }
   var bloom = vec3<f32>(0.0);
   if (u_post.params0.y > 0.0) {
     bloom = textureSampleLevel(u_tex1, u_linear, in.uv, 0.0).rgb;
@@ -177,6 +191,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
   let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
   let bloom_energy = max(bloom.r, max(bloom.g, bloom.b)) * bloom_intensity;
-  let out_alpha = select(1.0, clamp(hdr.a + bloom_energy, 0.0, 1.0), is_overlay > 0.5);
+  let src_alpha = select(hdr.a, select(0.0, 1.0, hdr.a > 1e-5), u_post.params2.y > 0.5);
+  let out_alpha = select(1.0, clamp(src_alpha + bloom_energy, 0.0, 1.0), is_overlay > 0.5);
   return vec4<f32>(srgb, out_alpha);
 }
