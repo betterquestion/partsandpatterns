@@ -1,3 +1,4 @@
+export type { DynamicResolutionOptions } from "./dynamic-resolution.ts";
 export {
   Upscaler,
   Upscaling,

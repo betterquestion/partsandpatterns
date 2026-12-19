@@ -198,6 +198,54 @@ describe("UpscalingManager detection and selection", () => {
 });
 
 describe("UpscalingFeature ECS integration", () => {
+  test("adapts render packets independently and resets to fixed presets", () => {
+    const backend = new HeadlessRenderBackend();
+    const game = createGame({ mode: "test" })
+      .insertResource(RenderBackendResource, backend)
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
+      .use(new UpscalingFeature({ capabilities: createMockCapabilities() }));
+    const camera = game.world.spawn(...camera3D(), Upscaler({
+      method: "fsr1",
+      quality: "native",
+      dynamicResolution: { minScale: 0.6, maxScale: 0.8 }
+    }));
+    const other = game.world.spawn(...camera3D(), Upscaler({
+      method: "bilinear",
+      quality: "quality",
+      dynamicResolution: { targetFps: 30 }
+    }));
+    game.start();
+
+    function frames(count: number, fps: number) {
+      for(let i = 0; i < count; i++) game.frame(1 / fps);
+      return backend.lastPacket!.cameras.find(cam => cam.entity === camera)!.renderScale;
+    }
+
+    frames(1, 2);
+    expect(frames(11, 60)).toBeCloseTo(0.8);
+    expect(frames(24, 58)).toBeCloseTo(0.8);
+    const otherScale = game.world.get(other, Camera3D)!.renderScale;
+    expect(otherScale).toBeGreaterThan(2 / 3);
+    expect(frames(12, 30)).toBeCloseTo(0.75);
+    expect(frames(60, 30)).toBeCloseTo(0.6);
+    expect(game.world.get(other, Camera3D)!.renderScale).toBe(otherScale);
+    expect(frames(72, 90)).toBeCloseTo(0.8);
+
+    const settings = game.world.get(camera, Upscaler)!;
+    settings.quality = "performance";
+    expect(frames(1, 60)).toBeCloseTo(0.6);
+    settings.dynamicResolution = null;
+    expect(frames(1, 60)).toBe(0.5);
+    settings.dynamicResolution = {};
+    expect(frames(12, 120)).toBeCloseTo(0.55);
+    settings.enabled = false;
+    expect(frames(1, 120)).toBe(1);
+    settings.enabled = true;
+    expect(frames(1, 120)).toBe(0.5);
+  });
+
   test("applies resolved provider settings to Camera3D and manages TAA lifecycle", () => {
     const game = createGame({ mode: "test" })
       .insertResource(RenderBackendResource, new HeadlessRenderBackend())

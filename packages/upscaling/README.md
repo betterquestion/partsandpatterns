@@ -43,6 +43,24 @@ const game = createGame()
 export default game;
 ```
 
+## Dynamic resolution
+
+Opt in on a window camera by passing an options object. An empty object uses the defaults shown here.
+
+```ts
+Upscaler({
+  method: "auto",
+  quality: "quality",
+  dynamicResolution: { targetFps: 60, minScale: 0.5, maxScale: 1 }
+})
+```
+
+The camera starts at the preset scale, clamped to the configured range. Changing the preset scale, scale limits, or FPS target restarts adaptation. Set `dynamicResolution` to `null` to return to fixed quality. The FPS target must be finite and positive, with `0 < minScale <= maxScale <= 1`. Render textures retain their fixed dimensions.
+
+Every 12 valid frames, the controller discards the fastest and slowest samples and averages the remaining unscaled frame times. It lowers scale by 0.05 above 105% of the frame budget and raises it by 0.05 below 90%. Between those thresholds it holds steady.
+
+All cameras observe the same total frame time. CPU bottlenecks can drive scale down without improving FPS, and a frame cap at the target can prevent recovery. Choose a target below the cap to leave room for recovery.
+
 ## Runtime selection and diagnostics
 
 Use the `Upscaling` ECS resource to inspect available providers and switch implementations at runtime:
