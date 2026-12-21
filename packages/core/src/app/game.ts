@@ -9,7 +9,7 @@ import {
 import { PlatformResource, type PlatformInputEvent } from "../platform/index.ts";
 import { FixedClock, FixedTime, RealClock, RealTime, Time, VirtualClock } from "../time/index.ts";
 import { ErrorHandler, isDevOverlayHandler, type ErrorHandlerFn, type ErrorSource } from "./errors.ts";
-import { EventReader, Events, EventWriter, type EventToken } from "./events.ts";
+import { EventReader, Events, EventWriter, type EventToken, type ReadParam } from "./events.ts";
 import { Fibers, FiberScheduler } from "./fibers.ts";
 import { buildScheduleSystemKeys, serializeScheduleSetConfigs, serializeSystemSignature } from "./reload-signature.ts";
 import { NextState, State, type RunCondition, type StateDef } from "./state.ts";
@@ -36,9 +36,20 @@ import {
   type SystemAccess,
   type SystemDef,
   type SystemParamDescriptor,
+  type SystemParamsSchema,
   type SystemSet
 } from "./system.ts";
-import { createTriggerState, Interval, markTriggerRun, pollTrigger, type SystemTrigger, type TriggerState } from "./trigger.ts";
+import {
+  createEventState,
+  createIntervalState,
+  Interval,
+  markTriggerRun,
+  pollTrigger,
+  type EventReadCheck,
+  type IntervalTrigger,
+  type SystemTrigger,
+  type TriggerState
+} from "./trigger.ts";
 
 export type FeatureClass = abstract new (...args: any[]) => Feature;
 export type ZeroArgFeatureClass = new () => Feature;
@@ -573,14 +584,27 @@ export class Game {
   }
 
   /** Passing an `Every` trigger registers an `Update` system that only runs when the trigger is due. */
+  addSystem(target: ScheduleKey | IntervalTrigger, sys: SystemDef<any>): this;
+  // Last, so that a missing read() is the error TypeScript reports
+  /** Passing an event token registers an `Update` system that only runs when events are pending. It must `read()` that token. */
+  addSystem<T, P extends SystemParamsSchema>(event: EventToken<T>, sys: SystemDef<P> & EventReadCheck<P, T>): this;
   addSystem(target: ScheduleKey | SystemTrigger, sys: SystemDef<any>): this {
     this.assertNotStarted(`add system "${sys.name}"`);
     const trigger = typeof target === "string" ? undefined : target;
     const schedule = typeof target === "string" ? target : Update;
-    if(!trigger && Object.values(sys.params).includes(Interval)) {
+    if(trigger?.__kind !== "every" && Object.values(sys.params).includes(Interval)) {
+      const where = trigger ? `triggered by event "${trigger.name}"` : `in schedule "${schedule}"`;
       throw new Error(
-        `System "${sys.name}" in schedule "${schedule}" uses Interval: register it with Every.seconds(), Every.realSeconds() or Every.frames() instead of a schedule`
+        `System "${sys.name}" ${where} uses Interval: register it with Every.seconds(), Every.realSeconds() or Every.frames() instead`
       );
+    }
+    if(trigger?.__kind === "event") {
+      const reads = Object.values(sys.params as SystemParamsSchema).some(
+        param => (param as ReadParam).__kind === "read" && (param as ReadParam).event === trigger
+      );
+      if(!reads) {
+        throw new Error(`System "${sys.name}" is triggered by event "${trigger.name}" but has no read() parameter for it`);
+      }
     }
     let list = this.rawSchedules.get(schedule);
     if(!list) {
@@ -817,7 +841,9 @@ export class Game {
     setConfigs?: ReadonlyMap<number, StoredSetConfig>,
     trigger?: SystemTrigger
   ): CompiledSystem {
-    const triggerState = trigger && createTriggerState(trigger, this.triggerClock(trigger));
+    const triggerState: TriggerState | undefined = trigger && (trigger.__kind === "event"
+      ? createEventState(this.world.requireResource(trigger.resourceToken))
+      : createIntervalState(trigger, this.triggerClock(trigger)));
     const access = analyzeSystemAccess(def);
     const resolvedParams: Record<string, unknown> = {};
     const queries: Array<Query<any>> = [];
@@ -859,7 +885,9 @@ export class Game {
         }
         case "read": {
           const store = this.world.requireResource(desc.event.resourceToken);
-          resolvedParams[key] = new EventReader(store);
+          const reader = new EventReader(store);
+          if(triggerState?.kind === "event" && desc.event === trigger) triggerState.readers.push(reader);
+          resolvedParams[key] = reader;
           break;
         }
         case "commands":
@@ -872,7 +900,7 @@ export class Game {
           resolvedParams[key] = this.world.requireResource(desc.currentToken);
           break;
         case "interval":
-          resolvedParams[key] = triggerState!.interval;
+          if(triggerState?.kind === "every") resolvedParams[key] = triggerState.interval;
           break;
       }
     }
@@ -880,7 +908,7 @@ export class Game {
     return { def, access, resolvedParams, queries, conditions, trigger: triggerState };
   }
 
-  private triggerClock(trigger: SystemTrigger): { readonly elapsed: number } {
+  private triggerClock(trigger: IntervalTrigger): { readonly elapsed: number } {
     switch(trigger.clock) {
       case "virtual":
         return this.world.requireResource(Time);
