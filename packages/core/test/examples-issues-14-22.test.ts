@@ -49,13 +49,13 @@ describe("Issues #14 & #22 regressions", () => {
     const sensorEvents = world.requireResource(SensorEntered2D.resourceToken);
 
     let playerEntity: Entity | undefined;
-    for(const [entity, { body }] of world.query(query({ body: RigidBody2D }))) {
+    for(const { $entity: entity, body } of world.query(query({ body: RigidBody2D }))) {
       if(body.type === "dynamic") playerEntity = entity;
     }
     expect(playerEntity).toBeDefined();
 
     const coinEntities: Entity[] = [];
-    for(const [entity] of world.query(query().where(Sensor2D))) {
+    for(const { $entity: entity } of world.query(query().where(Sensor2D))) {
       coinEntities.push(entity);
     }
     expect(coinEntities.length).toBe(4);
@@ -67,7 +67,7 @@ describe("Issues #14 & #22 regressions", () => {
     sensorEvents.send({ sensor: coinEntities[0]!, visitor: playerEntity! });
     for(let i = 0; i < 4; i++) game60.frame(1 / 60);
 
-    const hudAfterOne = Array.from(world.query(query({ text: UiText })), ([, { text }]) => text.text);
+    const hudAfterOne = Array.from(world.query(query({ text: UiText })), ({ text }) => text.text);
     expect(hudAfterOne).toContain("COINS: 1 / 4");
 
     // Collect remaining 3 coins -> transitions to victory
@@ -76,7 +76,7 @@ describe("Issues #14 & #22 regressions", () => {
     }
     for(let i = 0; i < 4; i++) game60.frame(1 / 60);
 
-    const hudVictory = Array.from(world.query(query({ text: UiText })), ([, { text }]) => text.text);
+    const hudVictory = Array.from(world.query(query({ text: UiText })), ({ text }) => text.text);
     expect(hudVictory).toContain("COINS: 4 / 4");
     expect(hudVictory.some(t => t.includes("VICTORY"))).toBe(true);
 
@@ -93,8 +93,8 @@ describe("Issues #14 & #22 regressions", () => {
     camB.start();
     for(let i = 0; i < 30; i++) camA.frame(1 / 60);
     for(let i = 0; i < 60; i++) camB.frame(1 / 120);
-    const camPosA = camA.world.query(query({ tf: Transform }).where(Camera2D)).single()[1].tf.position.x;
-    const camPosB = camB.world.query(query({ tf: Transform }).where(Camera2D)).single()[1].tf.position.x;
+    const camPosA = camA.world.query(query({ tf: Transform }).where(Camera2D)).single().tf.position.x;
+    const camPosB = camB.world.query(query({ tf: Transform }).where(Camera2D)).single().tf.position.x;
     expect(Math.abs(camPosA - camPosB)).toBeLessThan(0.15);
   });
 
@@ -114,11 +114,11 @@ describe("Issues #14 & #22 regressions", () => {
     for(let i = 0; i < 60; i++) g120.frame(1 / 120);
 
     let marble60 = 0;
-    for(const [, { tf, body }] of g60.world.query(query({ tf: Transform, body: RigidBody3D }))) {
+    for(const { tf, body } of g60.world.query(query({ tf: Transform, body: RigidBody3D }))) {
       if(body.type === "dynamic" && tf.position.z > 2) marble60 = tf.position.x;
     }
     let marble120 = 0;
-    for(const [, { tf, body }] of g120.world.query(query({ tf: Transform, body: RigidBody3D }))) {
+    for(const { tf, body } of g120.world.query(query({ tf: Transform, body: RigidBody3D }))) {
       if(body.type === "dynamic" && tf.position.z > 2) marble120 = tf.position.x;
     }
     expect(marble60).toBeGreaterThan(0.2);
@@ -126,20 +126,20 @@ describe("Issues #14 & #22 regressions", () => {
     expect(Math.abs(marble60 - marble120) / marble60).toBeLessThan(0.25);
 
     // Camera follow consistency
-    const camX60 = g60.world.query(query({ tf: Transform }).where(Camera3D)).single()[1].tf.position.x;
-    const camX120 = g120.world.query(query({ tf: Transform }).where(Camera3D)).single()[1].tf.position.x;
+    const camX60 = g60.world.query(query({ tf: Transform }).where(Camera3D)).single().tf.position.x;
+    const camX120 = g120.world.query(query({ tf: Transform }).where(Camera3D)).single().tf.position.x;
     expect(Math.abs(camX60 - camX120)).toBeLessThan(0.25);
 
     // Pause toggle + HUD stats + Escape quit
     const { input, application } = g60.world.requireResource(PlatformResource);
-    const hudPlaying = Array.from(g60.world.query(query({ text: UiText })), ([, { text }]) => text.text);
+    const hudPlaying = Array.from(g60.world.query(query({ text: UiText })), ({ text }) => text.text);
     expect(hudPlaying.some(t => /^HITS: \d+ +CHECKPOINTS: \d+$/.test(t))).toBe(true);
 
     input.push({ kind: "keyDown", scanCode: ScanCode.KeyP, keyCode: "p" });
     g60.frame(1 / 60);
     input.push({ kind: "keyUp", scanCode: ScanCode.KeyP, keyCode: "p" });
     g60.frame(1 / 60);
-    const hudPaused = Array.from(g60.world.query(query({ text: UiText })), ([, { text }]) => text.text);
+    const hudPaused = Array.from(g60.world.query(query({ text: UiText })), ({ text }) => text.text);
     expect(hudPaused.some(t => t.includes("PAUSED"))).toBe(true);
 
     input.push({ kind: "keyDown", scanCode: ScanCode.Escape, keyCode: "Escape" });
@@ -153,7 +153,7 @@ describe("Issues #14 & #22 regressions", () => {
     const world = game.world;
     const { input } = world.requireResource(PlatformResource);
     let playerEntity: Entity | undefined;
-    for(const [entity, { body }] of world.query(query({ body: RigidBody3D }))) {
+    for(const { $entity: entity, body } of world.query(query({ body: RigidBody3D }))) {
       if(body.type === "dynamic") playerEntity = entity;
     }
     const vel = world.get(playerEntity!, LinearVelocity3D)!;
@@ -254,13 +254,13 @@ describe("Issues #14 & #22 regressions", () => {
     let panelWidth = 0;
     let panelPadX = 0;
     let titleWidth = 0;
-    for(const [, { node }] of game.world.query(query({ node: UiNode }))) {
+    for(const { node } of game.world.query(query({ node: UiNode }))) {
       if(node.direction === "column" && node.left === 24 && node.top === 24 && typeof node.width === "number") {
         panelWidth = node.width;
         panelPadX = node.padding.left + node.padding.right;
       }
     }
-    for(const [, { text }] of game.world.query(query({ text: UiText }))) {
+    for(const { text } of game.world.query(query({ text: UiText }))) {
       if(text.text.includes("AUDIO + UI HUD")) {
         titleWidth = measureUiText(text.text, text.fontSize).width;
       }

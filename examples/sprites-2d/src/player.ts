@@ -64,7 +64,7 @@ export const playerControl = system(
     const move = input.vec2("move");
     const wantsDash = input.pressed("dash");
 
-    for(const [entity, { t, v, sp, dashing }] of players) {
+    for(const { $entity: entity, t, v, sp, dashing } of players) {
       const isDashing = dashing !== undefined;
       if(Math.hypot(move.x, move.y) > 0.05) {
         const len = Math.hypot(move.x, move.y);
@@ -103,7 +103,7 @@ export const fixedMove = system(
   },
   ({ fixed, players }) => {
     const dt = fixed.dt;
-    for(const [, { t, v }] of players) {
+    for(const { t, v } of players) {
       const nx = Math.max(-ARENA_HALF_W, Math.min(ARENA_HALF_W, t.position.x + v.vx * dt));
       const ny = Math.max(-ARENA_HALF_H, Math.min(ARENA_HALF_H, t.position.y + v.vy * dt));
       t.position.set(nx, ny, 10);

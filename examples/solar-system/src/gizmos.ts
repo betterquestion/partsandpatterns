@@ -17,7 +17,7 @@ export const drawOrbitalGizmos = system(
     gizmos.circle([0, 0, 0], 6.8, Color.hex(0x334155), 72);
 
     // Draw subtle vertical marker rays above each planet
-    for(const [, { gt }] of planets) {
+    for(const { gt } of planets) {
       const m = gt.matrix.data;
       gizmos.ray([m[12]!, m[13]!, m[14]!], [0, 1, 0], 1.1, Color.hex(0x475569));
     }

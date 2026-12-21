@@ -240,7 +240,7 @@ class LevelFeature extends Feature {
       ({ controls, physics, sfx, commands, players }) => {
         const move = controls.vec2("move");
         const wantJump = controls.pressed("jump");
-        for(const [entity, { tf, vel }] of players) {
+        for(const { $entity: entity, tf, vel } of players) {
           vel.value.x = move.x * 6.5;
           if(wantJump) {
             const grounded =
@@ -270,7 +270,7 @@ class LevelFeature extends Feature {
       },
       ({ entered, score, nextGameState, sfx, fibers, commands, coins }) => {
         const coinSet = new Set<Entity>();
-        for(const [e] of coins) coinSet.add(e);
+        for(const { $entity: e } of coins) coinSet.add(e);
         for(const ev of entered) {
           if(coinSet.has(ev.sensor) && !score.collected.has(ev.sensor)) {
             score.collected.add(ev.sensor);
@@ -297,14 +297,14 @@ class LevelFeature extends Feature {
         hudStatus: query({ text: mut(UiText) }).where(HudStatus)
       },
       ({ score, gameState, hudScore, hudStatus }) => {
-        for(const [, { text }] of hudScore) {
+        for(const { text } of hudScore) {
           text.text = `COINS: ${score.coins} / ${score.totalCoins}`;
         }
         const status =
           gameState.current === "victory"
             ? "VICTORY! ALL COINS COLLECTED! ESC QUIT"
             : "ARROWS/WASD MOVE | SPACE JUMP | ESC QUIT";
-        for(const [, { text }] of hudStatus) {
+        for(const { text } of hudStatus) {
           text.text = status;
         }
       }
@@ -323,8 +323,8 @@ class LevelFeature extends Feature {
         if(p && cam) {
           const dt = Math.min(time.delta, 0.05);
           const alpha = 1 - Math.exp(-6.5 * dt);
-          const [, { tf: ptf }] = p;
-          const [, { tf: ctf }] = cam;
+          const { tf: ptf } = p;
+          const { tf: ctf } = cam;
           ctf.position.x += (ptf.position.x - ctf.position.x) * alpha;
           ctf.position.y += (ptf.position.y + 1.0 - ctf.position.y) * alpha;
           gizmos.circle(new Vec3(ptf.position.x, ptf.position.y, 1.5), 0.7, Color.srgb(0.3, 0.9, 1.0));

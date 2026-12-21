@@ -20,7 +20,7 @@ function run(native: boolean, count: number) {
   let move = true;
   const game = createGame({ mode: "release" }).use(TransformFeature).use(profiler)
     .addSystem(Update, system({ movers: query({ t: mut(Transform) }).where(Moving) }, ({ movers }) => {
-      if(move) for(const [, { t }] of movers) t.position.x += 0.25;
+      if(move) for(const { t } of movers) t.position.x += 0.25;
     })).start();
   const world = game.world;
   const root = world.spawn(Moving, Transform({ scale: [-2, 3, 1], rotation: { x: 0, y: 0, z: 0.6, w: 0.8 } }));

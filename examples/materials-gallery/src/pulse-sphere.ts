@@ -57,7 +57,7 @@ export const animatePulseSphere = system(
     const elapsed = time.elapsed;
 
     // Bob hero sphere and animate its roughness + emissive glow live
-    for(const [, { t, m }] of hero) {
+    for(const { t, m } of hero) {
       t.position.set(0, 2.05 + Math.sin(elapsed * 2.1) * 0.25, -2.2);
       const q = Quat.fromAxisAngle([0, 1, 0], elapsed * 0.7);
       t.rotation.set(q.x, q.y, q.z, q.w);

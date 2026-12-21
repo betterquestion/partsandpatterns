@@ -37,7 +37,7 @@ export const updateOrbitCamera = system(
   },
   ({ time, kb, cameras }) => {
     // Orbit camera with WASD / Arrow keys
-    for(const [, { t, orb }] of cameras) {
+    for(const { t, orb } of cameras) {
       if(kb.down(ScanCode.KeyA) || kb.down(ScanCode.ArrowLeft)) orb.yaw -= time.delta * 1.4;
       if(kb.down(ScanCode.KeyD) || kb.down(ScanCode.ArrowRight)) orb.yaw += time.delta * 1.4;
       if(kb.down(ScanCode.KeyW) || kb.down(ScanCode.ArrowUp)) orb.distance = Math.max(2.5, orb.distance - time.delta * 4.0);
