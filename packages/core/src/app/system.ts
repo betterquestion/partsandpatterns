@@ -10,6 +10,7 @@ import {
 } from "../ecs/index.ts";
 import type { EmitParam, EventReader, EventWriter, ReadParam } from "./events.ts";
 import type { RunCondition, State, StateDef } from "./state.ts";
+import type { Interval, IntervalParam } from "./trigger.ts";
 
 export {
   First,
@@ -65,6 +66,7 @@ export type SystemParamDescriptor =
   | CommandsToken
   | typeof Commands
   | LocalParam<any>
+  | IntervalParam
   | StateDef<any>;
 
 export type SystemParamsSchema = Record<string, SystemParamDescriptor>;
@@ -88,7 +90,9 @@ type ResolveParam<P> =
                 ? L
                 : P extends StateDef<infer S>
                   ? State<S>
-                  : never;
+                  : P extends IntervalParam
+                    ? Interval
+                    : never;
 
 export type ResolvedSystemParams<P extends SystemParamsSchema> = {
   [K in keyof P]: ResolveParam<P[K]>
@@ -215,6 +219,7 @@ export function analyzeSystemAccess(sys: SystemDef<any>): SystemAccess {
         break;
       case "commands":
       case "local":
+      case "interval":
         break;
     }
   }

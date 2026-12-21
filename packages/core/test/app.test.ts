@@ -6,12 +6,14 @@ import {
   emit,
   ErrorHandler,
   type ErrorSource,
+  Every,
   Events,
   EventReader,
   fiber,
   fiberSlot,
   FixedUpdate,
   inState,
+  Interval,
   local,
   nextState,
   notInState,
@@ -33,7 +35,7 @@ import {
   whenNot
 } from "../src/app/index.ts";
 import * as Schedule from "../src/app/schedule.ts";
-import { Commands, Component, defineResource, f32, mut, query, type Mutable } from "../src/ecs/index.ts";
+import { changed, Commands, Component, defineResource, f32, mut, query, type Mutable } from "../src/ecs/index.ts";
 import { FixedTime, RealTime, Time } from "../src/time/index.ts";
 
 describe("partsandpatterns/app", () => {
@@ -961,5 +963,252 @@ describe("partsandpatterns/app", () => {
     expect(() => rethrowGame.frame(0.016)).toThrow("rethrow-finally-boom");
     expect(rethrowOnExitRan).toBe(true);
     expect(rethrowGame.fibers.activeCount).toBe(0);
+  });
+});
+
+describe("interval systems", () => {
+  // Records the frame number and Interval values of every run
+  function probe(log: Array<{ frame: number, delta: number, count: number }>, frame: () => number) {
+    return system({ interval: Interval }, ({ interval }) => {
+      log.push({ frame: frame(), delta: interval.delta, count: interval.count });
+    });
+  }
+
+  it("fires after full intervals at any frame rate without long-run drift", () => {
+    for(const fps of [30, 60, 144]) {
+      const game = createGame({ mode: "test" });
+      const log: Array<{ frame: number, delta: number, count: number }> = [];
+      let frame = 0;
+      game.addSystem(Every.seconds(0.2), probe(log, () => frame)).start();
+      for(frame = 1; frame <= fps * 100; frame++) game.frame(1 / fps);
+
+      expect(log.length).toBe(500);
+      expect(log.every(run => run.count === 1)).toBe(true);
+      expect(log.every((run, i) => run.frame === Math.ceil((i + 1) * fps / 5))).toBe(true);
+    }
+
+    // One simulated hour: every boundary lands on its exact frame, once
+    const game = createGame({ mode: "test" });
+    const log: Array<{ frame: number, delta: number, count: number }> = [];
+    let frame = 0;
+    game.addSystem(Every.seconds(0.2), probe(log, () => frame)).start();
+    for(frame = 1; frame <= 60 * 3600; frame++) game.frame(1 / 60);
+    expect(log.length).toBe(18000);
+    expect(log.every((run, i) => run.frame === (i + 1) * 12 && run.count === 1)).toBe(true);
+
+    // Uneven frame deltas keep the boundaries anchored to elapsed time
+    const uneven = createGame({ mode: "test" });
+    const runs: Array<{ frame: number, delta: number, count: number }> = [];
+    uneven.addSystem(Every.seconds(0.2), probe(runs, () => 0)).start();
+    let total = 0;
+    for(let i = 0; i < 5000; i++) {
+      const dt = (1 + (i * 7919) % 97) / 1000;
+      total += dt;
+      uneven.frame(dt);
+    }
+    expect(runs.length).toBe(Math.floor(total / 0.2));
+  });
+
+  it("never runs at start and first runs after one full interval", () => {
+    const log: string[] = [];
+    let frame = 0;
+    const game = createGame({ mode: "test" })
+      .addSystem(Every.frames(10), system({}, () => { log.push(`frames@${frame}`); }))
+      .addSystem(Every.frames(1), system({ interval: Interval }, ({ interval }) => {
+        if(frame === 1) log.push(`every@${frame}:${interval.delta}:${interval.count}`);
+      }))
+      .addSystem(Every.seconds(0.5), system({}, () => { log.push(`seconds@${frame}`); }))
+      .start();
+    expect(log).toEqual([]);
+    for(frame = 1; frame <= 30; frame++) game.frame(0.1);
+    expect(log).toEqual([
+      "every@1:1:1",
+      "seconds@5",
+      "frames@10",
+      "seconds@10",
+      "seconds@15",
+      "frames@20",
+      "seconds@20",
+      "seconds@25",
+      "frames@30",
+      "seconds@30"
+    ]);
+  });
+
+  it("follows pause and time scale for seconds, but not for realSeconds or frames", () => {
+    const counts = { virtual: 0, real: 0, frames: 0 };
+    const game = createGame({ mode: "test" })
+      .addSystem(Every.seconds(0.5), system({ time: Time, interval: Interval }, ({ time, interval }) => {
+        counts.virtual++;
+        // Time.delta stays the frame delta, Interval.delta spans the whole period
+        expect(time.delta).toBeLessThan(interval.delta);
+      }))
+      .addSystem(Every.realSeconds(0.5), system({}, () => { counts.real++; }))
+      .addSystem(Every.frames(5), system({}, () => { counts.frames++; }))
+      .start();
+    const time = game.world.requireResource(Time);
+    function step(frames: number): void {
+      for(let i = 0; i < frames; i++) game.frame(0.1);
+    }
+
+    step(3);
+    time.pause();
+    step(20);
+    expect(counts).toEqual({ virtual: 0, real: 4, frames: 4 });
+
+    // The 0.3s accumulated before the pause still counts
+    time.unpause();
+    step(2);
+    expect(counts.virtual).toBe(1);
+
+    time.scale = 0.5;
+    step(10);
+    expect(counts.virtual).toBe(2);
+
+    time.scale = 2;
+    step(5);
+    expect(counts.virtual).toBe(4);
+    expect(counts.real).toBe(8);
+    expect(counts.frames).toBe(8);
+  });
+
+  it("collapses missed intervals into one run and preserves the phase remainder", () => {
+    const game = createGame({ mode: "test", maxFrameDelta: 10 });
+    const log: Array<{ frame: number, delta: number, count: number }> = [];
+    let frame = 0;
+    let last: object | undefined;
+    let reused = true;
+    game
+      .addSystem(Every.seconds(0.5), probe(log, () => frame))
+      .addSystem(Every.frames(1), system({ interval: Interval }, ({ interval }) => {
+        if(last && last !== interval) reused = false;
+        last = interval;
+      }))
+      .start();
+    for(const dt of [1.7, 0.25, 0.1, 3]) {
+      frame++;
+      game.frame(dt);
+    }
+
+    expect(log.map(run => [run.frame, run.count])).toEqual([[1, 3], [3, 1], [4, 6]]);
+    expect(log[0]!.delta).toBeCloseTo(1.7);
+    expect(log[1]!.delta).toBeCloseTo(0.35);
+    expect(log[2]!.delta).toBeCloseTo(3);
+    expect(reused).toBe(true);
+
+    // realSeconds only sees the delta that survives maxFrameDelta
+    const clamped = createGame({ mode: "test" });
+    const runs: Array<{ frame: number, delta: number, count: number }> = [];
+    clamped.addSystem(Every.realSeconds(0.1), probe(runs, () => 0)).start();
+    clamped.frame(10);
+    expect(runs).toEqual([{ frame: 0, delta: 0.25, count: 2 }]);
+  });
+
+  it("consumes deadlines reached while run conditions are false", () => {
+    const Gate = defineSystemSet("Gate");
+    let open = false;
+    let frame = 0;
+    const direct: Array<{ frame: number, delta: number, count: number }> = [];
+    const viaSet: Array<{ frame: number, delta: number, count: number }> = [];
+    const game = createGame({ mode: "test" })
+      .configureSet(Update, Gate, { runIf: () => open })
+      .addSystem(Every.frames(10), probe(direct, () => frame).runIf(() => open))
+      .addSystem(Every.frames(10), probe(viaSet, () => frame).inSet(Gate))
+      .start();
+    for(frame = 1; frame <= 40; frame++) {
+      open = frame > 25;
+      game.frame(0.01);
+    }
+
+    const expected = [{ frame: 30, delta: 30, count: 3 }, { frame: 40, delta: 10, count: 1 }];
+    expect(direct).toEqual(expected);
+    expect(viaSet).toEqual(expected);
+  });
+
+  it("orders interval systems with Update systems and flushes their commands", () => {
+    const Marker = Component.Tag("IntervalMarker");
+    const Early = defineSystemSet("Early");
+    const Late = defineSystemSet("Late");
+    const log: string[] = [];
+
+    const last = system({ q: query({ m: Marker }) }, ({ q }) => { log.push(`last:${q.count()}`); }).inSet(Late);
+    const spawner = system({ commands: Commands }, ({ commands }) => {
+      log.push("spawner");
+      commands.spawn(Marker);
+    });
+    const first = system({}, () => { log.push("first"); }).before(spawner);
+    const early = system({}, () => { log.push("early"); }).inSet(Early);
+
+    const game = createGame({ mode: "test" })
+      .configureSetChain(Update, Early, Late)
+      .addSystem(Update, last)
+      .addSystem(Every.frames(2), spawner)
+      .addSystem(Update, first)
+      .addSystem(Update, early)
+      .start();
+    game.frame(0.01);
+    expect(log).toEqual(["first", "early", "last:0"]);
+    log.length = 0;
+    game.frame(0.01);
+    expect(log).toEqual(["first", "early", "spawner", "last:1"]);
+
+    expect(() => createGame().addSystem(Update, spawner).addSystem(Every.frames(2), spawner)).toThrow(/Duplicate system/);
+    expect(() => createGame().addSystem(Every.frames(2), spawner).addSystem(Every.seconds(1), spawner)).toThrow(/Duplicate system/);
+
+    const warnings: string[] = [];
+    const Value = Component.Struct("IntervalValue", { n: f32(0) });
+    createGame({ mode: "dev", warnWriteAmbiguities: true, onWarning: msg => warnings.push(msg) })
+      .addSystem(Every.seconds(1), system({ q: query({ v: mut(Value) }) }, () => {}).named("PeriodicWriter"))
+      .addSystem(Update, system({ q: query({ v: Value }) }, () => {}).named("Reader"))
+      .start();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("PeriodicWriter");
+  });
+
+  it("leaves ticks, queries and observers untouched between runs so Changed covers skipped frames", () => {
+    const Value = Component.Struct("SkippedValue", { n: f32(0) });
+    const seen: number[] = [];
+    const recorded: string[] = [];
+    let frame = 0;
+    const writer = system({ q: query({ v: mut(Value) }) }, ({ q }) => {
+      for(const { v } of q) v.n++;
+    }).named("Writer").runIf(() => frame === 7);
+    const game = createGame({ mode: "test" })
+      .addSystem(Update, writer)
+      .addSystem(Every.frames(5), system({ q: query({ v: Value }).where(changed(Value)) }, ({ q }) => {
+        seen.push(q.count());
+      }).named("Periodic"))
+      .start();
+    game.world.spawn(Value());
+    game.setFrameObserver({
+      beginFrame() {},
+      now: () => 0,
+      record: (kind, name) => { if(kind === "system") recorded.push(name); },
+      endFrame() {}
+    });
+
+    for(frame = 1; frame <= 20; frame++) {
+      const tick = game.world.changeTick;
+      game.frame(0.01);
+      if(frame % 5 !== 0 && frame !== 7) expect(game.world.changeTick).toBe(tick);
+    }
+
+    expect(seen).toEqual([1, 1, 0, 0]);
+    expect(recorded).toEqual(["Periodic", "Writer", "Periodic", "Periodic", "Periodic"]);
+  });
+
+  it("rejects Interval on ordinary schedules and invalid trigger arguments", () => {
+    const sys = system({ interval: Interval }, () => {}).named("Periodic");
+    for(const schedule of [Update, Startup, FixedUpdate]) {
+      expect(() => createGame().addSystem(schedule, sys)).toThrow(/"Periodic".*uses Interval.*Every/);
+    }
+
+    for(const seconds of [0, -1, NaN, Infinity]) {
+      expect(() => Every.seconds(seconds)).toThrow(/finite number > 0/);
+      expect(() => Every.realSeconds(seconds)).toThrow(/finite number > 0/);
+    }
+    for(const frames of [0, -1, 1.5, NaN, Infinity]) {
+      expect(() => Every.frames(frames)).toThrow(/integer >= 1/);
+    }
   });
 });
