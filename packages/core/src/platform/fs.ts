@@ -362,6 +362,7 @@ export interface NativeHostGpuBinding {
     previousModel?: Float32Array,
     previousSkin?: Float32Array
   ): void,
+  drawSprites?(meshId: number, count: number, floats: Float32Array, meta: Uint32Array): void,
   drawGizmoLines(vertices: Float32Array): void,
   drawUiQuads?(vertices: Float32Array, texId?: number): void,
   endFrame(): void | number | false
@@ -577,6 +578,33 @@ export interface NativeHostGlobal {
   readonly gltf?: NativeHostGltfBinding,
   readonly propagateVisibility?: (modes: Uint8Array, parents: Uint32Array, offset: number, count: number, visible: Uint8Array, ticks: Uint32Array, now: number) => void,
   readonly extractMeshes?: (count: number, casters: boolean, matrices: Float32Array, bounds: Float32Array, planes: Float32Array, visible: Uint8Array, rows: Uint32Array, cameraLayers: Uint32Array) => number,
+  readonly extractSprites?: (
+    count: number,
+    matrices: Float32Array,
+    visible: Uint8Array,
+    textures: Uint32Array,
+    colors: Float32Array,
+    widths: Float32Array,
+    heights: Float32Array,
+    anchors: Float32Array,
+    uvRects: Float32Array,
+    flipX: Uint8Array,
+    flipY: Uint8Array,
+    layers: Uint32Array | null,
+    planes: Float32Array,
+    camLayers: number,
+    camMode: Float32Array,
+    outOffset: number,
+    outFloats: Float32Array,
+    outMeta: Uint32Array,
+    outSortKeys: Float32Array
+  ) => number,
+  readonly sortPackedSprites?: (
+    count: number,
+    floats: Float32Array,
+    meta: Uint32Array,
+    sortKeys: Float32Array
+  ) => void,
   readonly audio?: NativeHostAudioBinding,
   readonly addons?: NativeHostAddonsBinding,
   readonly cModules?: NativeHostCModulesBinding,

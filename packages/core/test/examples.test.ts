@@ -102,9 +102,10 @@ describe("examples suite", () => {
   });
 
   it("runs examples/match-3 with Kenney 2D PNG sprites, WAV audio, and Match-3 board", () => {
-    const summary = runExample(resolve(repoRoot, "examples", "match-3"), 15);
+    // Run 100 frames so dropping startup tiles enter the camera frustum (offscreen tiles are culled)
+    const summary = runExample(resolve(repoRoot, "examples", "match-3"), 100);
     expect(summary.entry).toBe("src/main.ts");
-    expect(summary.frames).toBe(15);
+    expect(summary.frames).toBe(100);
     // 1 camera + 1 bg + 1 cursor + 64 tiles + 6 HUD nodes = 73+ entities
     expect(summary.entities).toBeGreaterThanOrEqual(70);
     expect(summary.drawCalls).toBeGreaterThanOrEqual(66);

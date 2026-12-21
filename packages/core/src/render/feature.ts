@@ -2,7 +2,7 @@ import { TemporalHistory } from "./temporal.ts";
 import { skinRadius } from "./skinning.ts";
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { VisibilityPlan } from "./visibility.ts";
-import { MeshScratch } from "./culling.ts";
+import { MeshScratch, spriteIntersectsFrustum, SpriteScratch } from "./culling.ts";
 import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, optional, query, type Entity, type Handle, type World } from "../ecs/index.ts";
@@ -40,6 +40,7 @@ import {
 import {
   createDefaultRenderBackend,
   GizmoSourceResource,
+  NativeGpuRenderBackend,
   type RenderBackend,
   RenderBackendResource,
   RenderGraph,
@@ -55,6 +56,7 @@ import {
   type ExtractedPointLight,
   type ExtractedSpotLight,
   type ExtractedSpriteDraw,
+  type PackedSpriteBatch,
   type RenderFramePacket
 } from "./gpu.ts";
 import { Shader, StorageBuffer, type ShaderData } from "./shader.ts";
@@ -488,6 +490,7 @@ export class RenderFeature extends Feature {
     }
 
     const scratch = new MeshScratch();
+    const spriteScratch = new SpriteScratch();
     const scratchModelMat = new Mat4();
     function compareOpaque(a: ExtractedMeshDraw, b: ExtractedMeshDraw) {
       return Number(!!a.material.custom) - Number(!!b.material.custom)
@@ -540,9 +543,43 @@ export class RenderFeature extends Feature {
       return entry;
     }
 
-    interface CandidateSprite {
-      readonly draw: ExtractedSpriteDraw,
-      readonly layers: number
+    interface SpriteChunkCols {
+      readonly count: number,
+      readonly matrices: Float32Array,
+      readonly visible: Uint8Array,
+      readonly textures: Uint32Array,
+      readonly colors: Float32Array,
+      readonly widths: Float32Array,
+      readonly heights: Float32Array,
+      readonly anchors: Float32Array,
+      readonly uvRects: Float32Array,
+      readonly flipX: Uint8Array,
+      readonly flipY: Uint8Array,
+      readonly layers: Uint32Array | null
+    }
+
+    function extractSpriteDraw(chunk: SpriteChunkCols, row: number, layers: number): ExtractedSpriteDraw {
+      const mOff = row * 16;
+      const modelMatrix = new Mat4();
+      const dst = modelMatrix.data;
+      const src = chunk.matrices;
+      for(let j = 0; j < 16; j++) dst[j] = src[mOff + j]!;
+      const cOff = row * 4;
+      const aOff = row * 2;
+      const uOff = row * 4;
+      return {
+        textureHandle: chunk.textures[row]! as Handle<TextureData>,
+        modelMatrix,
+        z: dst[14]!,
+        color: Color.linear(chunk.colors[cOff]!, chunk.colors[cOff + 1]!, chunk.colors[cOff + 2]!, chunk.colors[cOff + 3]!),
+        width: chunk.widths[row]!,
+        height: chunk.heights[row]!,
+        anchor: new Vec2(chunk.anchors[aOff]!, chunk.anchors[aOff + 1]!),
+        uvRect: new Vec4(chunk.uvRects[uOff]!, chunk.uvRects[uOff + 1]!, chunk.uvRects[uOff + 2]!, chunk.uvRects[uOff + 3]!),
+        flipX: chunk.flipX[row]! !== 0,
+        flipY: chunk.flipY[row]! !== 0,
+        layers
+      };
     }
 
     // Extract -> Prepare -> RenderGraph -> Present in Render schedule
@@ -567,7 +604,7 @@ export class RenderFeature extends Feature {
           cameras2d: query({ cam: Camera2D, gt: GlobalTransform }),
           meshEntities: query({ m: Mesh3D, mat: MeshMaterial, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers), skin: optional(Skin) }),
           tilemapEntities: query({ tm: Tilemap2D, gt: GlobalTransform, vis: InheritedVisibility }),
-          spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility }),
+          spriteEntities: query({ s: Sprite, gt: GlobalTransform, vis: InheritedVisibility, layers: optional(RenderLayers) }),
           dirLights: query({ l: DirectionalLight, gt: GlobalTransform }),
           ptLights: query({ l: PointLight, gt: GlobalTransform }),
           spotLights: query({ l: SpotLight, gt: GlobalTransform })
@@ -931,33 +968,37 @@ export class RenderFeature extends Feature {
             }
           }
 
-          // 4. Extract visible 2D sprite candidates with anchor, uvRect, flipX, flipY, and layers
-          const candidateSprites: CandidateSprite[] = [];
-          for(const [entity, { s, gt, vis }] of spriteEntities) {
-            if(!vis.visible) continue;
-            const modelMatrix = gt.matrix.toMat4();
-            const d = modelMatrix.data;
-            const anchor = new Vec2(s.anchor.x, s.anchor.y);
-            const uvRect = new Vec4(s.uvRect.x, s.uvRect.y, s.uvRect.z, s.uvRect.w);
-            const layers = readRenderLayers(entity, DEFAULT_ENTITY_LAYERS);
-
-            candidateSprites.push({
-              draw: {
-                textureHandle: s.texture,
-                modelMatrix,
-                z: d[14]!,
-                color: s.color.toColor(),
-                width: s.width,
-                height: s.height,
-                anchor,
-                uvRect,
-                flipX: s.flipX,
-                flipY: s.flipY,
-                layers
-              },
-              layers
+          // 4. Gather sprite archetype chunks for bulk extraction & per-camera frustum culling
+          const spriteChunks: SpriteChunkCols[] = [];
+          let totalSpriteRows = 0;
+          for(const { columns, count } of spriteEntities.chunks()) {
+            if(count === 0) continue;
+            spriteChunks.push({
+              count,
+              matrices: columns.gt!.matrix as Float32Array,
+              visible: columns.vis!.visible as Uint8Array,
+              textures: columns.s!.texture as Uint32Array,
+              colors: columns.s!.color as Float32Array,
+              widths: columns.s!.width as Float32Array,
+              heights: columns.s!.height as Float32Array,
+              anchors: columns.s!.anchor as Float32Array,
+              uvRects: columns.s!.uvRect as Float32Array,
+              flipX: columns.s!.flipX as Uint8Array,
+              flipY: columns.s!.flipY as Uint8Array,
+              layers: (columns.layers?.mask as Uint32Array | undefined) ?? null
             });
+            totalSpriteRows += count;
           }
+
+          const host = getNativeHostGlobal();
+          const extractSpritesNative = host?.extractSprites;
+          const sortPackedSpritesNative = host?.sortPackedSprites;
+          const usePackedSprites = cameras.length > 0
+            && activeParticleSnapshots.size === 0
+            && extractSpritesNative !== undefined
+            && sortPackedSpritesNative !== undefined
+            && backend instanceof NativeGpuRenderBackend
+            && backend.supportsPackedSprites;
 
           // 5. Build independent per-camera passes with per-camera frustum culling, RenderLayers, and sorting
           const cameraPasses: ExtractedCameraPass[] = [];
@@ -967,7 +1008,13 @@ export class RenderFeature extends Feature {
 
           if(cameras.length > 0) {
             const seenMeshes = new Set<MutableMeshDraw>();
-            const seenSprites = new Set<ExtractedSpriteDraw>();
+            const seenSprites = activeParticleSnapshots.size > 0 ? new Set<ExtractedSpriteDraw>() : null;
+            const spriteDrawCache: Array<Array<ExtractedSpriteDraw | undefined>> | null = usePackedSprites
+              ? null
+              : spriteChunks.map(() => []);
+            if(usePackedSprites) {
+              spriteScratch.reset();
+            }
 
             for(let ci = 0; ci < cameras.length; ci++) {
               const cam = cameras[ci]!;
@@ -977,6 +1024,7 @@ export class RenderFeature extends Feature {
               const passTransparent: ExtractedMeshDraw[] = [];
               const passShadowCasters: ExtractedMeshDraw[] = [];
               const passSprites: ExtractedSpriteDraw[] = [];
+              let passPackedSprites: PackedSpriteBatch | undefined;
 
               for(let i = 0; i < candidateMeshes.length; i++) {
                 const draw = candidateMeshes[i]!;
@@ -1016,13 +1064,77 @@ export class RenderFeature extends Feature {
                 });
               }
 
-              for(let i = 0; i < candidateSprites.length; i++) {
-                const cand = candidateSprites[i]!;
-                if((cand.layers & camLayers) === 0) continue;
-                passSprites.push(cand.draw);
-                if(!seenSprites.has(cand.draw)) {
-                  seenSprites.add(cand.draw);
-                  sprites.push(cand.draw);
+              if(totalSpriteRows > 0) {
+                spriteScratch.prepareCamera(cam, frustum);
+                if(usePackedSprites) {
+                  const base = spriteScratch.ensurePass(totalSpriteRows);
+                  const passFloats = spriteScratch.floats.subarray(base * 24);
+                  const passMeta = spriteScratch.meta.subarray(base * 2);
+                  const passSortKeys = spriteScratch.sortKeys;
+                  let passCount = 0;
+                  for(let chi = 0; chi < spriteChunks.length; chi++) {
+                    const ch = spriteChunks[chi]!;
+                    passCount = extractSpritesNative!(
+                      ch.count,
+                      ch.matrices,
+                      ch.visible,
+                      ch.textures,
+                      ch.colors,
+                      ch.widths,
+                      ch.heights,
+                      ch.anchors,
+                      ch.uvRects,
+                      ch.flipX,
+                      ch.flipY,
+                      ch.layers,
+                      spriteScratch.planes,
+                      camLayers,
+                      spriteScratch.camMode,
+                      passCount,
+                      passFloats,
+                      passMeta,
+                      passSortKeys
+                    );
+                  }
+                  if(passCount > 1) {
+                    sortPackedSpritesNative!(
+                      passCount,
+                      passFloats.subarray(0, passCount * 24),
+                      passMeta.subarray(0, passCount * 2),
+                      passSortKeys.subarray(0, passCount)
+                    );
+                  }
+                  spriteScratch.commit(passCount);
+                  if(passCount > 0) {
+                    passPackedSprites = {
+                      count: passCount,
+                      floats: passFloats.subarray(0, passCount * 24),
+                      meta: passMeta.subarray(0, passCount * 2)
+                    };
+                  }
+                } else {
+                  const planes = spriteScratch.planes;
+                  for(let chi = 0; chi < spriteChunks.length; chi++) {
+                    const ch = spriteChunks[chi]!;
+                    const drawsForChunk = spriteDrawCache![chi]!;
+                    const { count, matrices, visible, widths, heights, anchors, layers } = ch;
+                    for(let row = 0; row < count; row++) {
+                      if(!visible[row]) continue;
+                      const layer = layers ? layers[row]! >>> 0 : DEFAULT_ENTITY_LAYERS;
+                      if((layer & camLayers) === 0) continue;
+                      const aOff = row * 2;
+                      if(!spriteIntersectsFrustum(matrices, row * 16, widths[row]!, heights[row]!, anchors[aOff]!, anchors[aOff + 1]!, planes)) {
+                        continue;
+                      }
+                      let draw = drawsForChunk[row];
+                      if(!draw) {
+                        draw = extractSpriteDraw(ch, row, layer);
+                        drawsForChunk[row] = draw;
+                        sprites.push(draw);
+                      }
+                      passSprites.push(draw);
+                    }
+                  }
                 }
               }
 
@@ -1039,8 +1151,8 @@ export class RenderFeature extends Feature {
                 }
                 for(let pi = beforeCount; pi < passSprites.length; pi++) {
                   const pDraw = passSprites[pi]!;
-                  if(!seenSprites.has(pDraw)) {
-                    seenSprites.add(pDraw);
+                  if(!seenSprites!.has(pDraw)) {
+                    seenSprites!.add(pDraw);
                     sprites.push(pDraw);
                   }
                 }
@@ -1083,6 +1195,7 @@ export class RenderFeature extends Feature {
                 opaqueMeshes: passOpaque,
                 transparentMeshes: passTransparent,
                 sprites: passSprites,
+                packedSprites: passPackedSprites,
                 shadowCasters: passShadowCasters
               });
             }
@@ -1112,8 +1225,13 @@ export class RenderFeature extends Feature {
                 opaqueMeshes.push(draw);
               }
             }
-            for(let i = 0; i < candidateSprites.length; i++) {
-              sprites.push(candidateSprites[i]!.draw);
+            for(let chi = 0; chi < spriteChunks.length; chi++) {
+              const ch = spriteChunks[chi]!;
+              for(let row = 0; row < ch.count; row++) {
+                if(!ch.visible[row]) continue;
+                const layer = ch.layers ? ch.layers[row]! >>> 0 : DEFAULT_ENTITY_LAYERS;
+                sprites.push(extractSpriteDraw(ch, row, layer));
+              }
             }
             if(activeParticleSnapshots.size > 0) {
               for(const [entity, entry] of activeParticleSnapshots) {

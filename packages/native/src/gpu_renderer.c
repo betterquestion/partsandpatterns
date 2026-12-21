@@ -1734,6 +1734,79 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   }
 }
 
+void parts_and_patterns_gpu_draw_sprites(
+  uint32_t mesh_id,
+  uint32_t count,
+  const float *packed_floats,
+  const uint32_t *packed_meta
+) {
+  if (!g_gpu.frame_active || g_gpu.camera_count == 0 || count == 0 || !packed_floats || !packed_meta) {
+    return;
+  }
+  GpuMeshSlot *mesh_slot = find_mesh_slot(mesh_id, false);
+  if (!mesh_slot) {
+    return;
+  }
+  uint32_t needed_draws = 0;
+  if (!checked_add_u32(g_gpu.draw_count, count, &needed_draws)) {
+    return;
+  }
+  if (needed_draws > g_gpu.draw_capacity) {
+    uint32_t cap = 0, bytes = 0;
+    if (!checked_grow_u32(g_gpu.draw_capacity, 256, needed_draws, &cap) ||
+        !checked_mul_size_to_u32(cap, sizeof(PendingMeshDraw), &bytes)) {
+      return;
+    }
+    PendingMeshDraw *next = realloc(g_gpu.draws, bytes);
+    if (!next) {
+      return;
+    }
+    g_gpu.draws = next;
+    g_gpu.draw_capacity = cap;
+  }
+
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  PendingMeshDraw *dst = g_gpu.draws + g_gpu.draw_count;
+  uint32_t last_tex_id = 0;
+  GpuTexSlot *last_tex_slot = NULL;
+  for (uint32_t i = 0; i < count; ++i) {
+    const float *f = packed_floats + (size_t)i * 24;
+    const uint32_t tex_id = packed_meta[(size_t)i * 2];
+    const uint32_t flags = packed_meta[(size_t)i * 2 + 1];
+    GpuTexSlot *tex_slot = NULL;
+    if (tex_id != 0) {
+      if (tex_id == last_tex_id) {
+        tex_slot = last_tex_slot;
+      } else {
+        tex_slot = find_tex_slot(tex_id, false);
+        last_tex_id = tex_id;
+        last_tex_slot = tex_slot;
+      }
+    }
+    PendingMeshDraw *d = &dst[i];
+    d->custom = NULL;
+    d->joint_start = 0;
+    d->joint_count = 0;
+    d->mesh_id = mesh_id;
+    d->base_tex_id = tex_id;
+    d->cast_shadows = false;
+    d->flags = flags;
+    d->mesh_slot = mesh_slot;
+    d->tex_slot = tex_slot;
+    memcpy(d->model, f, 16 * sizeof(float));
+    memset(d->maps, 0, sizeof(d->maps));
+    memset(d->material, 0, sizeof(d->material));
+    memcpy(d->material, f + 16, 4 * sizeof(float));
+    d->material[8] = 1.0f;
+    d->material[9] = 1.0f;
+    d->material[11] = (tex_slot && tex_slot->depth) ? 3.0f : 1.0f;
+    memcpy(d->material + 12, f + 20, 4 * sizeof(float));
+    d->material[18] = -2.0f;
+  }
+  g_gpu.draw_count = needed_draws;
+  cam->draw_count += count;
+}
+
 // Prior poses immediately follow their current pose. Budget them separately
 // so a motion pass cannot consume the 64 MiB reserved for current animation.
 bool parts_and_patterns_gpu_draw_skinned_motion(uint32_t id, const float *model, const float *material,

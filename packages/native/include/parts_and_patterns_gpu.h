@@ -124,6 +124,13 @@ void parts_and_patterns_gpu_draw_mesh_ex(
   uint32_t draw_flags
 );
 
+void parts_and_patterns_gpu_draw_sprites(
+  uint32_t mesh_id,
+  uint32_t count,
+  const float *packed_floats,
+  const uint32_t *packed_meta
+);
+
 void parts_and_patterns_gpu_draw_gizmo_lines(
   const float *vertices,
   size_t float_count
