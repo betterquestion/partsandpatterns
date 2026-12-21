@@ -9,6 +9,8 @@ export {
   MemoryFilesystem,
   NativeHostFilesystem,
   type NativeHostAddonsBinding,
+  type NativeHostCModuleExport,
+  type NativeHostCModulesBinding,
   type NativeHostAudioBinding,
   type NativeHostCapabilitiesBinding,
   type NativeHostCapabilityReport,

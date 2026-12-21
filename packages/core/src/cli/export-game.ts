@@ -12,6 +12,7 @@ interface ExportOptions {
   bundle: string,
   assets: string,
   plugins: ReadonlyArray<string | ResolvedNativePlugin>,
+  hostBinary?: string,
   title: string,
   width: number,
   height: number,
@@ -88,7 +89,7 @@ export function exportGame(options: ExportOptions) {
   parts.push(readFileSync(options.bundle));
   const payload = Buffer.concat(parts);
   if(payload.length > 256 * 1024 ** 2) throw new Error("Embedded game exceeds 256 MiB");
-  const host = readFileSync(assertNativeHostBuilt());
+  const host = readFileSync(options.hostBinary ?? assertNativeHostBuilt());
   const marker = Buffer.from("PP_GAME_LOCATION_01");
   const offset = host.indexOf(marker);
   if(offset < 0 || offset !== host.lastIndexOf(marker) || !host.subarray(offset + marker.length, offset + marker.length + 12).equals(Buffer.alloc(12))) {

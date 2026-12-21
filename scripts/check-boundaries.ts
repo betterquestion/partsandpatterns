@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import ts from "typescript";
+import { createScanner, LanguageVariant, SyntaxKind } from "typescript/ast";
 
 const repoRoot = resolve(import.meta.dir, "..");
 
@@ -67,81 +67,279 @@ function getTargetModuleName(coreSrc: string, resolvedPath: string): string | nu
   return null;
 }
 
-function hasBunOnlyApi(filePath: string, content: string): boolean {
-  if(BUN_SHEBANG_RE.test(content)) return true;
-
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false);
-  let found = false;
-
-  function visit(node: ts.Node) {
-    if(found) return;
-
-    if(
-      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "Bun"
-    ) {
-      found = true;
-      return;
-    }
-
-    if(
-      ts.isPropertyAccessExpression(node) &&
-      ts.isMetaProperty(node.expression) &&
-      node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
-      node.name.text === "dir"
-    ) {
-      found = true;
-      return;
-    }
-
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sourceFile);
-  return found;
+interface ScannedToken {
+  kind: SyntaxKind,
+  text: string,
+  value: string,
+  isIdentifier: boolean,
+  parenClosedControl: boolean
 }
 
-export function collectModuleSpecifiers(filePath: string, content: string): string[] {
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false);
-  const specifiers: string[] = [];
+const REGEX_PRECEDING_KEYWORDS = new Set<SyntaxKind>([
+  SyntaxKind.ReturnKeyword,
+  SyntaxKind.ThrowKeyword,
+  SyntaxKind.CaseKeyword,
+  SyntaxKind.InKeyword,
+  SyntaxKind.InstanceOfKeyword,
+  SyntaxKind.TypeOfKeyword,
+  SyntaxKind.VoidKeyword,
+  SyntaxKind.DeleteKeyword,
+  SyntaxKind.NewKeyword,
+  SyntaxKind.YieldKeyword,
+  SyntaxKind.AwaitKeyword,
+  SyntaxKind.OfKeyword,
+  SyntaxKind.DoKeyword,
+  SyntaxKind.ElseKeyword,
+  SyntaxKind.ExportKeyword,
+  SyntaxKind.DefaultKeyword
+]);
 
-  function visit(node: ts.Node) {
-    if(ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if(ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if(
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteralLike(node.moduleReference.expression)
-    ) {
-      specifiers.push(node.moduleReference.expression.text);
-    } else if(
-      ts.isImportTypeNode(node) &&
-      ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteral(node.argument.literal)
-    ) {
-      specifiers.push(node.argument.literal.text);
-    } else if(ts.isCallExpression(node) && node.arguments.length > 0) {
-      const firstArg = node.arguments[0]!;
-      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      const isRequireResolve =
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        node.expression.expression.text === "require" &&
-        node.expression.name.text === "resolve";
+const NON_REGEX_TOKENS = new Set<SyntaxKind>([
+  SyntaxKind.Identifier,
+  SyntaxKind.PrivateIdentifier,
+  SyntaxKind.ThisKeyword,
+  SyntaxKind.SuperKeyword,
+  SyntaxKind.TrueKeyword,
+  SyntaxKind.FalseKeyword,
+  SyntaxKind.NullKeyword,
+  SyntaxKind.NumericLiteral,
+  SyntaxKind.BigIntLiteral,
+  SyntaxKind.StringLiteral,
+  SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.TemplateTail,
+  SyntaxKind.RegularExpressionLiteral,
+  SyntaxKind.CloseParenToken,
+  SyntaxKind.CloseBracketToken,
+  SyntaxKind.PlusPlusToken,
+  SyntaxKind.MinusMinusToken
+]);
 
-      if((isDynamicImport || isRequire || isRequireResolve) && ts.isStringLiteralLike(firstArg)) {
-        specifiers.push(firstArg.text);
+const CONTROL_PAREN_KEYWORDS = new Set<SyntaxKind>([
+  SyntaxKind.IfKeyword,
+  SyntaxKind.ForKeyword,
+  SyntaxKind.WhileKeyword,
+  SyntaxKind.WithKeyword
+]);
+
+const MODULE_HEADER_TERMINATORS = new Set<SyntaxKind>([
+  SyntaxKind.SemicolonToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.FunctionKeyword,
+  SyntaxKind.ClassKeyword,
+  SyntaxKind.ConstKeyword,
+  SyntaxKind.LetKeyword,
+  SyntaxKind.VarKeyword,
+  SyntaxKind.InterfaceKeyword,
+  SyntaxKind.EnumKeyword,
+  SyntaxKind.NamespaceKeyword,
+  SyntaxKind.ModuleKeyword,
+  SyntaxKind.AbstractKeyword,
+  SyntaxKind.AsyncKeyword,
+  SyntaxKind.DeclareKeyword,
+  SyntaxKind.DefaultKeyword
+]);
+
+function isStringLiteralLikeKind(kind: SyntaxKind): boolean {
+  return kind === SyntaxKind.StringLiteral || kind === SyntaxKind.NoSubstitutionTemplateLiteral;
+}
+
+function isPropertyAccessBefore(tokens: readonly ScannedToken[], index: number): boolean {
+  const prev = index > 0 ? tokens[index - 1] : undefined;
+  return prev?.kind === SyntaxKind.DotToken || prev?.kind === SyntaxKind.QuestionDotToken;
+}
+
+function canStartRegex(prev: ScannedToken | undefined, prevWasPropAccess: boolean): boolean {
+  if(!prev) return true;
+  if(prev.parenClosedControl) return true;
+  if(prevWasPropAccess) return false;
+  if(REGEX_PRECEDING_KEYWORDS.has(prev.kind)) return true;
+  if(prev.isIdentifier || NON_REGEX_TOKENS.has(prev.kind)) return false;
+  return true;
+}
+
+function scanTokens(filePath: string, content: string): ScannedToken[] {
+  const lower = filePath.toLowerCase();
+  const variant = lower.endsWith(".tsx") || lower.endsWith(".jsx")
+    ? LanguageVariant.JSX
+    : LanguageVariant.Standard;
+  const scanner = createScanner(true, variant, content);
+  const tokens: ScannedToken[] = [];
+  const templateBraceStack: number[] = [];
+  const parenIsControl: boolean[] = [];
+  let braceDepth = 0;
+  let prev: ScannedToken | undefined;
+  let prevPrevKind: SyntaxKind = SyntaxKind.Unknown;
+
+  while(true) {
+    let kind = scanner.scan();
+    if(kind === SyntaxKind.EndOfFile) break;
+
+    const prevWasPropAccess = prevPrevKind === SyntaxKind.DotToken || prevPrevKind === SyntaxKind.QuestionDotToken;
+
+    if(kind === SyntaxKind.SlashToken || kind === SyntaxKind.SlashEqualsToken) {
+      if(canStartRegex(prev, prevWasPropAccess)) {
+        kind = scanner.reScanSlashToken();
+      }
+    } else if(kind === SyntaxKind.TemplateHead) {
+      templateBraceStack.push(braceDepth);
+      braceDepth++;
+    } else if(kind === SyntaxKind.OpenBraceToken) {
+      braceDepth++;
+    } else if(kind === SyntaxKind.CloseBraceToken) {
+      if(templateBraceStack.length > 0 && braceDepth - 1 === templateBraceStack[templateBraceStack.length - 1]) {
+        kind = scanner.reScanTemplateToken(false);
+        if(kind === SyntaxKind.TemplateTail) {
+          templateBraceStack.pop();
+          braceDepth--;
+        }
+      } else {
+        braceDepth = Math.max(0, braceDepth - 1);
       }
     }
 
-    ts.forEachChild(node, visit);
+    let parenClosedControl = false;
+    if(kind === SyntaxKind.OpenParenToken) {
+      const isControl = prev !== undefined && !prevWasPropAccess && CONTROL_PAREN_KEYWORDS.has(prev.kind);
+      parenIsControl.push(isControl);
+    } else if(kind === SyntaxKind.CloseParenToken) {
+      parenClosedControl = Boolean(parenIsControl.pop());
+    }
+
+    const token: ScannedToken = {
+      kind,
+      text: scanner.getTokenText(),
+      value: isStringLiteralLikeKind(kind) ? scanner.getTokenValue() : "",
+      isIdentifier: scanner.isIdentifier(),
+      parenClosedControl
+    };
+    tokens.push(token);
+    prevPrevKind = prev ? prev.kind : SyntaxKind.Unknown;
+    prev = token;
   }
 
-  visit(sourceFile);
+  return tokens;
+}
+
+function hasBunOnlyApi(filePath: string, content: string): boolean {
+  if(BUN_SHEBANG_RE.test(content)) return true;
+
+  const tokens = scanTokens(filePath, content);
+  for(let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if(isPropertyAccessBefore(tokens, i)) continue;
+
+    if(tok.kind === SyntaxKind.Identifier && tok.text === "Bun") {
+      const next = tokens[i + 1];
+      if(
+        next?.kind === SyntaxKind.DotToken ||
+        next?.kind === SyntaxKind.QuestionDotToken ||
+        next?.kind === SyntaxKind.OpenBracketToken
+      ) {
+        return true;
+      }
+    }
+
+    if(
+      tok.kind === SyntaxKind.ImportKeyword &&
+      tokens[i + 1]?.kind === SyntaxKind.DotToken &&
+      tokens[i + 2]?.kind === SyntaxKind.Identifier &&
+      tokens[i + 2]?.text === "meta" &&
+      (tokens[i + 3]?.kind === SyntaxKind.DotToken || tokens[i + 3]?.kind === SyntaxKind.QuestionDotToken) &&
+      tokens[i + 4]?.kind === SyntaxKind.Identifier &&
+      tokens[i + 4]?.text === "dir"
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function collectModuleSpecifiers(filePath: string, content: string): string[] {
+  const tokens = scanTokens(filePath, content);
+  const specifiers: string[] = [];
+
+  let inModuleHeader = false;
+  let headerBraceDepth = 0;
+
+  for(let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    const propAccess = isPropertyAccessBefore(tokens, i);
+
+    if(inModuleHeader) {
+      if(tok.kind === SyntaxKind.OpenBraceToken) {
+        headerBraceDepth++;
+      } else if(tok.kind === SyntaxKind.CloseBraceToken) {
+        headerBraceDepth = Math.max(0, headerBraceDepth - 1);
+      } else if(headerBraceDepth === 0) {
+        if(MODULE_HEADER_TERMINATORS.has(tok.kind)) {
+          inModuleHeader = false;
+        } else if(tok.kind === SyntaxKind.FromKeyword && !propAccess) {
+          const next = tokens[i + 1];
+          if(next && isStringLiteralLikeKind(next.kind)) {
+            specifiers.push(next.value);
+            inModuleHeader = false;
+            i++;
+            continue;
+          }
+        }
+      }
+    }
+
+    if(propAccess) continue;
+
+    if(tok.kind === SyntaxKind.ImportKeyword) {
+      const next = tokens[i + 1];
+      if(next && isStringLiteralLikeKind(next.kind)) {
+        specifiers.push(next.value);
+        i++;
+        continue;
+      }
+      if(
+        next?.kind === SyntaxKind.OpenParenToken &&
+        tokens[i + 2] &&
+        isStringLiteralLikeKind(tokens[i + 2]!.kind) &&
+        (tokens[i + 3]?.kind === SyntaxKind.CloseParenToken || tokens[i + 3]?.kind === SyntaxKind.CommaToken)
+      ) {
+        specifiers.push(tokens[i + 2]!.value);
+        i += 2;
+        continue;
+      }
+      inModuleHeader = true;
+      headerBraceDepth = 0;
+      continue;
+    }
+
+    if(tok.kind === SyntaxKind.ExportKeyword) {
+      inModuleHeader = true;
+      headerBraceDepth = 0;
+      continue;
+    }
+
+    if((tok.kind === SyntaxKind.RequireKeyword || tok.kind === SyntaxKind.Identifier) && tok.text === "require") {
+      let callParen = i + 1;
+      if(
+        tokens[i + 1]?.kind === SyntaxKind.DotToken &&
+        tokens[i + 2]?.kind === SyntaxKind.Identifier &&
+        tokens[i + 2]?.text === "resolve"
+      ) {
+        callParen = i + 3;
+      }
+      if(
+        tokens[callParen]?.kind === SyntaxKind.OpenParenToken &&
+        tokens[callParen + 1] &&
+        isStringLiteralLikeKind(tokens[callParen + 1]!.kind) &&
+        (
+          tokens[callParen + 2]?.kind === SyntaxKind.CloseParenToken ||
+          tokens[callParen + 2]?.kind === SyntaxKind.CommaToken
+        )
+      ) {
+        specifiers.push(tokens[callParen + 1]!.value);
+        i = callParen + 1;
+      }
+    }
+  }
+
   return specifiers;
 }
 

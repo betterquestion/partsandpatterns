@@ -6,6 +6,62 @@ export type Handle<T = unknown> = number & { readonly __handleType?: T };
 export type TypedArray = Float32Array | Float64Array | Uint32Array | Int32Array | Uint8Array;
 export type ColumnStorage = TypedArray | unknown[];
 
+interface ReadonlyTypedArrayView<TElement, TSelf, TCopy, TTag extends string> {
+  readonly [index: number]: TElement,
+  readonly [Symbol.toStringTag]: TTag,
+  readonly BYTES_PER_ELEMENT: number,
+  readonly buffer: ArrayBufferLike,
+  readonly byteLength: number,
+  readonly byteOffset: number,
+  readonly length: number,
+  at(index: number): TElement | undefined,
+  entries(): ArrayIterator<[number, TElement]>,
+  every(predicate: (value: TElement, index: number, array: TSelf) => unknown, thisArg?: unknown): boolean,
+  filter(predicate: (value: TElement, index: number, array: TSelf) => unknown, thisArg?: unknown): TCopy,
+  find(predicate: (value: TElement, index: number, obj: TSelf) => unknown, thisArg?: unknown): TElement | undefined,
+  findIndex(predicate: (value: TElement, index: number, obj: TSelf) => unknown, thisArg?: unknown): number,
+  forEach(callbackfn: (value: TElement, index: number, array: TSelf) => void, thisArg?: unknown): void,
+  includes(searchElement: TElement, fromIndex?: number): boolean,
+  indexOf(searchElement: TElement, fromIndex?: number): number,
+  join(separator?: string): string,
+  keys(): ArrayIterator<number>,
+  lastIndexOf(searchElement: TElement, fromIndex?: number): number,
+  map(callbackfn: (value: TElement, index: number, array: TSelf) => TElement, thisArg?: unknown): TCopy,
+  reduce(callbackfn: (previousValue: TElement, currentValue: TElement, currentIndex: number, array: TSelf) => TElement): TElement,
+  reduce(callbackfn: (previousValue: TElement, currentValue: TElement, currentIndex: number, array: TSelf) => TElement, initialValue: TElement): TElement,
+  reduce<U>(callbackfn: (previousValue: U, currentValue: TElement, currentIndex: number, array: TSelf) => U, initialValue: U): U,
+  reduceRight(callbackfn: (previousValue: TElement, currentValue: TElement, currentIndex: number, array: TSelf) => TElement): TElement,
+  reduceRight(callbackfn: (previousValue: TElement, currentValue: TElement, currentIndex: number, array: TSelf) => TElement, initialValue: TElement): TElement,
+  reduceRight<U>(callbackfn: (previousValue: U, currentValue: TElement, currentIndex: number, array: TSelf) => U, initialValue: U): U,
+  slice(start?: number, end?: number): TCopy,
+  some(predicate: (value: TElement, index: number, array: TSelf) => unknown, thisArg?: unknown): boolean,
+  subarray(begin?: number, end?: number): TSelf,
+  toLocaleString(): string,
+  toString(): string,
+  values(): ArrayIterator<TElement>,
+  [Symbol.iterator](): ArrayIterator<TElement>
+}
+
+export interface ReadonlyFloat32Array extends ReadonlyTypedArrayView<number, ReadonlyFloat32Array, Float32Array, "Float32Array"> {}
+export interface ReadonlyFloat64Array extends ReadonlyTypedArrayView<number, ReadonlyFloat64Array, Float64Array, "Float64Array"> {}
+export interface ReadonlyUint32Array extends ReadonlyTypedArrayView<number, ReadonlyUint32Array, Uint32Array, "Uint32Array"> {}
+export interface ReadonlyInt32Array extends ReadonlyTypedArrayView<number, ReadonlyInt32Array, Int32Array, "Int32Array"> {}
+export interface ReadonlyUint8Array extends ReadonlyTypedArrayView<number, ReadonlyUint8Array, Uint8Array, "Uint8Array"> {}
+export interface ReadonlyInt8Array extends ReadonlyTypedArrayView<number, ReadonlyInt8Array, Int8Array, "Int8Array"> {}
+export interface ReadonlyInt16Array extends ReadonlyTypedArrayView<number, ReadonlyInt16Array, Int16Array, "Int16Array"> {}
+export interface ReadonlyUint16Array extends ReadonlyTypedArrayView<number, ReadonlyUint16Array, Uint16Array, "Uint16Array"> {}
+export interface ReadonlyBigInt64Array extends ReadonlyTypedArrayView<bigint, ReadonlyBigInt64Array, BigInt64Array, "BigInt64Array"> {}
+export interface ReadonlyBigUint64Array extends ReadonlyTypedArrayView<bigint, ReadonlyBigUint64Array, BigUint64Array, "BigUint64Array"> {}
+
+export type ReadonlyTypedArray =
+  | ReadonlyFloat32Array
+  | ReadonlyFloat64Array
+  | ReadonlyUint32Array
+  | ReadonlyInt32Array
+  | ReadonlyUint8Array;
+
+export type ReadonlyColumnStorage = ReadonlyTypedArray | readonly unknown[];
+
 export type WriteHook = () => void;
 
 export interface CursorRowRef {
@@ -654,47 +710,85 @@ export type FieldKind =
   | "entityRef"
   | "managed";
 
-export interface FieldDescriptor<TValue = unknown, TInit = TValue> {
-  readonly kind: FieldKind,
+export interface FieldDescriptor<TValue = unknown, TInit = TValue, TKind extends FieldKind = FieldKind> {
+  readonly kind: TKind,
   readonly stride: number,
   readonly defaultValue: unknown,
   readonly __value?: TValue,
   readonly __init?: TInit
 }
 
-export function f32(defaultValue = 0): FieldDescriptor<number, number> {
+export type FieldColumnStorage<F> =
+  F extends FieldDescriptor<infer V, any, infer K>
+    ? FieldKind extends K
+      ? ColumnStorage
+      : K extends "f32" | "vec2" | "vec3" | "vec4" | "quat" | "mat4" | "color"
+        ? Float32Array
+        : K extends "u32" | "handle"
+          ? Uint32Array
+          : K extends "i32"
+            ? Int32Array
+            : K extends "bool"
+              ? Uint8Array
+              : K extends "entityRef"
+                ? Float64Array
+                : K extends "managed"
+                  ? V[]
+                  : ColumnStorage
+    : never;
+
+export type ReadonlyFieldColumnStorage<F> =
+  F extends FieldDescriptor<infer V, any, infer K>
+    ? FieldKind extends K
+      ? ReadonlyColumnStorage
+      : K extends "f32" | "vec2" | "vec3" | "vec4" | "quat" | "mat4" | "color"
+        ? ReadonlyFloat32Array
+        : K extends "u32" | "handle"
+          ? ReadonlyUint32Array
+          : K extends "i32"
+            ? ReadonlyInt32Array
+            : K extends "bool"
+              ? ReadonlyUint8Array
+              : K extends "entityRef"
+                ? ReadonlyFloat64Array
+                : K extends "managed"
+                  ? readonly V[]
+                  : ReadonlyColumnStorage
+    : never;
+
+export function f32(defaultValue = 0): FieldDescriptor<number, number, "f32"> {
   return { kind: "f32", stride: 1, defaultValue };
 }
 
-export function u32(defaultValue = 0): FieldDescriptor<number, number> {
+export function u32(defaultValue = 0): FieldDescriptor<number, number, "u32"> {
   return { kind: "u32", stride: 1, defaultValue };
 }
 
-export function i32(defaultValue = 0): FieldDescriptor<number, number> {
+export function i32(defaultValue = 0): FieldDescriptor<number, number, "i32"> {
   return { kind: "i32", stride: 1, defaultValue };
 }
 
-export function bool(defaultValue = false): FieldDescriptor<boolean, boolean> {
+export function bool(defaultValue = false): FieldDescriptor<boolean, boolean, "bool"> {
   return { kind: "bool", stride: 1, defaultValue };
 }
 
-export function vec2(x = 0, y = 0): FieldDescriptor<Vec2View, Vec2Like> {
+export function vec2(x = 0, y = 0): FieldDescriptor<Vec2View, Vec2Like, "vec2"> {
   return { kind: "vec2", stride: 2, defaultValue: [x, y] as const };
 }
 
-export function vec3(x = 0, y = 0, z = 0): FieldDescriptor<Vec3View, Vec3Like> {
+export function vec3(x = 0, y = 0, z = 0): FieldDescriptor<Vec3View, Vec3Like, "vec3"> {
   return { kind: "vec3", stride: 3, defaultValue: [x, y, z] as const };
 }
 
-export function vec4(x = 0, y = 0, z = 0, w = 0): FieldDescriptor<Vec4View, Vec4 | readonly [number, number, number, number]> {
+export function vec4(x = 0, y = 0, z = 0, w = 0): FieldDescriptor<Vec4View, Vec4 | readonly [number, number, number, number], "vec4"> {
   return { kind: "vec4", stride: 4, defaultValue: [x, y, z, w] as const };
 }
 
-export function quat(x = 0, y = 0, z = 0, w = 1): FieldDescriptor<QuatView, QuatLike> {
+export function quat(x = 0, y = 0, z = 0, w = 1): FieldDescriptor<QuatView, QuatLike, "quat"> {
   return { kind: "quat", stride: 4, defaultValue: [x, y, z, w] as const };
 }
 
-export function mat4(): FieldDescriptor<Mat4View, Mat4> {
+export function mat4(): FieldDescriptor<Mat4View, Mat4, "mat4"> {
   return {
     kind: "mat4",
     stride: 16,
@@ -702,19 +796,19 @@ export function mat4(): FieldDescriptor<Mat4View, Mat4> {
   };
 }
 
-export function color(r = 1, g = 1, b = 1, a = 1): FieldDescriptor<ColorView, Color> {
+export function color(r = 1, g = 1, b = 1, a = 1): FieldDescriptor<ColorView, Color, "color"> {
   return { kind: "color", stride: 4, defaultValue: [r, g, b, a] as const };
 }
 
-export function handle<T = unknown>(): FieldDescriptor<Handle<T>, Handle<T>> {
+export function handle<T = unknown>(): FieldDescriptor<Handle<T>, Handle<T>, "handle"> {
   return { kind: "handle", stride: 1, defaultValue: 0 };
 }
 
-export function entityRef(): FieldDescriptor<Entity, Entity> {
+export function entityRef(): FieldDescriptor<Entity, Entity, "entityRef"> {
   return { kind: "entityRef", stride: 1, defaultValue: NULL_ENTITY };
 }
 
-export function managed<T>(init: () => T): FieldDescriptor<T, T> {
+export function managed<T>(init: () => T): FieldDescriptor<T, T, "managed"> {
   return { kind: "managed", stride: 1, defaultValue: init };
 }
 

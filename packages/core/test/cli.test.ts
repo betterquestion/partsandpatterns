@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import ts from "typescript";
+import { API } from "typescript/async";
 import {
   CliUsageError,
   createAssetSignalWriter,
@@ -152,7 +152,7 @@ describe("CLI argument and path helpers", () => {
     expect(resolveNativePluginPath("/project", "./libfoo.so")).toBe(resolve("/project", "./libfoo.so"));
   });
 
-  it("safely quotes Windows backslashes, quotes, and newlines in generated bootstrap source", () => {
+  it("safely quotes Windows backslashes, quotes, and newlines in generated bootstrap source", async () => {
     const evilEntry = "src\\sub\\\"evil\"\n+process.exit(99)+//.ts";
     const src = createBootstrapSource({
       entryAbs: "/tmp/project/src/main.ts",
@@ -162,9 +162,16 @@ describe("CLI argument and path helpers", () => {
       renderImport: "partsandpatterns/render",
       printSummary: true
     });
-    const sf = ts.createSourceFile("bootstrap.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const diagnostics = (sf as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics ?? [];
-    expect(diagnostics.length).toBe(0);
+    const api = new API();
+    try {
+      const result = await api.transpileModule(src, {
+        fileName: "bootstrap.ts",
+        reportDiagnostics: true
+      });
+      expect(result.diagnostics ?? []).toEqual([]);
+    } finally {
+      await api.close();
+    }
     expect(src).toContain(JSON.stringify(
       `Invalid partsandpatterns entrypoint (${evilEntry}): module must default-export a Game instance created with createGame().`
     ));

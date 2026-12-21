@@ -6,6 +6,14 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
 import { shaderPlugin, shaderTarget } from "./wgsl.ts";
+import {
+  compileCModulesShared,
+  compileCModulesStaticObjects,
+  createCModulesPlugin,
+  linkStaticHostWithCModules,
+  nativeSharedLibExtension,
+  type CompiledCModule
+} from "./c-esbuild.ts";
 import { exportGame } from "./export-game.ts";
 import { StackTraces } from "./stack-traces.ts";
 import { assertNativeHostBuilt } from "../native/index.ts";
@@ -271,6 +279,13 @@ async function main(): Promise<void> {
   writeFileSync(bootstrapFile, bootstrapSource, "utf8");
 
   const wgsl = shaderPlugin(args.watch, shaderTarget(args.command, process.platform, process.env.SDL_GPU_DRIVER, args.target));
+  const cModules = new Map<string, CompiledCModule>();
+  const cPlugin = createCModulesPlugin({
+    rootDir: args.rootDir,
+    onModule: mod => {
+      cModules.set(mod.filePath, mod);
+    }
+  });
   const traces = new StackTraces(args.rootDir);
   const watchers: FSWatcher[] = [];
   let rebuildQueue: SerializedRebuildQueue | null = null;
@@ -321,7 +336,7 @@ async function main(): Promise<void> {
           sourcesContent: false,
           outfile: userEntryOut,
           absWorkingDir: args.rootDir,
-          plugins: [wgsl, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
+          plugins: [wgsl, cPlugin, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
         });
         const runtime = readFileSync(devRuntimeOut, "utf8");
         traces.register(bundlePath, devRuntimeOut);
@@ -343,7 +358,7 @@ async function main(): Promise<void> {
           sourcemap: args.command === "run" ? "external" : false,
           sourcesContent: false,
           outfile: bundlePath,
-          plugins: [wgsl],
+          plugins: [wgsl, cPlugin],
           absWorkingDir: args.rootDir
         });
       }
@@ -355,6 +370,14 @@ async function main(): Promise<void> {
 
     if(args.command === "build") {
       if((args.assetsDir ?? config.assetsDir) !== undefined && !existsSync(assetsDir)) throw new Error("Missing assets directory: " + assetsDir);
+      let hostBinary: string | undefined;
+      if(cModules.size > 0) {
+        const cObjDir = join(outDir, "c-obj");
+        const staticObjects = compileCModulesStaticObjects([...cModules.values()], cObjDir);
+        const hostName = `partsandpatterns-host-static${process.platform === "win32" ? ".exe" : ""}`;
+        hostBinary = linkStaticHostWithCModules(staticObjects, join(outDir, hostName));
+        console.log(`[partsandpatterns] Statically linked ${cModules.size} C module(s) (${staticObjects.length} object(s)) into ${hostBinary}`);
+      }
       const explicitPlugins = plugins
         .map(plugin => resolveNativePlugin(args.rootDir, plugin))
         .filter((p): p is NonNullable<typeof p> => p !== null);
@@ -368,6 +391,7 @@ async function main(): Promise<void> {
         assets: assetsDir,
         bundle: bundlePath,
         plugins: resolvedPlugins,
+        hostBinary,
         title,
         width,
         height,
@@ -418,6 +442,12 @@ async function main(): Promise<void> {
       hostArgs.push(resolved.optional ? "--optional-plugin" : "--plugin", resolved.entry);
     }
 
+    if(cModules.size > 0) {
+      const cModulePath = join(outDir, `game-c-modules${nativeSharedLibExtension(process.platform)}`);
+      compileCModulesShared([...cModules.values()], cModulePath);
+      hostArgs.push("--c-module", cModulePath);
+    }
+
     if(!devModules) {
       process.exitCode = await runHostProcess(hostBin, hostArgs, args.rootDir, traces);
       return;
@@ -460,6 +490,13 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
       targetPath: reloadBundle,
       debounceMs: 80,
       runBuild: async tempOutPath => {
+        const reloadCModules = new Map<string, CompiledCModule>();
+        const reloadCPlugin = createCModulesPlugin({
+          rootDir: args.rootDir,
+          onModule: mod => {
+            reloadCModules.set(mod.filePath, mod);
+          }
+        });
         await esbuild({
           entryPoints: [reloadBootstrap],
           bundle: true,
@@ -472,7 +509,7 @@ if(nextGame && globalThis.__partsAndPatternsApp && typeof globalThis.__partsAndP
           outfile: tempOutPath,
           absWorkingDir: args.rootDir,
           logLevel: "silent",
-          plugins: [wgsl, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
+          plugins: [wgsl, reloadCPlugin, ...createDevEsbuildPlugins(args.rootDir, coreSrcDir, devModules)]
         });
         traces.register(reloadBundle + "#" + revision, tempOutPath);
       },
