@@ -48,7 +48,19 @@ export const Mesh3D = Component.Struct(
 `Component.Relation("ChildOf", { onTargetDespawn: "cascade" | "remove" })` is a first-class relation component with cycle detection and incoming-edge indexing.
 
 ### Queries, Chunks & Structural Mutations (`Commands`)
-- **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`).
+- **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`). Declare these on the descriptor with `query(...).where(...)`.
+- **Row predicates:** Inside a system, `where()` on the resolved query takes ordinary functions over runtime values and returns a lazy filtered view:
+
+  ```ts
+  const injured = enemies.where(row => row.health.value < 25);
+  for(const row of injured) attack(row.$entity);
+  ```
+
+  - `where(a, b)` and `where(a).where(b)` are equivalent: predicates run in declaration order and stop at the first `false`. They only see entities that pass the descriptor's filters, including `changed()`.
+  - A view supports iteration, `get`, `first`, `single`, `count`, `exists`, `entities`, `pairs` and `where`, with the same order and borrowing rules as its query. It has no `chunks()`. The source query and other views are unaffected.
+  - The predicate row is read-only, even for `mut(...)` terms, and only valid during the call. Iterating the view still yields mutable rows, and only writes mark components changed.
+  - Predicates run as a traversal reaches each entity, so writes made earlier in a loop are visible to later calls. `pairs()` selects its entities once, when the loop starts.
+  - A predicate must return a boolean. Anything else is a type error and throws.
 - **Iteration modes:**
   - Row cursor iteration (`for (const row of movers)` with lazy readonly `row.$entity` and component fields like `row.pose`, `row.vel`) for ergonomic gameplay loops with zero per-row heap allocation. Each borrowed row is valid for the current iteration step only; nested iteration on the same `Query` acquires an independent cursor frame.
   - `movers.get(entity)`, `movers.first()`, and `movers.single()` borrow a matching `QueryRow` (including `row.$entity`) until the next lookup (`get`/`first`/`single`) or structural change, independent of active `for..of` iteration. `movers.pairs()` yields borrowed `[rowA, rowB]` pairs valid for the current step only.
