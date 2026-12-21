@@ -16,6 +16,7 @@ export function configureHost() {
 
 export async function buildHost(jobs?: number) {
   await buildCmake("[@partsandpatterns/native] Building", packageDir, buildDir, buildType, "partsandpatterns-host", jobs);
+  await buildCmake("[@partsandpatterns/native] Building static host archive", packageDir, buildDir, buildType, "partsandpatterns-host-static", jobs);
 
   const candidatePaths = [
     join(buildDir, binaryName),
