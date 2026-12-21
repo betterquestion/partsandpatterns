@@ -60,25 +60,25 @@ export const updateCollectiblesAndWorld = system(
       state.won = false;
       state.elapsed = 0;
       state.collectedCoins.clear();
-      for(const [ent] of coins) commands.despawn(ent);
+      for(const { $entity: ent } of coins) commands.despawn(ent);
       if(state.coinAssets) spawnCoins(commands, state.coinAssets);
     }
 
     // Spin coins & gently drift clouds
     const coinSet = new Set<Entity>();
-    for(const [ent, { tf }] of coins) {
+    for(const { $entity: ent, tf } of coins) {
       coinSet.add(ent);
       tf.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], dt * 2.6));
     }
 
-    for(const [, { cloud, tf }] of clouds) {
+    for(const { cloud, tf } of clouds) {
       tf.position.x = cloud.baseX + Math.sin(time.elapsed * cloud.speed + cloud.phase) * 2.2;
       tf.position.y = cloud.baseY + Math.cos(time.elapsed * cloud.speed * 0.7 + cloud.phase) * 0.4;
     }
 
     // Handle coin & goal flag pickups
-    const player = players.first()?.[0];
-    const flag = flags.first()?.[0];
+    const player = players.first()?.$entity;
+    const flag = flags.first()?.$entity;
     for(const ev of sensors.read()) {
       if(replay || ev.visitor !== player) continue;
       if(coinSet.has(ev.sensor) && !state.collectedCoins.has(ev.sensor)) {
@@ -96,10 +96,10 @@ export const updateCollectiblesAndWorld = system(
     }
 
     // Update HUD
-    for(const [, { text }] of hudCoins) {
+    for(const { text } of hudCoins) {
       text.text = `COINS: ${state.collectedCoins.size} / ${COIN_SPOTS.length}   TIME: ${state.elapsed.toFixed(1)}s`;
     }
-    for(const [, { text }] of hudStatus) {
+    for(const { text } of hudStatus) {
       text.text = state.won
         ? "SUMMIT REACHED! R TO REPLAY"
         : "REACH THE SUMMIT FLAG!";

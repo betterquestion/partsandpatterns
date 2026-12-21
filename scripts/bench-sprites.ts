@@ -570,7 +570,7 @@ function runScenario(config: ScenarioConfig) {
         offsetX = Math.sin(phase) * 0.25;
         offsetY = Math.cos(phase) * 0.25;
         let i = 0;
-        for(const [, { t }] of sprites) {
+        for(const { t } of sprites) {
           t.position.x = (i % GRID_SIZE) + offsetX;
           t.position.y = Math.floor(i / GRID_SIZE) + offsetY;
           i++;

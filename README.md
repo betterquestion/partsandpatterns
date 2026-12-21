@@ -263,8 +263,8 @@ const setup = system({ assets: AssetServer, commands: Commands }, ({ assets, com
 const rotate = system(
   { time: Time, spinners: query({ transform: mut(Transform) }).where(Spin) },
   ({ time, spinners }) => {
-    for(const [, { transform }] of spinners) {
-      transform.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta));
+    for(const row of spinners) {
+      row.transform.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta));
     }
   }
 );

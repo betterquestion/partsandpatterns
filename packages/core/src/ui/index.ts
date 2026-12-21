@@ -583,7 +583,7 @@ export class UiFeature extends Feature {
           // Helper maps for widgets this frame
           const scrollEntities: Entity[] = [];
           if(scrolls.count() > 0) {
-            for(const [e] of scrolls) scrollEntities.push(e);
+            for(const { $entity: e } of scrolls) scrollEntities.push(e);
           }
 
           // Order scroll containers in paint order
@@ -789,7 +789,7 @@ export class UiFeature extends Feature {
           // Gather interactable entities in paint order (reuse scratch snaps)
           byEntity.clear();
           let poolIdx = 0;
-          for(const [entity, { inter, layout }] of interactables) {
+          for(const { $entity: entity, inter, layout } of interactables) {
             let snap = snapPool[poolIdx];
             if(!snap) {
               snap = {
@@ -1294,7 +1294,7 @@ export class UiFeature extends Feature {
           void toggles.count();
 
           // Sync Interaction component states via live query iteration
-          for(const [entity, { inter }] of interactables) {
+          for(const { $entity: entity, inter } of interactables) {
             const snap = byEntity.get(entity);
             const disabled = snap ? snap.disabled : inter.disabled;
             const nextFocused = !disabled && focusState.focused === entity;
@@ -1331,7 +1331,7 @@ export class UiFeature extends Feature {
           }
 
           const entities: Entity[] = [];
-          for(const [entity] of nodes) {
+          for(const { $entity: entity } of nodes) {
             entities.push(entity);
           }
           if(entities.length === 0) {

@@ -39,7 +39,7 @@ describe("dev-mode hot-reload", () => {
         system(
           { counters: query({ c: mut(Counter) }), score: mut(ScoreRes) },
           ({ counters, score }) => {
-            for(const [, { c }] of counters) c.value += 1;
+            for(const { c } of counters) c.value += 1;
             score.score += 1;
           }
         ).named("Tick")
@@ -72,7 +72,7 @@ describe("dev-mode hot-reload", () => {
         system(
           { counters: query({ c: mut(Counter) }), score: mut(ScoreRes) },
           ({ counters, score }) => {
-            for(const [, { c }] of counters) c.value += 10;
+            for(const { c } of counters) c.value += 10;
             score.score += 10;
           }
         ).named("Tick")
@@ -123,11 +123,11 @@ describe("dev-mode hot-reload", () => {
         },
         ({ time, kb, fibers, spinners, heroes }) => {
           if(kb.justPressed(ScanCode.Space)) {
-            for(const [heroEntity] of heroes) {
+            for(const { $entity: heroEntity } of heroes) {
               fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: Update });
             }
           }
-          for(const [, { t, s }] of spinners) {
+          for(const { t, s } of spinners) {
             t.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta * s.speed));
           }
         }
@@ -149,7 +149,7 @@ describe("dev-mode hot-reload", () => {
     // Frame 1: cube spins and GlobalTransform updates
     hooks.onFrame(1 / 60, []);
     let heroEntity: Entity | undefined;
-    for(const [e] of liveWorld.query(query({ s: Spin }).where(HeroCube))) {
+    for(const { $entity: e } of liveWorld.query(query({ s: Spin }).where(HeroCube))) {
       heroEntity = e;
     }
     expect(heroEntity).toBeDefined();

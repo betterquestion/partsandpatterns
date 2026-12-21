@@ -264,7 +264,7 @@ describe("native QuickJS C module integration", () => {
         }
         const queriedXs: number[] = [];
         const queriedYs: number[] = [];
-        for(const [, { position: pos }] of bodies) {
+        for(const { position: pos } of bodies) {
           queriedXs.push(pos.x);
           queriedYs.push(pos.y);
         }

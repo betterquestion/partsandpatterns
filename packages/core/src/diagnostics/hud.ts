@@ -84,13 +84,13 @@ export class ProfilerHud extends Feature {
       elapsed += time.delta;
       frames++;
       const toggle = keys.justPressed(ScanCode.F3);
-      for(const [, { node }] of panels) {
+      for(const { node } of panels) {
         if(toggle) node.display = node.display === "none" ? "flex" : "none";
         if(node.display === "none") return;
       }
       if(!capture.latest || (!toggle && elapsed < 0.25 && capture.latest.number !== 1)) return;
       const text = formatReadout(capture, elapsed > 0 ? frames / elapsed : 0);
-      for(const [, { label }] of readouts) label.text = text;
+      for(const { label } of readouts) label.text = text;
       elapsed = 0;
       frames = 0;
     }).named("ProfilerHud::update"));

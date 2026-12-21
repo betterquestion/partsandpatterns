@@ -47,7 +47,7 @@ export const animateAccentLight = system(
     const lx = Math.cos(elapsed * 0.9) * 4.4;
     const ly = 2.1 + Math.sin(elapsed * 1.8) * 0.55;
     const lz = Math.sin(elapsed * 0.9) * 2.8;
-    for(const [, { t, l }] of points) {
+    for(const { t, l } of points) {
       t.position.set(lx, ly, lz);
       gizmos.sphere([lx, ly, lz], 0.2, l.color.toColor(), 14);
     }

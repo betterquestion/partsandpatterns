@@ -184,7 +184,7 @@ export class RenderFeature extends Feature {
             }
           }
 
-          for(const [entity, { sr }] of sceneRoots) {
+          for(const { $entity: entity, sr } of sceneRoots) {
             const sceneHandle = sr.scene;
             const prev = spawnedSceneRoots.get(entity);
             if(prev && prev.handle === sceneHandle) continue;
@@ -265,7 +265,7 @@ export class RenderFeature extends Feature {
         ({ vis }) => {
           const propagate = getNativeHostGlobal()?.propagateVisibility;
           if(propagate) return visibility.run(propagate);
-          for(const [entity, { v, iv }] of vis) {
+          for(const { $entity: entity, v, iv } of vis) {
             const mode = v.mode;
             if(mode === "hidden") {
               if(iv.visible) iv.visible = false;
@@ -339,7 +339,7 @@ export class RenderFeature extends Feature {
           atlasSprites: query({ atlasSprite: AtlasSprite, sprite: mut(Sprite) })
         },
         ({ atlases, atlasSprites }) => {
-          for(const [, { atlasSprite, sprite }] of atlasSprites) {
+          for(const { atlasSprite, sprite } of atlasSprites) {
             const atlas = atlases.get(atlasSprite.atlas);
             if(!atlas) continue;
             const region = getAtlasRegion(atlas, atlasSprite.region);
@@ -380,7 +380,7 @@ export class RenderFeature extends Feature {
           const liveEntities = new Set<Entity>();
           let totalParticles = 0;
 
-          for(const [entity, { em, gt, vis }] of emitters) {
+          for(const { $entity: entity, em, gt, vis } of emitters) {
             liveEntities.add(entity);
             let pool = particlePools.get(entity);
             if(!pool) {
@@ -657,7 +657,7 @@ export class RenderFeature extends Feature {
               : 16 / 9;
 
           const cameras: ExtractedCamera[] = [];
-          for(const [entity, { cam, gt }] of cameras3d) {
+          for(const { $entity: entity, cam, gt } of cameras3d) {
             if(!cam.active) continue;
             const target = cam.target ? textures.get(cam.target) : undefined;
             if(cam.target && !target?.renderTarget) continue;
@@ -717,7 +717,7 @@ export class RenderFeature extends Feature {
             });
           }
 
-          for(const [entity, { cam, gt }] of cameras2d) {
+          for(const { $entity: entity, cam, gt } of cameras2d) {
             if(!cam.active) continue;
             const target = cam.target ? textures.get(cam.target) : undefined;
             if(cam.target && !target?.renderTarget) continue;
@@ -804,7 +804,7 @@ export class RenderFeature extends Feature {
           }
 
           const fallbackMeshes = extract ? [] : meshEntities;
-          for(const [entity, { m, mat, gt, vis, skin }] of fallbackMeshes) {
+          for(const { $entity: entity, m, mat, gt, vis, skin } of fallbackMeshes) {
             if(!vis.visible) continue;
             const meshHandle = m.mesh;
             const meshData = meshes.get(meshHandle);
@@ -875,7 +875,7 @@ export class RenderFeature extends Feature {
             tilemapBackend = backend;
           }
           const liveTilemapEntities = new Set<Entity>();
-          for(const [entity, { tm, gt, vis }] of tilemapEntities) {
+          for(const { $entity: entity, tm, gt, vis } of tilemapEntities) {
             liveTilemapEntities.add(entity);
             const tilemapData = tilemaps.get(tm.tilemap);
             const atlasData = atlases.get(tm.atlas);
@@ -1247,7 +1247,7 @@ export class RenderFeature extends Feature {
 
           // 6. Extract lights (Directional, Point, Spot)
           const directionalLights: ExtractedDirectionalLight[] = [];
-          for(const [entity, { l, gt }] of dirLights) {
+          for(const { $entity: entity, l, gt } of dirLights) {
             const worldMat = gt.matrix.toMat4();
             const direction = worldMat.transformVector([0, 0, -1]).normalize();
             directionalLights.push({
@@ -1260,7 +1260,7 @@ export class RenderFeature extends Feature {
           }
 
           const pointLights: ExtractedPointLight[] = [];
-          for(const [entity, { l, gt }] of ptLights) {
+          for(const { $entity: entity, l, gt } of ptLights) {
             const worldMat = gt.matrix.toMat4();
             pointLights.push({
               position: new Vec3(worldMat.data[12]!, worldMat.data[13]!, worldMat.data[14]!),
@@ -1273,7 +1273,7 @@ export class RenderFeature extends Feature {
           }
 
           const extractedSpotLights: ExtractedSpotLight[] = [];
-          for(const [entity, { l, gt }] of spotLights) {
+          for(const { $entity: entity, l, gt } of spotLights) {
             const worldMat = gt.matrix.toMat4();
             const direction = worldMat.transformVector([0, 0, -1]).normalize();
             extractedSpotLights.push({

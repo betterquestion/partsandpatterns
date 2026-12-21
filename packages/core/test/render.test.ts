@@ -265,7 +265,7 @@ describe("partsandpatterns/render", () => {
     game.frame(1 / 60);
 
     const visByEntity = new Map<number, boolean>();
-    for(const [e, { iv }] of game.world.query(query({ iv: InheritedVisibility }))) {
+    for(const { $entity: e, iv } of game.world.query(query({ iv: InheritedVisibility }))) {
       visByEntity.set(e, iv.visible);
     }
 

@@ -144,7 +144,7 @@ describe("@partsandpatterns/physics-2d", () => {
           },
           ({ q }) => {
             stepNum++;
-            for(const [e, { tf, vel, avel }] of q) {
+            for(const { $entity: e, tf, vel, avel } of q) {
               if(e === dyn && stepNum === 1) {
                 vel.value.set(6, 0);
                 avel.value = 3;
@@ -226,7 +226,7 @@ describe("@partsandpatterns/physics-2d", () => {
           },
           ({ changedBodies }) => {
             if(!measure) return;
-            for(const [e] of changedBodies) {
+            for(const { $entity: e } of changedBodies) {
               if(e === staticWall) staticWritebacks++;
               if(e === settledBox) settledWritebacks++;
             }
@@ -489,7 +489,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
     q: query({ tf: mut(Transform), vel: mut(LinearVelocity2D) })
   }, ({ q }) => {
     fixedSteps++;
-    for(const [e, { tf, vel }] of q) {
+    for(const { $entity: e, tf, vel } of q) {
       if(e === kin && fixedSteps <= 2) {
         tf.position.x += 0.5;
       }
@@ -508,7 +508,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
     for(const ev of ce) contactEnds.push(ev);
     for(const ev of sx) sensorExits.push(ev);
     if(measureWritebacks) {
-      for(const [e] of changedBodies) {
+      for(const { $entity: e } of changedBodies) {
         if(staticTrack.has(e)) staticWritebacks++;
         if(e === ball) sleepingWritebacks++;
       }

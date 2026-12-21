@@ -326,7 +326,7 @@ describe("partsandpatterns/app", () => {
       ({ score, time, q }) => {
         expect(score.value).toBe(0);
         expect(time.delta).toBeGreaterThanOrEqual(0);
-        for(const [, { c }] of q) {
+        for(const { c } of q) {
           expect(c.count).toBe(0);
         }
         function checkCompileTimeErrors(): void {
@@ -336,7 +336,7 @@ describe("partsandpatterns/app", () => {
           time.pause();
           // @ts-expect-error non-mut Time scale is readonly
           time.scale = 2;
-          for(const [, { c }] of q) {
+          for(const { c } of q) {
             // @ts-expect-error non-mut component field is readonly
             c.count = 5;
           }
@@ -350,7 +350,7 @@ describe("partsandpatterns/app", () => {
       ({ score, time, q }) => {
         score.value = 10;
         time.scale = 2;
-        for(const [, { c }] of q) {
+        for(const { c } of q) {
           c.count = 7;
         }
       }

@@ -74,7 +74,7 @@ export class UpscalingFeature extends Feature {
           cameras: query({ cam: mut(Camera3D), upscaler: Upscaler })
         },
         ({ real, upscaling, cameras }) => {
-          for(const [entity, { cam, upscaler }] of cameras) {
+          for(const { $entity: entity, cam, upscaler } of cameras) {
             if(!upscaler.enabled) {
               controllers.delete(entity);
               cam.renderScale = 1;

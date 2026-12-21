@@ -74,11 +74,11 @@ export function applyMood(mood: Mood) {
       ambient.color = preset.ambient;
       ambient.brightness = preset.ambientBrightness;
 
-      for(const [, { c }] of cameras) {
+      for(const { c } of cameras) {
         c.clearColor.set(preset.clear.r, preset.clear.g, preset.clear.b, 1);
       }
 
-      for(const [, { l, t }] of suns) {
+      for(const { l, t } of suns) {
         l.color.set(preset.sunColor.r, preset.sunColor.g, preset.sunColor.b, 1);
         l.illuminance = preset.sunIlluminance;
         const [sx, sy, sz] = preset.sunDir;
@@ -86,7 +86,7 @@ export function applyMood(mood: Mood) {
         Transform.lookAt(t, [0, 0, 0]);
       }
 
-      for(const [, { l }] of points) {
+      for(const { l } of points) {
         l.color.set(preset.pointColor.r, preset.pointColor.g, preset.pointColor.b, 1);
         l.intensity = preset.pointIntensity;
       }

@@ -70,8 +70,8 @@ describe("partsandpatterns/ecs", () => {
     world.advanceTick();
     expect(values.get(skipped)).toBeUndefined();
     expect(values.get(world.spawn(Flag))).toBeUndefined();
-    for(const [id, row] of values) {
-      if(id !== a) continue;
+    for(const row of values) {
+      if(row.$entity !== a) continue;
       const other = values.get(b)!;
       expect(other.flag).toBe(true);
       other.value.n = 8;
@@ -145,7 +145,7 @@ describe("partsandpatterns/ecs", () => {
     world.advanceTick();
     // Mutating through a mutable query view marks changedTick
     const movers = world.query(query({ p: mut(Position), v: Velocity }));
-    for(const [, { p: posView, v }] of movers) {
+    for(const { p: posView, v } of movers) {
       posView.pos.x += v.x;
       posView.rot.multiply(Quat.fromAxisAngle([0, 1, 0], Math.PI * 0.5));
     }
@@ -164,7 +164,7 @@ describe("partsandpatterns/ecs", () => {
 
     // Read-only query views reject accidental mutation
     const readOnlyQuery = world.query(query({ p: Position, v: Velocity }));
-    for(const [, { p: roPos, v: roVel }] of readOnlyQuery) {
+    for(const { p: roPos, v: roVel } of readOnlyQuery) {
       // @ts-expect-error read-only Vec3View disallows property mutation at compile time too
       expect(() => { roPos.pos.x = 999; }).toThrow(/read-only/);
       // @ts-expect-error read-only component view disallows field mutation at compile time too
@@ -244,11 +244,11 @@ describe("partsandpatterns/ecs", () => {
     expect(qOr.count()).toBe(3);
 
     const qNotC = world.query(query({ a: A }).where(and(B, not(C))));
-    expect(qNotC.single()[0]).toBe(e1);
+    expect(qNotC.single().$entity).toBe(e1);
 
     const qAllA = world.query(query({ a: A }));
     const pairSums: number[] = [];
-    for(const [[, r1], [, r2]] of qAllA.pairs()) {
+    for(const [r1, r2] of qAllA.pairs()) {
       pairSums.push(r1.a.v + r2.a.v);
     }
     expect(pairSums.sort((x, y) => x - y)).toEqual([3, 4, 5]);
@@ -374,7 +374,7 @@ describe("partsandpatterns/ecs", () => {
 
     // Read-only query view: data is a detached copy, no rawBuffer/rawOffset, write methods throw
     const roQuery = world.query(query({ c: MatComp }));
-    for(const [, { c }] of roQuery) {
+    for(const { c } of roQuery) {
       const snapshot = c.m.data;
       snapshot[0] = 999;
       expect(c.m.at(0)).toBe(1);
@@ -388,7 +388,7 @@ describe("partsandpatterns/ecs", () => {
 
     // Mutable query view: mutating detached .data copy does NOT mutate ECS or bypass change detection
     const mutQuery = world.query(query({ c: mut(MatComp) }));
-    for(const [, { c }] of mutQuery) {
+    for(const { c } of mutQuery) {
       const copy = c.m.data;
       copy[12] = 42;
       expect(c.m.at(12)).toBe(0);
@@ -405,7 +405,7 @@ describe("partsandpatterns/ecs", () => {
     expect(changedQ.count()).toBe(0);
 
     // Mutating through Mat4View write methods updates ECS storage and marks changed
-    for(const [, { c }] of mutQuery) {
+    for(const { c } of mutQuery) {
       c.m.set(12, 7);
       expect(c.m.at(12)).toBe(7);
       expect(c.m.data[12]).toBe(7);
@@ -526,9 +526,9 @@ describe("partsandpatterns/ecs", () => {
     const q = world.query(query({ p: Pos }));
     const pairs: Array<[number, number, number, number]> = [];
 
-    for(const [outerE, outerRow] of q) {
-      for(const [innerE, innerRow] of q) {
-        pairs.push([outerE, innerE, outerRow.p.pos.x, innerRow.p.pos.x]);
+    for(const outerRow of q) {
+      for(const innerRow of q) {
+        pairs.push([outerRow.$entity, innerRow.$entity, outerRow.p.pos.x, innerRow.p.pos.x]);
       }
       // Verify outer cursor is still intact after inner loop completes
       expect(outerRow.p.pos.y).toBe(outerRow.p.pos.x * 10);
@@ -543,15 +543,15 @@ describe("partsandpatterns/ecs", () => {
 
     // Early break and exception in inner loop still preserve outer cursor
     const seenOuter: number[] = [];
-    for(const [outerE, outerRow] of q) {
+    for(const outerRow of q) {
       const expectedX = outerRow.p.pos.x;
-      for(const [, innerRow] of q) {
+      for(const innerRow of q) {
         if(innerRow.p.pos.x === 2) break;
       }
       expect(outerRow.p.pos.x).toBe(expectedX);
-      expect(q.first()![1].p.pos.x).toBe(1);
+      expect(q.first()!.p.pos.x).toBe(1);
       expect(outerRow.p.pos.x).toBe(expectedX);
-      seenOuter.push(outerE);
+      seenOuter.push(outerRow.$entity);
     }
     expect(seenOuter).toEqual([e1, e2, e3]);
   });
@@ -887,5 +887,147 @@ describe("partsandpatterns/ecs", () => {
     const secondYielded = allMutIter.next().value!;
     expect(secondYielded.count).toBe(1);
     expect(changedAll.count()).toBe(6);
+  });
+
+  it("exposes readonly $entity, allows user field named entity, and rejects reserved $entity key", () => {
+    const Meta = Component.Struct("EntityFieldMeta", { code: f32(0) });
+    const world = new World();
+    const e1 = world.spawn(Meta({ code: 7 }));
+    const e2 = world.spawn(Meta({ code: 13 }));
+
+    const q = world.query(query({ entity: mut(Meta) }));
+    const seen: Array<[number, number]> = [];
+    for(const row of q) {
+      // @ts-expect-error $entity is readonly on QueryRow
+      expect(() => { row.$entity = e2; }).toThrow(TypeError);
+      seen.push([row.$entity, row.entity.code]);
+      row.entity.code += 1;
+    }
+    expect(seen).toEqual([[e1, 7], [e2, 13]]);
+    expect(q.get(e1)?.$entity).toBe(e1);
+    expect(q.get(e1)?.entity.code).toBe(8);
+    expect(q.first()?.$entity).toBe(e1);
+
+    const singleQ = world.query(query({ entity: Meta }));
+    world.despawn(e2);
+    expect(singleQ.single().$entity).toBe(e1);
+    expect(singleQ.single().entity.code).toBe(8);
+
+    // @ts-expect-error $entity is reserved in QueryShape
+    expect(() => query({ $entity: Meta })).toThrow(/reserved/);
+  });
+
+  it("handles optional and composite fields across multiple archetypes with precise change detection and read-only protection", () => {
+    const Body = Component.Struct("MultiBody", {
+      p2: vec2(1, 2),
+      p3: vec3(3, 4, 5),
+      p4: vec4(6, 7, 8, 9),
+      rot: quat(0, 0, 0, 1),
+      tint: color(1, 0.5, 0.25, 1),
+      scalar: f32(10)
+    });
+    const Extra = Component.Struct("MultiExtra", { weight: f32(1) });
+    const Flag = Component.Tag("MultiFlag");
+    const GroupB = Component.Tag("MultiGroupB");
+
+    const world = new World();
+    const e1 = world.spawn(Body({ scalar: 1 }), Extra({ weight: 100 }), Flag);
+    const e2 = world.spawn(Body({ scalar: 2 }));
+    const e3 = world.spawn(Body({ scalar: 3 }), Extra({ weight: 300 }), GroupB);
+    const e4 = world.spawn(Body({ scalar: 4 }), Flag, GroupB);
+
+    const changedBody = world.query(query({ b: Body }).where(changed(Body)));
+    const changedExtra = world.query(query({ e: Extra }).where(changed(Extra)));
+    changedBody._setLastRunTick(world.changeTick);
+    changedExtra._setLastRunTick(world.changeTick);
+    world.advanceTick();
+
+    // Read-only iteration across 4 archetypes must not mark changed and must reject composite & scalar writes
+    const ro = world.query(query({ b: Body, extra: optional(Extra), flag: optional(Flag) }));
+    const snapshot: Array<[number, number, number | undefined, true | undefined]> = [];
+    for(const row of ro) {
+      snapshot.push([row.$entity, row.b.scalar, row.extra?.weight, row.flag]);
+      expect(() => { (row.b.p2 as { x: number }).x = 99; }).toThrow(/read-only/);
+      expect(() => { (row.b.p3 as { y: number }).y = 99; }).toThrow(/read-only/);
+      expect(() => { (row.b.p4 as { w: number }).w = 99; }).toThrow(/read-only/);
+      expect(() => { (row.b.rot as { x: number }).x = 99; }).toThrow(/read-only/);
+      expect(() => { (row.b.tint as { r: number }).r = 99; }).toThrow(/read-only/);
+      expect(() => { (row.b as { scalar: number }).scalar = 99; }).toThrow(/read-only/);
+    }
+    expect(snapshot).toEqual([
+      [e1, 1, 100, true],
+      [e2, 2, undefined, undefined],
+      [e3, 3, 300, undefined],
+      [e4, 4, undefined, true]
+    ]);
+    expect(changedBody.count()).toBe(0);
+    expect(changedExtra.count()).toBe(0);
+
+    // Mutate only e2 (Body composite fields) and e3 (Extra scalar) — precise per-entity change detection
+    const rw = world.query(query({ b: mut(Body), extra: optional(mut(Extra)), flag: optional(Flag) }));
+    for(const row of rw) {
+      if(row.$entity === e2) {
+        row.b.p2.x = 11;
+        row.b.p3.z = 55;
+        row.b.p4.w = 99;
+        row.b.tint.a = 0.5;
+      }
+      if(row.$entity === e3 && row.extra) {
+        row.extra.weight = 350;
+      }
+    }
+    expect(changedBody.entities()).toEqual([e2]);
+    expect(changedExtra.entities()).toEqual([e3]);
+    expect(world.get(e2, Body)!.p2.x).toBe(11);
+    expect(world.get(e2, Body)!.p3.z).toBe(55);
+    expect(world.get(e2, Body)!.p4.w).toBe(99);
+    expect(world.get(e2, Body)!.tint.a).toBeCloseTo(0.5);
+    expect(world.get(e3, Extra)!.weight).toBe(350);
+  });
+
+  it("releases cursor frames on early exit and throw during nested iteration", () => {
+    const Val = Component.Struct("EarlyExitVal", { n: f32(0) });
+    const world = new World();
+    const e1 = world.spawn(Val({ n: 1 }));
+    const e2 = world.spawn(Val({ n: 2 }));
+    const e3 = world.spawn(Val({ n: 3 }));
+
+    const q = world.query(query({ v: Val }));
+    const internal = q as unknown as { cursorPool: unknown[] };
+    expect(internal.cursorPool.length).toBe(1);
+
+    // Early break in nested iteration
+    const outerSeen: number[] = [];
+    for(const outer of q) {
+      const expected = outer.v.n;
+      for(const inner of q) {
+        if(inner.v.n === 2) break;
+      }
+      expect(outer.v.n).toBe(expected);
+      expect(outer.$entity).toBe(expected === 1 ? e1 : expected === 2 ? e2 : e3);
+      outerSeen.push(expected);
+    }
+    expect(outerSeen).toEqual([1, 2, 3]);
+    expect(internal.cursorPool.length).toBe(2);
+
+    // Exception thrown inside inner loop still returns both frames to the pool
+    expect(() => {
+      for(const outer of q) {
+        for(const inner of q) {
+          if(outer.v.n === 1 && inner.v.n === 2) throw new Error("abort");
+        }
+      }
+    }).toThrow("abort");
+    expect(internal.cursorPool.length).toBe(2);
+
+    // Pairs across multiple archetypes returns independent borrowed rows with $entity
+    const Tag = Component.Tag("PairTag");
+    const e4 = world.spawn(Val({ n: 4 }), Tag);
+    const pairIds: Array<[number, number, number]> = [];
+    for(const [a, b] of q.pairs()) {
+      pairIds.push([a.$entity, b.$entity, a.v.n + b.v.n]);
+    }
+    expect(pairIds.length).toBe(6);
+    expect(pairIds[pairIds.length - 1]).toEqual([e3, e4, 7]);
   });
 });

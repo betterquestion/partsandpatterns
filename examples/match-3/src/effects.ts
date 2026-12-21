@@ -28,7 +28,7 @@ export const updateSparklesAndGizmos = system(
   },
   ({ time, board, commands, gizmos, sparkles }) => {
     const dt = Math.min(time.delta, 0.05);
-    for(const [ent, { sp, tf, sprite }] of sparkles) {
+    for(const { $entity: ent, sp, tf, sprite } of sparkles) {
       sp.age += dt;
       if(sp.age >= sp.lifetime) {
         commands.despawn(ent);
