@@ -3,10 +3,12 @@ import {
   createGame,
   defineSystemSet,
   ErrorHandler,
+  Every,
   fiber,
   Fibers,
   fiberSlot,
   inState,
+  Interval,
   mountNativeApp,
   notInState,
   Startup,
@@ -442,5 +444,39 @@ const NestedTag = Component.Tag("NestedTag");
       .configureSet(Update, SetA, { after: SetB })
       .addSystem(Update, system({}, () => {}).named("A").inSet(SetA));
     expect(s1.needsFullResetOnReload(s2)).toBe(true);
+  });
+
+  it("full-resets when an interval trigger changes and keeps phase and state across a hot swap", () => {
+    function make(trigger: ReturnType<typeof Every.frames> | typeof Update, step = 1) {
+      return createGame({ mode: "dev" })
+        .insertResource(ScoreRes, { score: 0 })
+        .addSystem(trigger, system({ score: mut(ScoreRes) }, ({ score }) => {
+          score.score += step;
+        }).named("S"));
+    }
+
+    const base = make(Every.frames(10));
+    expect(base.needsFullResetOnReload(make(Every.frames(10), 5))).toBe(false);
+    expect(base.needsFullResetOnReload(make(Every.frames(20)))).toBe(true);
+    expect(base.needsFullResetOnReload(make(Every.seconds(10)))).toBe(true);
+    expect(make(Every.seconds(10)).needsFullResetOnReload(make(Every.realSeconds(10)))).toBe(true);
+    expect(base.needsFullResetOnReload(make(Update))).toBe(true);
+    expect(make(Update).needsFullResetOnReload(base)).toBe(true);
+
+    const runs: Array<[string, number, number]> = [];
+    function periodic(label: string) {
+      return createGame({ mode: "dev" }).addSystem(Every.seconds(1), system({ interval: Interval }, ({ interval }) => {
+        runs.push([label, interval.delta, interval.count]);
+      }).named("P"));
+    }
+    const game = periodic("old").start();
+    for(let i = 0; i < 6; i++) game.frame(0.25);
+
+    const next = periodic("new");
+    expect(game.needsFullResetOnReload(next)).toBe(false);
+    expect(game.hotReloadSystems(next).swappedSystems).toBe(1);
+    for(let i = 0; i < 2; i++) game.frame(0.25);
+
+    expect(runs).toEqual([["old", 1, 1], ["new", 1, 1]]);
   });
 });

@@ -447,7 +447,9 @@ export class Game {
 
       for(let i = 0; i < currUser.length; i++) {
         if(currKeys.orderedKeys[i] !== nextKeys.orderedKeys[i]) return true;
-        if(serializeSystemSignature(currUser[i]!, currKeys) !== serializeSystemSignature(nextUser[i]!, nextKeys)) {
+        const currTrigger = key === Update ? this.updateTriggers.get(currUser[i]!.id) : undefined;
+        const nextTrigger = key === Update ? nextGame.updateTriggers.get(nextUser[i]!.id) : undefined;
+        if(serializeSystemSignature(currUser[i]!, currKeys, currTrigger) !== serializeSystemSignature(nextUser[i]!, nextKeys, nextTrigger)) {
           return true;
         }
         if(isStartup && currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {

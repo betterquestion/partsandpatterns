@@ -1,6 +1,7 @@
 import { isMutMarker, type QueryFilter } from "../ecs/index.ts";
 import { getRunConditionSignature, type RunCondition } from "./state.ts";
 import type { OrderingTarget, SystemDef, SystemParamDescriptor, SystemParamsSchema, SystemSet } from "./system.ts";
+import type { SystemTrigger } from "./trigger.ts";
 
 const AUTO_SYSTEM_NAME_RE = /^System#\d+$/;
 
@@ -116,8 +117,9 @@ function serializeOrderingTarget(target: OrderingTarget, keys: ScheduleSystemKey
   return `sys-ext:${target.name}`;
 }
 
-export function serializeSystemSignature(sys: SystemDef<any>, keys: ScheduleSystemKeys): string {
+export function serializeSystemSignature(sys: SystemDef<any>, keys: ScheduleSystemKeys, trigger?: SystemTrigger): string {
   return JSON.stringify({
+    trigger: trigger && `${trigger.__kind}:${trigger.clock}:${trigger.period}`,
     params: serializeSystemParams(sys.params),
     conditions: sys.conditions.map(getRunConditionSignature),
     sets: sys.sets.map(s => `${s.id}:${s.name}`),
