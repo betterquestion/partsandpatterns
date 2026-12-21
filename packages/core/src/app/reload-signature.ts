@@ -91,6 +91,8 @@ function serializeParamDescriptor(rawDesc: SystemParamDescriptor): string {
       return `local:${rawDesc.init.toString()}`;
     case "state":
       return `state:${rawDesc.currentToken.id}`;
+    case "interval":
+      return "interval";
   }
 }
 

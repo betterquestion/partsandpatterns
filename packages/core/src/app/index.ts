@@ -62,6 +62,13 @@ export {
   type SystemSet
 } from "./system.ts";
 export {
+  Every,
+  Interval,
+  type IntervalParam,
+  type IntervalTrigger,
+  type SystemTrigger
+} from "./trigger.ts";
+export {
   fiber,
   FiberContext,
   Fibers,
