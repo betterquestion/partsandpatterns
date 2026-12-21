@@ -49,6 +49,8 @@ import {
   type NativeHostGpuBinding
 } from "../src/render/index.ts";
 import { ChildOf, GlobalTransform, Transform, TransformFeature } from "../src/transform/index.ts";
+import { spriteIntersectsFrustum, SpriteScratch } from "../src/render/culling.ts";
+import type { NativeHostGlobal } from "../src/platform/index.ts";
 
 function createOffsetCubeMesh(offsetX: number, offsetY: number, offsetZ: number, size = 1) {
   const base = createCubeMesh(size);
@@ -995,4 +997,502 @@ it("multiplies per-entity tint without changing the shared material", () => {
     [0.5, 1, 1, 1]
   ]);
   game.destroy();
+});
+
+describe("sprite bulk extraction, culling, and drawSprites parity (#147)", () => {
+  function makeMockNativeSpriteHost() {
+    function extractSprites(
+      count: number,
+      matrices: Float32Array,
+      visible: Uint8Array,
+      textures: Uint32Array,
+      colors: Float32Array,
+      widths: Float32Array,
+      heights: Float32Array,
+      anchors: Float32Array,
+      uvRects: Float32Array,
+      flipX: Uint8Array,
+      flipY: Uint8Array,
+      layers: Uint32Array | null,
+      planes: Float32Array,
+      camLayers: number,
+      camMode: Float32Array,
+      outOffset: number,
+      outFloats: Float32Array,
+      outMeta: Uint32Array,
+      outSortKeys: Float32Array
+    ): number {
+      const is3d = camMode[0]! !== 0;
+      const cpx = is3d ? camMode[1]! : 0;
+      const cpy = is3d ? camMode[2]! : 0;
+      const cpz = is3d ? camMode[3]! : 0;
+      const drawFlags = GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND;
+      let outIdx = outOffset;
+
+      for(let i = 0; i < count; i++) {
+        if(!visible[i]) continue;
+        const layer = layers ? layers[i]! : 1;
+        if((layer & camLayers) === 0) continue;
+
+        const mOff = i * 16;
+        const w = widths[i]!;
+        const h = heights[i]!;
+        const ax = anchors[i * 2]!;
+        const ay = anchors[i * 2 + 1]!;
+        if(!spriteIntersectsFrustum(matrices, mOff, w, h, ax, ay, planes)) continue;
+
+        const ox = (0.5 - ax) * w;
+        const oy = (0.5 - ay) * h;
+        const m0 = matrices[mOff]!, m1 = matrices[mOff + 1]!, m2 = matrices[mOff + 2]!;
+        const m4 = matrices[mOff + 4]!, m5 = matrices[mOff + 5]!, m6 = matrices[mOff + 6]!;
+        const cx = matrices[mOff + 12]! + m0 * ox + m4 * oy;
+        const cy = matrices[mOff + 13]! + m1 * ox + m5 * oy;
+        const cz = matrices[mOff + 14]! + m2 * ox + m6 * oy;
+
+        const fOff = outIdx * 24;
+        outFloats[fOff + 0] = m0 * w;
+        outFloats[fOff + 1] = m1 * w;
+        outFloats[fOff + 2] = m2 * w;
+        outFloats[fOff + 3] = matrices[mOff + 3]! * w;
+        outFloats[fOff + 4] = m4 * h;
+        outFloats[fOff + 5] = m5 * h;
+        outFloats[fOff + 6] = m6 * h;
+        outFloats[fOff + 7] = matrices[mOff + 7]! * h;
+        outFloats[fOff + 8] = matrices[mOff + 8]!;
+        outFloats[fOff + 9] = matrices[mOff + 9]!;
+        outFloats[fOff + 10] = matrices[mOff + 10]!;
+        outFloats[fOff + 11] = matrices[mOff + 11]!;
+        outFloats[fOff + 12] = cx;
+        outFloats[fOff + 13] = cy;
+        outFloats[fOff + 14] = cz;
+        outFloats[fOff + 15] = matrices[mOff + 15]!;
+
+        const cOff = i * 4;
+        outFloats[fOff + 16] = colors[cOff]!;
+        outFloats[fOff + 17] = colors[cOff + 1]!;
+        outFloats[fOff + 18] = colors[cOff + 2]!;
+        outFloats[fOff + 19] = colors[cOff + 3]!;
+
+        const uOff = i * 4;
+        const ru0 = uvRects[uOff]!, rv0 = uvRects[uOff + 1]!, ru1 = uvRects[uOff + 2]!, rv1 = uvRects[uOff + 3]!;
+        const fx = flipX[i]! !== 0;
+        const fy = flipY[i]! !== 0;
+        outFloats[fOff + 20] = fx ? ru1 : ru0;
+        outFloats[fOff + 21] = fy ? rv1 : rv0;
+        outFloats[fOff + 22] = fx ? ru0 : ru1;
+        outFloats[fOff + 23] = fy ? rv0 : rv1;
+
+        const metaOff = outIdx * 2;
+        outMeta[metaOff] = textures[i]!;
+        outMeta[metaOff + 1] = drawFlags;
+
+        if(is3d) {
+          const dx = matrices[mOff + 12]! - cpx;
+          const dy = matrices[mOff + 13]! - cpy;
+          const dz = matrices[mOff + 14]! - cpz;
+          outSortKeys[outIdx] = -(dx * dx + dy * dy + dz * dz);
+        } else {
+          outSortKeys[outIdx] = matrices[mOff + 14]!;
+        }
+        outIdx++;
+      }
+      return outIdx;
+    }
+
+    function sortPackedSprites(count: number, floats: Float32Array, meta: Uint32Array, sortKeys: Float32Array): void {
+      if(count <= 1) return;
+      const order = Array.from({ length: count }, (_, i) => i);
+      order.sort((a, b) => sortKeys[a]! - sortKeys[b]! || a - b);
+      const tmpF = new Float32Array(count * 24);
+      const tmpM = new Uint32Array(count * 2);
+      const tmpK = new Float32Array(count);
+      for(let i = 0; i < count; i++) {
+        const src = order[i]!;
+        tmpF.set(floats.subarray(src * 24, src * 24 + 24), i * 24);
+        tmpM[i * 2] = meta[src * 2]!;
+        tmpM[i * 2 + 1] = meta[src * 2 + 1]!;
+        tmpK[i] = sortKeys[src]!;
+      }
+      floats.set(tmpF);
+      meta.set(tmpM);
+      sortKeys.set(tmpK);
+    }
+
+    return { extractSprites, sortPackedSprites };
+  }
+
+  function withMockHost<T>(mock: Partial<NativeHostGlobal>, fn: () => T): T {
+    const g = globalThis as { __partsAndPatternsHost?: NativeHostGlobal };
+    const prev = g.__partsAndPatternsHost;
+    g.__partsAndPatternsHost = mock as NativeHostGlobal;
+    try {
+      return fn();
+    } finally {
+      if(prev === undefined) delete g.__partsAndPatternsHost;
+      else g.__partsAndPatternsHost = prev;
+    }
+  }
+
+  it("culls offscreen, edge-straddling, rotated, scaled, and anchored sprites for Camera2D", () => {
+    const backend = new HeadlessRenderBackend();
+    const game = createGame({ mode: "test" })
+      .insertResource(RenderBackendResource, backend)
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
+      .start();
+
+    // Default test viewport is 1280x720 => halfW=640, halfH=360 at zoom=1, near=-1000, far=1000
+    game.world.spawn(Camera2D({ zoom: 1 }), Transform.fromXYZ(0, 0, 0));
+
+    // Inside (z=1)
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, 0, 1));
+    // Completely outside right/left/top/bottom/near/far
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(2000, 0, 0));
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(-2000, 0, 0));
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, 2000, 0));
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, -2000, 0));
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, 0, 2000));
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, 0, -2000));
+
+    // Straddling right edge: [630, 730] overlaps 640 (z=2)
+    game.world.spawn(Sprite({ width: 100, height: 20 }), Transform.fromXYZ(680, 0, 2));
+    // Unrotated outside right edge: [650, 750] (culled)
+    game.world.spawn(Sprite({ width: 100, height: 100 }), Transform.fromXYZ(700, 0, 0));
+    // Rotated 45deg at same center (700, 0): half-extent = 50*(sqrt(2)) ~= 70.71 => reaches 629.29 < 640 (z=3)
+    game.world.spawn(
+      Sprite({ width: 100, height: 100 }),
+      Transform({ position: [700, 0, 3], rotation: Quat.fromAxisAngle([0, 0, 1], Math.PI / 4) })
+    );
+
+    // Scaled down outside right edge: [645, 655] (culled)
+    game.world.spawn(Sprite({ width: 10, height: 10 }), Transform({ position: [650, 0, 0], scale: [1, 1, 1] }));
+    // Scaled up straddling right edge: [630, 670] (z=4)
+    game.world.spawn(Sprite({ width: 10, height: 10 }), Transform({ position: [650, 0, 4], scale: [4, 4, 1] }));
+
+    // Anchor (0,0) with offscreen origin (-645, 0): quad spans [-645, -545] -> VISIBLE (z=5)
+    game.world.spawn(Sprite({ width: 100, height: 20, anchor: [0, 0] }), Transform.fromXYZ(-645, 0, 5));
+    // Anchor (1,1) with same offscreen origin (-645, 0): quad spans [-745, -645] -> CULLED
+    game.world.spawn(Sprite({ width: 100, height: 20, anchor: [1, 1] }), Transform.fromXYZ(-645, 0, 0));
+    // Anchor (1,1) with offscreen origin (700, 0): quad spans [600, 700] -> VISIBLE (z=6)
+    game.world.spawn(Sprite({ width: 100, height: 20, anchor: [1, 1] }), Transform.fromXYZ(700, 0, 6));
+    // Anchor (2, 0.5) with ONSCREEN origin (-600, 0): quad spans [-800, -700] -> CULLED
+    game.world.spawn(Sprite({ width: 100, height: 20, anchor: [2, 0.5] }), Transform.fromXYZ(-600, 0, 0));
+
+    // Hidden sprite at origin -> CULLED
+    game.world.spawn(Sprite({ width: 40, height: 40 }), Transform.fromXYZ(0, 0, 0), Visibility({ mode: "hidden" }));
+
+    game.frame(1 / 60);
+
+    const pass = backend.lastPacket!.cameraPasses![0]!;
+    expect(pass.sprites.map(s => s.z)).toEqual([1, 2, 3, 4, 5, 6]);
+    const stats = game.world.requireResource(RenderStats);
+    expect(stats.visibleSprites).toBe(6);
+    expect(stats.drawCalls).toBe(6);
+    expect(stats.triangles).toBe(12);
+    game.destroy();
+  });
+
+  it("culls offscreen sprites for Camera3D including anchors, rotation, and distance sorting", () => {
+    const backend = new HeadlessRenderBackend();
+    const game = createGame({ mode: "test" })
+      .insertResource(RenderBackendResource, backend)
+      .use(AssetFeature)
+      .use(TransformFeature)
+      .use(RenderFeature)
+      .start();
+
+    // Camera at (0, 0, 5) looking down -Z with FOV 60 deg (at z=0, halfH = 5*tan(30) ~= 2.887, halfW ~= 5.132)
+    game.world.spawn(
+      ...camera3D({
+        transform: Transform.fromXYZ(0, 0, 5).lookingAt(0, 0, 0),
+        projection: { type: "perspective", fovY: Math.PI / 3, near: 0.1, far: 100 }
+      })
+    );
+
+    // Visible center (distance 5)
+    game.world.spawn(Sprite({ width: 1, height: 1 }), Transform.fromXYZ(0, 0, 0));
+    // Visible farther away (distance 15 -> sorted BEFORE distance 5)
+    game.world.spawn(Sprite({ width: 1, height: 1 }), Transform.fromXYZ(0, 0, -10));
+    // Behind camera (culled)
+    game.world.spawn(Sprite({ width: 1, height: 1 }), Transform.fromXYZ(0, 0, 10));
+    // Far to the side (culled)
+    game.world.spawn(Sprite({ width: 1, height: 1 }), Transform.fromXYZ(50, 0, 0));
+    // Offscreen origin at (-6, 0, 0), width=4, anchor=(0,0) -> spans [-6, -2] (reaches inside -5.132 -> visible!)
+    game.world.spawn(Sprite({ width: 4, height: 1, anchor: [0, 0] }), Transform.fromXYZ(-6, 0, 0));
+    // Same origin (-6, 0, 0), width=4, anchor=(1,1) -> spans [-10, -6] (culled!)
+    game.world.spawn(Sprite({ width: 4, height: 1, anchor: [1, 1] }), Transform.fromXYZ(-6, 0, 0));
+    // Unrotated square width=2 at (6.2, 0, 0) spans [5.2, 7.2] (culled!)
+    game.world.spawn(Sprite({ width: 2, height: 2 }), Transform.fromXYZ(6.2, 0, 0));
+    // Rotated 45deg square width=2 at (6.2, 0, 0) reaches 6.2 - sqrt(2) ~= 4.786 < 5.132 (visible!)
+    game.world.spawn(
+      Sprite({ width: 2, height: 2 }),
+      Transform({ position: [6.2, 0, 0], rotation: Quat.fromAxisAngle([0, 0, 1], Math.PI / 4) })
+    );
+
+    game.frame(1 / 60);
+
+    const pass = backend.lastPacket!.cameraPasses![0]!;
+    expect(pass.sprites.length).toBe(4);
+    // Back-to-front ordering: z=-10 (d=15) comes first, z=0 center (d=5) comes last
+    expect(pass.sprites[0]!.z).toBeCloseTo(-10);
+    expect(pass.sprites[3]!.z).toBeCloseTo(0);
+    expect(pass.sprites[3]!.modelMatrix.data[12]).toBeCloseTo(0);
+    game.destroy();
+  });
+
+  it("matches drawSprites packed fast path with drawMesh fallback across cameras, layers, anchors, UVs, flips, and colors", () => {
+    interface RecordedDraw {
+      model: number[],
+      color: number[],
+      uv: number[],
+      texId: number,
+      flags: number
+    }
+
+    function runScene(useDrawSprites: boolean) {
+      const passes: RecordedDraw[][] = [];
+      let current: RecordedDraw[] = [];
+      const mockGpu: NativeHostGpuBinding = {
+        isAvailable: () => true,
+        uploadMesh: () => true,
+        uploadTexture: () => true,
+        beginFrame: () => {
+          current = [];
+          passes.push(current);
+          return true;
+        },
+        beginCamera: () => {
+          current = [];
+          passes.push(current);
+          return true;
+        },
+        drawMesh(meshId, model, mat, texId = 0, _cast = false, flags = 0) {
+          if(meshId !== 0xfffffffe) return;
+          current.push({
+            model: Array.from(model),
+            color: [mat[0]!, mat[1]!, mat[2]!, mat[3]!],
+            uv: [mat[12]!, mat[13]!, mat[14]!, mat[15]!],
+            texId,
+            flags
+          });
+        },
+        drawGizmoLines() {},
+        endFrame() {}
+      };
+      if(useDrawSprites) {
+        mockGpu.drawSprites = (meshId, count, floats, meta) => {
+          expect(meshId).toBe(0xfffffffe);
+          expect(floats.length).toBe(count * 24);
+          expect(meta.length).toBe(count * 2);
+          for(let i = 0; i < count; i++) {
+            const fOff = i * 24;
+            current.push({
+              model: Array.from(floats.subarray(fOff, fOff + 16)),
+              color: Array.from(floats.subarray(fOff + 16, fOff + 20)),
+              uv: Array.from(floats.subarray(fOff + 20, fOff + 24)),
+              texId: meta[i * 2]!,
+              flags: meta[i * 2 + 1]!
+            });
+          }
+        };
+      }
+
+      const backend = new NativeGpuRenderBackend(mockGpu);
+      const game = createGame({ mode: "test" })
+        .insertResource(RenderBackendResource, backend)
+        .use(AssetFeature)
+        .use(TransformFeature)
+        .use(RenderFeature)
+        .start();
+
+      const assets = game.world.requireResource(AssetServer);
+      const texA = assets.add(Texture, createCheckerboardTexture(4, 2));
+      const texB = assets.add(Texture, createCheckerboardTexture(8, 2));
+
+      // Camera 0: 2D on layer 1 (mask 1)
+      game.world.spawn(Camera2D({ order: 0, zoom: 1 }), Transform.fromXYZ(0, 0, 0), RenderLayers({ mask: 1 }));
+      // Camera 1: 3D on layer 2 (mask 2)
+      game.world.spawn(
+        ...camera3D({ order: 1, transform: Transform.fromXYZ(0, 0, 8).lookingAt(0, 0, 0) }),
+        RenderLayers({ mask: 2 })
+      );
+
+      // Default layer (no RenderLayers component -> mask 1, separate archetype!)
+      game.world.spawn(
+        Sprite({
+          texture: texA,
+          width: 32,
+          height: 16,
+          color: Color.linear(0.2, 0.4, 0.8, 0.6),
+          anchor: [0, 0],
+          uvRect: [0.1, 0.2, 0.9, 0.8],
+          flipX: true,
+          flipY: false
+        }),
+        Transform({ position: [10, 20, 5], rotation: Quat.fromAxisAngle([0, 0, 1], 0.35), scale: [1.5, 0.75, 1] })
+      );
+      // Explicit layer 1, lower Z (should sort before z=5)
+      game.world.spawn(
+        Sprite({
+          texture: texB,
+          width: 24,
+          height: 48,
+          color: Color.linear(1, 0.5, 0.25, 1),
+          anchor: [1, 1],
+          uvRect: [0.25, 0.5, 0.75, 1.0],
+          flipX: false,
+          flipY: true
+        }),
+        Transform.fromXYZ(-15, 5, -2),
+        RenderLayers({ mask: 1 })
+      );
+      // Layer 1 offscreen (culled)
+      game.world.spawn(Sprite({ texture: texA, width: 10, height: 10 }), Transform.fromXYZ(5000, 0, 0), RenderLayers({ mask: 1 }));
+      // Layer 1 hidden (culled)
+      game.world.spawn(Sprite({ texture: texA, width: 10, height: 10 }), Transform.fromXYZ(0, 0, 0), RenderLayers({ mask: 1 }), Visibility({ mode: "hidden" }));
+      // Layer 2 (only visible to 3D camera), near and far for back-to-front ordering
+      game.world.spawn(
+        Sprite({ texture: texB, width: 2, height: 2, color: Color.linear(0, 1, 0, 0.5), flipX: true, flipY: true }),
+        Transform.fromXYZ(0, 0, 2),
+        RenderLayers({ mask: 2 })
+      );
+      game.world.spawn(
+        Sprite({ texture: texA, width: 3, height: 1, color: Color.linear(1, 0, 1, 0.9) }),
+        Transform.fromXYZ(0, 0, -4),
+        RenderLayers({ mask: 2 })
+      );
+      // Layer 2 offscreen behind 3D camera (culled)
+      game.world.spawn(Sprite({ texture: texA, width: 1, height: 1 }), Transform.fromXYZ(0, 0, 20), RenderLayers({ mask: 2 }));
+
+      let capturedPacket: import("../src/render/index.ts").RenderFramePacket | null = null;
+      game.world.requireResource(RenderGraphResource).insertBefore("SubmitFrame", {
+        name: "CapturePacket",
+        run(packet) { capturedPacket = packet; }
+      });
+
+      if(useDrawSprites) {
+        withMockHost(makeMockNativeSpriteHost(), () => game.frame(1 / 60));
+      } else {
+        game.frame(1 / 60);
+      }
+
+      const stats = { ...game.world.requireResource(RenderStats) };
+      game.destroy();
+      return { passes, stats, packet: capturedPacket! };
+    }
+
+    const packed = runScene(true);
+    const fallback = runScene(false);
+
+    // Packed fast path skips allocating JS ExtractedSpriteDraw objects entirely
+    expect(packed.packet.sprites.length).toBe(0);
+    expect(packed.packet.cameraPasses!.every(p => p.sprites.length === 0)).toBe(true);
+    expect(packed.packet.cameraPasses![0]!.packedSprites?.count).toBe(2);
+    expect(packed.packet.cameraPasses![1]!.packedSprites?.count).toBe(2);
+
+    // Stats match exactly
+    expect(packed.stats).toEqual(fallback.stats);
+    expect(packed.stats.visibleSprites).toBe(4);
+    expect(packed.stats.drawCalls).toBe(4);
+    expect(packed.stats.triangles).toBe(8);
+
+    // Exact draw-by-draw parity for both cameras
+    expect(packed.passes.length).toBe(2);
+    expect(fallback.passes.length).toBe(2);
+    for(let ci = 0; ci < 2; ci++) {
+      const a = packed.passes[ci]!;
+      const b = fallback.passes[ci]!;
+      expect(a.length).toBe(b.length);
+      expect(a.length).toBe(2);
+      for(let i = 0; i < a.length; i++) {
+        expect(a[i]!.texId).toBe(b[i]!.texId);
+        expect(a[i]!.flags).toBe(b[i]!.flags);
+        for(let j = 0; j < 16; j++) expect(a[i]!.model[j]).toBeCloseTo(b[i]!.model[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.color[j]).toBeCloseTo(b[i]!.color[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.uv[j]).toBeCloseTo(b[i]!.uv[j]!, 5);
+      }
+    }
+  });
+
+  it("falls back to drawMesh when packedSprites are passed to a backend without drawSprites and reuses SpriteScratch buffers", () => {
+    const scratch = new SpriteScratch();
+    const base0 = scratch.ensurePass(10);
+    const floatsBuf = scratch.floats;
+    const metaBuf = scratch.meta;
+    const keysBuf = scratch.sortKeys;
+    expect(base0).toBe(0);
+    scratch.commit(4);
+    const base1 = scratch.ensurePass(10);
+    expect(base1).toBe(4);
+    // Warmed-up buffers are reused without reallocating
+    expect(scratch.floats).toBe(floatsBuf);
+    expect(scratch.meta).toBe(metaBuf);
+    expect(scratch.sortKeys).toBe(keysBuf);
+
+    const draws: Array<{ texId: number, flags: number, model12: number, uv0: number }> = [];
+    const backend = new NativeGpuRenderBackend({
+      isAvailable: () => true,
+      uploadMesh: () => true,
+      uploadTexture: () => true,
+      beginFrame: () => true,
+      drawMesh(meshId, model, mat, texId = 0, _cast = false, flags = 0) {
+        if(meshId === 0xfffffffe) {
+          draws.push({ texId, flags, model12: model[12]!, uv0: mat[12]! });
+        }
+      },
+      drawGizmoLines() {},
+      endFrame() {}
+    });
+    const floats = new Float32Array(24);
+    floats[0] = 2; floats[5] = 3; floats[10] = 1; floats[12] = 42; floats[15] = 1;
+    floats[16] = 1; floats[17] = 0.5; floats[18] = 0.25; floats[19] = 0.8;
+    floats[20] = 0.75; floats[21] = 0; floats[22] = 0.25; floats[23] = 1;
+    const meta = new Uint32Array([77, GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND]);
+    const stats = { drawCalls: 0, triangles: 0, visibleMeshes: 0, visibleSprites: 0, gizmoSegments: 0 };
+    backend.renderFrame({
+      cameras: [{
+        kind: "2d",
+        order: 0,
+        viewMatrix: Mat4.identity(),
+        projectionMatrix: Mat4.identity(),
+        viewProjectionMatrix: Mat4.identity(),
+        position: new Vec3(),
+        clearColor: Color.black()
+      }],
+      cameraPasses: [{
+        camera: {
+          kind: "2d",
+          order: 0,
+          viewMatrix: Mat4.identity(),
+          projectionMatrix: Mat4.identity(),
+          viewProjectionMatrix: Mat4.identity(),
+          position: new Vec3(),
+          clearColor: Color.black()
+        },
+        opaqueMeshes: [],
+        transparentMeshes: [],
+        sprites: [],
+        packedSprites: { count: 1, floats, meta }
+      }],
+      opaqueMeshes: [],
+      transparentMeshes: [],
+      sprites: [],
+      directionalLights: [],
+      pointLights: [],
+      ambientColor: Color.black(),
+      ambientBrightness: 0,
+      gizmoVertices: new Float32Array(0),
+      uiBatches: []
+    }, stats);
+    expect(draws).toEqual([{
+      texId: 77,
+      flags: GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND,
+      model12: 42,
+      uv0: 0.75
+    }]);
+    expect(stats.visibleSprites).toBe(1);
+    expect(stats.drawCalls).toBe(1);
+    expect(stats.triangles).toBe(2);
+  });
 });

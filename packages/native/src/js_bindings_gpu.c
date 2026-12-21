@@ -272,6 +272,33 @@ static JSValue js_gpu_draw_mesh(JSContext *ctx, JSValueConst this_val, int argc,
   return result;
 }
 
+static JSValue js_gpu_draw_sprites(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 4) return JS_ThrowTypeError(ctx, "Expected meshId, count, floats and meta");
+  uint32_t mesh_id = 0, count = 0;
+  if (JS_ToUint32(ctx, &mesh_id, argv[0]) != 0 || JS_ToUint32(ctx, &count, argv[1]) != 0) {
+    return JS_EXCEPTION;
+  }
+  JSValue f_ab = JS_UNDEFINED, m_ab = JS_UNDEFINED;
+  size_t f_n = 0, m_n = 0;
+  const float *floats = get_f32_view(ctx, argv[2], &f_ab, &f_n);
+  if (!floats) return JS_EXCEPTION;
+  const uint32_t *meta = get_u32_view(ctx, argv[3], &m_ab, &m_n);
+  if (!meta) {
+    JS_FreeValue(ctx, f_ab);
+    return JS_EXCEPTION;
+  }
+  JSValue result = JS_UNDEFINED;
+  if (count > f_n / 24 || count > m_n / 2) {
+    result = JS_ThrowRangeError(ctx, "Invalid sprite batch buffer lengths");
+  } else if (count > 0) {
+    parts_and_patterns_gpu_draw_sprites(mesh_id, count, floats, meta);
+  }
+  JS_FreeValue(ctx, f_ab);
+  JS_FreeValue(ctx, m_ab);
+  return result;
+}
+
 static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 1) return JS_UNDEFINED;
@@ -364,6 +391,7 @@ void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, gpu_obj, "setTemporalView", JS_NewCFunction(ctx, js_gpu_set_temporal_view, "setTemporalView", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 6));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawSprites", JS_NewCFunction(ctx, js_gpu_draw_sprites, "drawSprites", 4));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "drawUiQuads", JS_NewCFunction(ctx, js_gpu_draw_ui_quads, "drawUiQuads", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));
