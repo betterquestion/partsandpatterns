@@ -50,7 +50,7 @@ export const animateDrones = system(
   },
   ({ time, orbiters }) => {
     const elapsed = time.elapsed;
-    for(const [, { o, t }] of orbiters) {
+    for(const { o, t } of orbiters) {
       const angle = o.phase + elapsed * o.speed;
       t.position.set(
         o.centerX + Math.cos(angle) * o.radiusX,

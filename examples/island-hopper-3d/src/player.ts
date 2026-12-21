@@ -50,7 +50,7 @@ export const updatePlayer = system(
     const wantJump = controls.pressed("jump");
     const p = players.first();
     if(!p) return;
-    const [player, { tf, vel, angular }] = p;
+    const { $entity: player, tf, vel, angular } = p;
 
     // Respawn if fallen off the islands or R pressed
     const respawn = keyboard.justPressed(ScanCode.KeyR);
@@ -120,14 +120,14 @@ export const updatePlayer = system(
     // Rotate character visual rig to face movement direction
     const vis = visuals.first();
     if(vis) {
-      const [, { tf: vtf }] = vis;
+      const { tf: vtf } = vis;
       vtf.rotation.copy(Quat.fromAxisAngle([0, 1, 0], state.facingYaw));
     }
 
     // Procedural limb animation (swing legs & arms while running, bob antenna)
     const swing = mag > 0.05 && grounded ? Math.sin(state.walkPhase) * 0.65 : 0;
     const airRaise = grounded ? 0 : 0.7;
-    for(const [, { limb, tf: ltf }] of limbs) {
+    for(const { limb, tf: ltf } of limbs) {
       if(limb.part === "legL") {
         ltf.rotation.copy(Quat.fromAxisAngle([1, 0, 0], swing));
       } else if(limb.part === "legR") {
@@ -144,7 +144,7 @@ export const updatePlayer = system(
     // Smooth 3rd-person orbit camera (dt-scaled exponential smoothing)
     const cam = cameras.first();
     if(cam) {
-      const [, { tf: ctf }] = cam;
+      const { tf: ctf } = cam;
       const dist = 8.5;
       const alpha = 1 - Math.exp(-7 * dt);
       const targetX = tf.position.x + Math.sin(state.cameraYaw) * dist;

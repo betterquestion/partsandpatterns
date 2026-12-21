@@ -48,7 +48,7 @@ export const animateGems = system(
   },
   ({ time, gems }) => {
     const elapsed = time.elapsed;
-    for(const [, { g, t }] of gems) {
+    for(const { g, t } of gems) {
       const bob = Math.sin(elapsed * 2.6 + g.phase) * 8;
       const spin = Math.sin(elapsed * 1.4 + g.phase) * 0.28;
       t.position.set(g.baseX, g.baseY + bob, 0);

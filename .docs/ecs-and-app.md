@@ -50,8 +50,8 @@ export const Mesh3D = Component.Struct(
 ### Queries, Chunks & Structural Mutations (`Commands`)
 - **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`).
 - **Iteration modes:**
-  - Row cursor iteration (`for (const [entity, { pose, vel }] of movers)`) for ergonomic gameplay loops with zero per-row heap allocation.
-  - `movers.get(entity)` looks up an entity directly and returns `undefined` for stale handles or rows that fail the query filters. The borrowed row is valid until the next lookup or structural change. Iteration uses a separate cursor.
+  - Row cursor iteration (`for (const row of movers)` with lazy readonly `row.$entity` and component fields like `row.pose`, `row.vel`) for ergonomic gameplay loops with zero per-row heap allocation. Each borrowed row is valid for the current iteration step only; nested iteration on the same `Query` acquires an independent cursor frame.
+  - `movers.get(entity)`, `movers.first()`, and `movers.single()` borrow a matching `QueryRow` (including `row.$entity`) until the next lookup (`get`/`first`/`single`) or structural change, independent of active `for..of` iteration. `movers.pairs()` yields borrowed `[rowA, rowB]` pairs valid for the current step only.
   - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff. Each `chunk.entities[i]` is an `Entity`. Yielding a chunk marks every live row of each present `mut(...)` column changed because raw writes bypass setters. Use read-only terms for inspection. See [Native C Modules](./native-c-modules.md) for passing chunk columns directly to imported `.c` functions.
   - Convenience helpers: `first()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
 - **Deferred structural edits (`Commands`):** Spawning, despawning, adding, or removing components during query iteration is queued through `Commands` (`commands.spawn(...)`, `commands.despawn(entity)`, `commands.add(...)`, `commands.remove(...)`) and flushed automatically between systems—never mutating archetype tables mid-iteration.
@@ -74,8 +74,8 @@ const simulate = system(
     scratch: local(() => ({ combo: 0 })),                 // per-system state
   },
   ({ time, input, balls, pickups, hits, commands, scratch }) => {
-    for (const [entity, { pose }] of pickups) {
-      // ...
+    for (const row of pickups) {
+      // row.$entity, row.pose ...
     }
   },
 );

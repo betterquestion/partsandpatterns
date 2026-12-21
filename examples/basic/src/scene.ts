@@ -119,7 +119,7 @@ export const handleSpinBoost = system(
   ({ kb, fibers, heroes }) => {
     // Space triggers a Fiber spin-boost pulse on the hero cube
     if(kb.justPressed(ScanCode.Space)) {
-      for(const [heroEntity] of heroes) {
+      for(const { $entity: heroEntity } of heroes) {
         fibers.spawn(spinBoost(), { entity: heroEntity, slot: boostSlot, schedule: Schedule.Update });
       }
     }
@@ -133,7 +133,7 @@ export const rotateSpinners = system(
   },
   ({ time, spinners }) => {
     // Rotate spinners
-    for(const [, { t, s }] of spinners) {
+    for(const { t, s } of spinners) {
       t.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta * s.speed));
     }
   }

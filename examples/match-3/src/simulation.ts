@@ -89,7 +89,7 @@ export const stepBoard = system(
           }
         }
 
-        for(const [ent, { tile, tf }] of tiles) {
+        for(const { $entity: ent, tile, tf } of tiles) {
           if(ent !== sw.entityA && ent !== sw.entityB) continue;
           const towardB = swapping ? ent === sw.entityA : ent === sw.entityB;
           const fromCol = towardB ? sw.colA : sw.colB;
@@ -112,7 +112,7 @@ export const stepBoard = system(
       const t = Math.min(1, board.phaseTimer / duration);
       const s = Math.max(0.01, 1 - Ease.inBack(t));
 
-      for(const [, { tile, tf }] of tiles) {
+      for(const { tile, tf } of tiles) {
         if(board.clearingCells.includes(cellIndex(tile.col, tile.row))) {
           tf.scale.set(s, s, 1);
         }
@@ -172,7 +172,7 @@ export const stepBoard = system(
           }
         }
 
-        for(const [ent, { tile }] of tiles) {
+        for(const { $entity: ent, tile } of tiles) {
           const row = movedRows.get(ent);
           if(row === undefined) continue;
           tile.row = row;
@@ -185,7 +185,7 @@ export const stepBoard = system(
     } else if(board.phase === "falling") {
       let moving = false;
       const fallSpeed = 980;
-      for(const [, { tile, tf }] of tiles) {
+      for(const { tile, tf } of tiles) {
         if(tf.position.y > tile.targetY + 0.5) {
           tf.position.y = Math.max(tile.targetY, tf.position.y - fallSpeed * dt);
           moving = true;
@@ -215,7 +215,7 @@ export const stepBoard = system(
     }
 
     // Subtle pulse on selected tile
-    for(const [, { tile, tf }] of tiles) {
+    for(const { tile, tf } of tiles) {
       if(board.phase === "idle" && tile.col === board.selectedCol && tile.row === board.selectedRow) {
         const pulse = 1.08 + Math.sin(time.elapsed * 9) * 0.05;
         tf.scale.set(pulse, pulse, 1);
@@ -225,13 +225,13 @@ export const stepBoard = system(
     }
 
     // Update HUD text
-    for(const [, { text }] of scoreTexts) {
+    for(const { text } of scoreTexts) {
       text.text = `SCORE: ${board.score}   BEST: ${board.bestScore}`;
     }
-    for(const [, { text }] of comboTexts) {
+    for(const { text } of comboTexts) {
       text.text = `COMBO: x${board.combo}`;
     }
-    for(const [, { text }] of movesTexts) {
+    for(const { text } of movesTexts) {
       text.text = `MOVES: ${board.moves}`;
     }
   }

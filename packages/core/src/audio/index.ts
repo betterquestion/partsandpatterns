@@ -915,14 +915,14 @@ export class AudioFeature extends Feature {
 
           // 4. Locate primary AudioListener world matrix (if any)
           let listenerMat: Float32Array | null = null;
-          for(const [, { gt }] of listeners) {
+          for(const { gt } of listeners) {
             listenerMat = gt.matrix.data;
             break;
           }
 
           // 5. Sync active AudioPlayer entities
           const seen = new Set<Entity>();
-          for(const [entity, { p, spatial, gt }] of players) {
+          for(const { $entity: entity, p, spatial, gt } of players) {
             seen.add(entity);
             const entry = activeVoices.get(entity);
 

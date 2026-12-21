@@ -90,7 +90,7 @@ function createPopulatedWorld(): World {
 }
 
 function stepJs(q: ReturnType<World["query"]>): void {
-  for(const [, { pos, vel }] of q) {
+  for(const { pos, vel } of q) {
     pos.x = Math.fround(pos.x + Math.fround(vel.x * DT));
   }
 }

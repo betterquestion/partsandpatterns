@@ -107,7 +107,8 @@ export class World {
   private readonly relationChangeListeners = new Map<number, Set<RelationChangeListener>>();
   private readonly componentRemoveListeners = new Map<number, Set<ComponentRemoveListener>>();
 
-  private _changeTick = 1;
+  /** @internal Direct field access for hot-path ECS cursor writes (avoids getter call overhead in QuickJS). */
+  _changeTick = 1;
   private _entityCount = 0;
 
   constructor() {

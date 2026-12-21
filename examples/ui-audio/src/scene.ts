@@ -97,7 +97,7 @@ export const rotateCubes = system(
   },
   ({ time, cubes }) => {
     const elapsed = time.elapsed;
-    for(const [, { t }] of cubes) {
+    for(const { t } of cubes) {
       const q = Quat.fromAxisAngle([0.35, 1, 0.2], elapsed * 0.85);
       t.rotation.set(q.x, q.y, q.z, q.w);
     }
@@ -113,7 +113,7 @@ export const updateBeacons = system(
     const elapsed = time.elapsed;
     const bx = Math.cos(elapsed * 1.1) * 3.1;
     const bz = Math.sin(elapsed * 1.1) * 2.4;
-    for(const [, { t }] of beacons) {
+    for(const { t } of beacons) {
       t.position.set(bx, 0.4 + Math.sin(elapsed * 2.4) * 0.25, bz);
     }
   }

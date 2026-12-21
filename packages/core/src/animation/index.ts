@@ -79,7 +79,7 @@ const stepSpriteAnimations = system(
     sprites: query({ sprite: mut(Sprite), anim: mut(SpriteAnimation) })
   },
   ({ time, sprites }) => {
-    for(const [, { sprite, anim }] of sprites) {
+    for(const { sprite, anim } of sprites) {
       const clip = anim.clip;
       if(!clip || clip.frames.length === 0) continue;
 
@@ -186,7 +186,7 @@ function createStepAnimations3DSystem() {
       players: query({ tf: mut(Transform), player: mut(AnimationPlayer3D), skin: optional(mut(Skin)) })
     },
     ({ time, players }) => {
-      for(const [entity, { tf, player, skin }] of players) {
+      for(const { $entity: entity, tf, player, skin } of players) {
         if(skin) {
           const matrices = player.skeleton && player.clip ? player.pose?.skinMatrices ?? null : null;
           if(skin.matrices !== matrices) skin.matrices = matrices;

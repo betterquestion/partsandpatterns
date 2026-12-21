@@ -62,7 +62,7 @@ export const updateRace = system(
 
     const wheelMotion = new Map<number, { wheelSpin: number, steerAngle: number }>();
 
-    for(const [, { racer, tf }] of racers) {
+    for(const { racer, tf } of racers) {
       if(racer.skidCooldown > 0) racer.skidCooldown -= dt;
       if(racer.impactCooldown > 0) racer.impactCooldown -= dt;
 
@@ -166,7 +166,7 @@ export const updateRace = system(
     }
 
     // Truck-to-truck soft bump collisions via idiomatic Query.pairs()
-    for(const [[, a], [, b]] of racers.pairs()) {
+    for(const [a, b] of racers.pairs()) {
       const dx = b.tf.position.x - a.tf.position.x;
       const dz = b.tf.position.z - a.tf.position.z;
       const dist = Math.hypot(dx, dz);
@@ -188,7 +188,7 @@ export const updateRace = system(
     }
 
     // Animate spinning & steering wheels on all trucks
-    for(const [, { wheel, tf }] of wheels) {
+    for(const { wheel, tf } of wheels) {
       const rec = wheelMotion.get(wheel.racerId);
       if(!rec) continue;
       const spinQ = Quat.fromAxisAngle([1, 0, 0], rec.wheelSpin);
@@ -203,7 +203,7 @@ export const updateRace = system(
     // Read post-collision player state and compute standings
     let playerState: { x: number, z: number, yaw: number, speed: number, lap: number, progress: number } | null = null;
     let totalRacers = 0;
-    for(const [, { racer, tf }] of racers) {
+    for(const { racer, tf } of racers) {
       totalRacers++;
       if(racer.isPlayer) {
         playerState = {
@@ -219,7 +219,7 @@ export const updateRace = system(
 
     const cam = cameras.first();
     if(playerState && cam) {
-      const [, { tf: ctf }] = cam;
+      const { tf: ctf } = cam;
       const { x: px, z: pz, yaw } = playerState;
 
       if(state.overheadCam) {
@@ -246,13 +246,13 @@ export const updateRace = system(
       }
 
       // Engine pitch tracks speed
-      for(const [, { audio }] of playerEngines) {
+      for(const { audio } of playerEngines) {
         audio.pitch = 0.72 + Math.min(1.15, Math.abs(playerState.speed) / 17.5);
       }
 
       // Compute standing (1..4)
       let rank = 1;
-      for(const [, { racer }] of racers) {
+      for(const { racer } of racers) {
         if(!racer.isPlayer && racer.progress > playerState.progress) rank++;
       }
 
@@ -260,9 +260,9 @@ export const updateRace = system(
       const nitroPct = Math.round(state.boostCharge * 100);
       const bestStr = state.bestLap > 0 ? `${state.bestLap.toFixed(1)}s` : "--";
 
-      for(const [, { text }] of hud1) text.text = `POS: ${rank}/${totalRacers}   LAP: ${playerState.lap}`;
-      for(const [, { text }] of hud2) text.text = `SPEED: ${kmh} KM/H   NITRO: ${nitroPct}%`;
-      for(const [, { text }] of hud3) text.text = `LAP TIME: ${state.lapTime.toFixed(1)}s   BEST: ${bestStr}`;
+      for(const { text } of hud1) text.text = `POS: ${rank}/${totalRacers}   LAP: ${playerState.lap}`;
+      for(const { text } of hud2) text.text = `SPEED: ${kmh} KM/H   NITRO: ${nitroPct}%`;
+      for(const { text } of hud3) text.text = `LAP TIME: ${state.lapTime.toFixed(1)}s   BEST: ${bestStr}`;
 
       // Subtle boost flame ring gizmo when nitro active
       if(boosting) {

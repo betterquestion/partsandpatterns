@@ -150,7 +150,7 @@ function runManyStaticSleeping() {
       changedBodies: query({}).where(RigidBody, changed(Transform))
     }, ({ changedBodies }) => {
       if(!measureWritebacks) return;
-      for(const [e] of changedBodies) {
+      for(const { $entity: e } of changedBodies) {
         if(staticEntities.has(e)) staticWritebacks++;
         if(sleepingEntities.has(e)) sleepingWritebacks++;
       }
@@ -232,7 +232,7 @@ function runDynamicChurn() {
       q: query({ tf: mut(Transform), vel: mut(LinearVelocity) })
     }, ({ commands, physics, q }) => {
       stepIndex++;
-      for(const [e, { tf, vel }] of q) {
+      for(const { $entity: e, tf, vel } of q) {
         if(kinEntities.includes(e)) {
           tf.position.x += 0.05;
         } else if(dynEntities.includes(e) && stepIndex % 2 === 0) {
