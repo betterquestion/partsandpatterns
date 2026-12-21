@@ -136,6 +136,33 @@ game
 - Run condition helpers include `inState`, `notInState`, `whenNot`, `whenAny`, and `whenAll`.
 - State transitions requested via `NextState` apply deterministically between `PreUpdate` and `Update`.
 
+### Interval Systems (`Every`)
+Pass a trigger instead of a schedule to run a system periodically:
+```ts
+const acquireTargets = system({ interval: Interval }, ({ interval }) => {
+  // interval.delta: time since the last run. interval.count: intervals elapsed since then.
+});
+
+game.addSystem(Every.seconds(0.2), acquireTargets);
+game.addSystem(Every.realSeconds(30), autosave);
+game.addSystem(Every.frames(10), updateRadar);
+```
+
+| Trigger | Clock | Pause and time scale |
+| --- | --- | --- |
+| `Every.seconds(s)` | `Time` | Apply |
+| `Every.realSeconds(s)` | `RealTime`, clamped by `maxFrameDelta` | Ignored |
+| `Every.frames(n)` | Passes through `Update` | Ignored |
+
+- Interval systems belong to `Update`: ordering, system sets, run conditions, ambiguity warnings and command flushing work as for any other `Update` system.
+- The first run comes after one full interval from `game.start()`, so `Every.frames(10)` runs on frames 10, 20, 30.
+- A system runs at most once per frame. Intervals missed during a long frame collapse into one run, and later deadlines stay on the original phase without drifting.
+- A deadline reached while a run condition is false is consumed. The system waits for the next one.
+- Between runs the system is not invoked, so `changed()` filters cover everything since its last run. Events are only retained for two frames, so `read()` in an interval system misses older ones.
+- `Time.delta` is still the current frame's delta. Use the `Interval` parameter for the time since the last run, in the trigger clock's seconds (frames for `Every.frames`). `interval.count` includes collapsed and consumed deadlines.
+- Only interval systems can declare `Interval`. `addSystem` throws if one is registered on a schedule.
+- Hot reload keeps the phase when only the function body changes. Changing a trigger's kind or period causes a full reset.
+
 ### Double-Buffered Events
 - `Events<T>` maintains **two frame buffers** (`current` and `previous`) swapped in `Last`.
 - Each system's `read(MyEvent)` parameter holds a private cursor index, ensuring every system sees every event emitted since its last run across `FixedUpdate`, `Update`, and `Render`.
