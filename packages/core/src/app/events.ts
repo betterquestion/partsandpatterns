@@ -22,19 +22,19 @@ export class Events<T = unknown> {
     this.current.push({ seq: this.nextSeq++, data });
   }
 
-  _readSince(lastSeq: number): { items: T[], nextCursor: number } {
+  _readSince(lastSeq: number, upToSeq = Infinity): { items: T[], nextCursor: number } {
     const items: T[] = [];
     let cursor = lastSeq;
     for(let i = 0; i < this.previous.length; i++) {
       const env = this.previous[i]!;
-      if(env.seq > cursor) {
+      if(env.seq > cursor && env.seq <= upToSeq) {
         items.push(env.data);
         cursor = env.seq;
       }
     }
     for(let i = 0; i < this.current.length; i++) {
       const env = this.current[i]!;
-      if(env.seq > cursor) {
+      if(env.seq > cursor && env.seq <= upToSeq) {
         items.push(env.data);
         cursor = env.seq;
       }
@@ -92,23 +92,30 @@ export class EventWriter<T = unknown> {
 export class EventReader<T = unknown> implements Iterable<T> {
   private readonly store: Events<T>;
   private cursorSeq = 0;
+  private capSeq = Infinity;
 
   constructor(store: Events<T>) {
     this.store = store;
   }
 
+  /** Limits an event-triggered system's reader to the batch of its current run. */
+  _setBatch(afterSeq: number, upToSeq: number): void {
+    this.cursorSeq = Math.max(this.cursorSeq, afterSeq);
+    this.capSeq = upToSeq;
+  }
+
   read(): T[] {
-    const { items, nextCursor } = this.store._readSince(this.cursorSeq);
+    const { items, nextCursor } = this.store._readSince(this.cursorSeq, this.capSeq);
     this.cursorSeq = nextCursor;
     return items;
   }
 
   isEmpty(): boolean {
-    return !this.store._hasUnreadSince(this.cursorSeq);
+    return this.cursorSeq >= this.capSeq || !this.store._hasUnreadSince(this.cursorSeq);
   }
 
   clear(): void {
-    const latest = this.store._latestSeq();
+    const latest = Math.min(this.store._latestSeq(), this.capSeq);
     if(latest > this.cursorSeq) {
       this.cursorSeq = latest;
     }
