@@ -38,6 +38,7 @@ import {
   type SystemParamDescriptor,
   type SystemSet
 } from "./system.ts";
+import { createTriggerState, Interval, markTriggerRun, pollTrigger, type SystemTrigger, type TriggerState } from "./trigger.ts";
 
 export type FeatureClass = abstract new (...args: any[]) => Feature;
 export type ZeroArgFeatureClass = new () => Feature;
@@ -82,7 +83,8 @@ interface CompiledSystem {
   readonly access: SystemAccess,
   readonly resolvedParams: Record<string, unknown>,
   readonly queries: Array<Query<any>>,
-  readonly conditions: readonly RunCondition[]
+  readonly conditions: readonly RunCondition[],
+  readonly trigger?: TriggerState
 }
 
 function isStateDef(item: unknown): item is StateDef<any> {
@@ -366,6 +368,9 @@ export class Game {
   private readonly rawSchedules = new Map<ScheduleKey, Array<SystemDef<any>>>();
   private readonly scheduleSetConfigs = new Map<ScheduleKey, Map<number, StoredSetConfig>>();
   private readonly compiledSchedules = new Map<ScheduleKey, CompiledSystem[]>();
+  /** Triggers of Update registrations, keyed by system id. */
+  private readonly updateTriggers = new Map<number, SystemTrigger>();
+  private readonly updatePasses = { elapsed: 0 };
   private readonly registeredEvents = new Set<Events<any>>();
   private readonly registeredStates: Array<StateDef<any>> = [];
   private readonly registeredStateSet = new Set<StateDef<any>>();
@@ -442,7 +447,9 @@ export class Game {
 
       for(let i = 0; i < currUser.length; i++) {
         if(currKeys.orderedKeys[i] !== nextKeys.orderedKeys[i]) return true;
-        if(serializeSystemSignature(currUser[i]!, currKeys) !== serializeSystemSignature(nextUser[i]!, nextKeys)) {
+        const currTrigger = key === Update ? this.updateTriggers.get(currUser[i]!.id) : undefined;
+        const nextTrigger = key === Update ? nextGame.updateTriggers.get(nextUser[i]!.id) : undefined;
+        if(serializeSystemSignature(currUser[i]!, currKeys, currTrigger) !== serializeSystemSignature(nextUser[i]!, nextKeys, nextTrigger)) {
           return true;
         }
         if(isStartup && currUser[i]!.run.toString() !== nextUser[i]!.run.toString()) {
@@ -565,8 +572,16 @@ export class Game {
     return this;
   }
 
-  addSystem(schedule: ScheduleKey, sys: SystemDef<any>): this {
+  /** Passing an `Every` trigger registers an `Update` system that only runs when the trigger is due. */
+  addSystem(target: ScheduleKey | SystemTrigger, sys: SystemDef<any>): this {
     this.assertNotStarted(`add system "${sys.name}"`);
+    const trigger = typeof target === "string" ? undefined : target;
+    const schedule = typeof target === "string" ? target : Update;
+    if(!trigger && Object.values(sys.params).includes(Interval)) {
+      throw new Error(
+        `System "${sys.name}" in schedule "${schedule}" uses Interval: register it with Every.seconds(), Every.realSeconds() or Every.frames() instead of a schedule`
+      );
+    }
     let list = this.rawSchedules.get(schedule);
     if(!list) {
       list = [];
@@ -576,6 +591,9 @@ export class Game {
     }
     if(this.buildingFeatureDepth > 0) {
       this.featureSystemIds.add(sys.id);
+    }
+    if(trigger) {
+      this.updateTriggers.set(sys.id, trigger);
     }
     list.push(sys);
     return this;
@@ -663,7 +681,8 @@ export class Game {
       const setConfigs = this.scheduleSetConfigs.get(schedule);
       const { sorted, reachability } = topologicalSortSystems(schedule, systems, setConfigs);
       if(sorted.length === 0) continue;
-      const compiled = sorted.map(def => this.compileSystem(def, setConfigs));
+      const triggers = schedule === Update ? this.updateTriggers : undefined;
+      const compiled = sorted.map(def => this.compileSystem(def, setConfigs, triggers?.get(def.id)));
       this.compiledSchedules.set(schedule, compiled);
 
       if(this.mode === "dev" && this.warnWriteAmbiguities) {
@@ -758,6 +777,7 @@ export class Game {
     }
     fixed._finalizeAlpha();
 
+    this.updatePasses.elapsed++;
     this.runSchedule(Update);
     if(this.pausedOnError) return;
     this.fibers.step(Update, virtual.delta, real.delta);
@@ -794,8 +814,10 @@ export class Game {
 
   private compileSystem(
     def: SystemDef<any>,
-    setConfigs?: ReadonlyMap<number, StoredSetConfig>
+    setConfigs?: ReadonlyMap<number, StoredSetConfig>,
+    trigger?: SystemTrigger
   ): CompiledSystem {
+    const triggerState = trigger && createTriggerState(trigger, this.triggerClock(trigger));
     const access = analyzeSystemAccess(def);
     const resolvedParams: Record<string, unknown> = {};
     const queries: Array<Query<any>> = [];
@@ -849,10 +871,24 @@ export class Game {
         case "state":
           resolvedParams[key] = this.world.requireResource(desc.currentToken);
           break;
+        case "interval":
+          resolvedParams[key] = triggerState!.interval;
+          break;
       }
     }
 
-    return { def, access, resolvedParams, queries, conditions };
+    return { def, access, resolvedParams, queries, conditions, trigger: triggerState };
+  }
+
+  private triggerClock(trigger: SystemTrigger): { readonly elapsed: number } {
+    switch(trigger.clock) {
+      case "virtual":
+        return this.world.requireResource(Time);
+      case "real":
+        return this.world.requireResource(RealTime);
+      case "frames":
+        return this.updatePasses;
+    }
   }
 
   private runSchedule(schedule: ScheduleKey): void {
@@ -865,6 +901,8 @@ export class Game {
       for(let i = 0; i < compiled.length; i++) {
         if(this.pausedOnError) return;
         const sys = compiled[i]!;
+        // Polled before the conditions, so a deadline reached while they are false is consumed
+        if(sys.trigger && !pollTrigger(sys.trigger)) continue;
 
         let shouldRun = true;
         for(let c = 0; c < sys.conditions.length; c++) {
@@ -874,6 +912,7 @@ export class Game {
           }
         }
         if(!shouldRun) continue;
+        if(sys.trigger) markTriggerRun(sys.trigger);
 
         this.world.advanceTick();
         const tickAtStart = this.world.changeTick;
