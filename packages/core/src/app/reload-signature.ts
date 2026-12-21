@@ -117,9 +117,14 @@ function serializeOrderingTarget(target: OrderingTarget, keys: ScheduleSystemKey
   return `sys-ext:${target.name}`;
 }
 
+function serializeTrigger(trigger: SystemTrigger): string {
+  if(trigger.__kind === "event") return `event:${trigger.resourceToken.id}`;
+  return `${trigger.__kind}:${trigger.clock}:${trigger.period}`;
+}
+
 export function serializeSystemSignature(sys: SystemDef<any>, keys: ScheduleSystemKeys, trigger?: SystemTrigger): string {
   return JSON.stringify({
-    trigger: trigger && `${trigger.__kind}:${trigger.clock}:${trigger.period}`,
+    trigger: trigger && serializeTrigger(trigger),
     params: serializeSystemParams(sys.params),
     conditions: sys.conditions.map(getRunConditionSignature),
     sets: sys.sets.map(s => `${s.id}:${s.name}`),

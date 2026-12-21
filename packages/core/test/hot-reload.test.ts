@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   createGame,
+  defineEvent,
   defineSystemSet,
   ErrorHandler,
   Every,
@@ -11,6 +12,7 @@ import {
   Interval,
   mountNativeApp,
   notInState,
+  read,
   Startup,
   state,
   system,
@@ -478,5 +480,42 @@ const NestedTag = Component.Tag("NestedTag");
     for(let i = 0; i < 2; i++) game.frame(0.25);
 
     expect(runs).toEqual([["old", 1, 1], ["new", 1, 1]]);
+  });
+
+  it("full-resets when an event trigger changes and keeps pending events across a hot swap", () => {
+    const Hit = defineEvent<number>("ReloadHit");
+    const Miss = defineEvent<number>("ReloadMiss");
+    const runs: Array<[string, number[]]> = [];
+    let open = false;
+    function gate(): boolean {
+      return open;
+    }
+    function make(trigger: typeof Hit | typeof Update, label = "old") {
+      // Reads both events, so only the trigger differs between builds
+      const handler = system({ hits: read(Hit), misses: read(Miss) }, ({ hits }) => {
+        runs.push([label, hits.read()]);
+      }).named("S").runIf(gate);
+      const game = createGame({ mode: "dev" });
+      return trigger === Update ? game.addSystem(Update, handler) : game.addSystem(Hit, handler);
+    }
+
+    const base = make(Hit);
+    expect(base.needsFullResetOnReload(make(Hit, "new"))).toBe(false);
+    expect(base.needsFullResetOnReload(make(Update))).toBe(true);
+    expect(make(Update).needsFullResetOnReload(base)).toBe(true);
+    const both = system({ hits: read(Hit), misses: read(Miss) }, () => {}).named("S");
+    expect(createGame().addSystem(Hit, both).needsFullResetOnReload(createGame().addSystem(Miss, both))).toBe(true);
+    expect(createGame().addSystem(Hit, both).needsFullResetOnReload(createGame().addSystem(Every.frames(1), both))).toBe(true);
+
+    const game = make(Hit).start();
+    game.world.requireResource(Hit.resourceToken).send(1);
+    game.frame(0.01);
+
+    const next = make(Hit, "new");
+    expect(game.hotReloadSystems(next).swappedSystems).toBe(1);
+    open = true;
+    for(let i = 0; i < 3; i++) game.frame(0.01);
+
+    expect(runs).toEqual([["new", [1]]]);
   });
 });

@@ -64,6 +64,7 @@ export {
 export {
   Every,
   Interval,
+  type EventReadCheck,
   type IntervalParam,
   type IntervalTrigger,
   type SystemTrigger
