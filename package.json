@@ -34,6 +34,6 @@
     "@types/bun": "latest",
     "oxlint": "^1.97.0",
     "partsandpatterns": "workspace:*",
-    "typescript": "^5"
+    "typescript": "^7.1.2"
   }
 }

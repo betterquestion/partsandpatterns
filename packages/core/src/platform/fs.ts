@@ -545,6 +545,17 @@ export interface NativeHostRuntimeInfo {
   readonly fp16: boolean
 }
 
+export interface NativeHostCModuleExport {
+  readonly moduleId: string,
+  readonly name: string
+}
+
+export interface NativeHostCModulesBinding {
+  bind(moduleId: string, name: string): (...args: unknown[]) => unknown,
+  has(moduleId: string, name: string): boolean,
+  list(): readonly NativeHostCModuleExport[]
+}
+
 export interface NativeHostCapabilitiesBinding {
   has(name: string): boolean,
   inspect(name: string): NativeHostCapabilityReport | null,
@@ -568,6 +579,7 @@ export interface NativeHostGlobal {
   readonly extractMeshes?: (count: number, casters: boolean, matrices: Float32Array, bounds: Float32Array, planes: Float32Array, visible: Uint8Array, rows: Uint32Array, cameraLayers: Uint32Array) => number,
   readonly audio?: NativeHostAudioBinding,
   readonly addons?: NativeHostAddonsBinding,
+  readonly cModules?: NativeHostCModulesBinding,
   readonly capabilities?: NativeHostCapabilitiesBinding,
   requestQuit?(): void,
   getWindowSize?(): { readonly width: number, readonly height: number },

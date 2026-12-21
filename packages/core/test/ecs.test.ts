@@ -8,7 +8,10 @@ import {
   Component,
   entityGeneration,
   entityIndex,
+  entityRef,
   f32,
+  handle,
+  i32,
   managed,
   mat4,
   mut,
@@ -17,8 +20,16 @@ import {
   or,
   quat,
   query,
+  u32,
+  vec2,
   vec3,
-  World
+  vec4,
+  World,
+  type ReadonlyFloat32Array,
+  type ReadonlyFloat64Array,
+  type ReadonlyInt32Array,
+  type ReadonlyUint32Array,
+  type ReadonlyUint8Array
 } from "../src/ecs/index.ts";
 import { Color, Mat4, Quat } from "../src/math/index.ts";
 import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
@@ -652,5 +663,229 @@ describe("partsandpatterns/ecs", () => {
     world._setChangeTick(0x80000000);
     world.get(eAtMax, Val)!.x = 40;
     expect(changedQ.entities()).toEqual([eOld]);
+  });
+
+  it("infers typed live-sliced Query.chunks() columns, enforces readonly views, and tracks bulk changes", () => {
+    const AllFields = Component.Struct("ChunkAllFields", {
+      f: f32(1),
+      u: u32(2),
+      i: i32(-3),
+      b: bool(true),
+      v2: vec2(1, 2),
+      v3: vec3(1, 2, 3),
+      v4: vec4(1, 2, 3, 4),
+      q: quat(0, 0, 0, 1),
+      m: mat4(),
+      c: color(0.25, 0.5, 0.75, 1),
+      h: handle<{ id: number }>(),
+      ref: entityRef(),
+      label: managed(() => "init")
+    });
+    const OptStruct = Component.Struct("ChunkOptStruct", { value: f32(7) });
+    const Flag = Component.Tag("ChunkFlag");
+
+    const world = new World();
+    const spawned = Array.from({ length: 20 }, (_, idx) => world.spawn(AllFields({ f: idx, u: idx, i: -idx, label: `e${idx}` })));
+    // Shrink live count well below grown capacity (32)
+    for(let idx = 5; idx < 20; idx++) {
+      world.despawn(spawned[idx]!);
+    }
+
+    const other = world.spawn(AllFields({ f: 99, label: "other" }), OptStruct({ value: 42 }), Flag);
+
+    const changedAll = world.query(query({ a: AllFields }).where(changed(AllFields)));
+    const changedOpt = world.query(query({ o: OptStruct }).where(changed(OptStruct)));
+    changedAll._setLastRunTick(world.changeTick);
+    changedOpt._setLastRunTick(world.changeTick);
+    world.advanceTick();
+
+    // 1. Read-only chunk query: exact Readonly* column types, live-row slicing, no change marks
+    const roQuery = world.query(query({
+      all: AllFields,
+      opt: optional(OptStruct),
+      tag: optional(Flag)
+    }));
+
+    const roChunks = [...roQuery.chunks()];
+    expect(roChunks.length).toBe(2);
+    expect(changedAll.count()).toBe(0);
+    expect(changedOpt.count()).toBe(0);
+
+    const roFirst = roChunks.find(ch => ch.count === 5)!;
+    const roSecond = roChunks.find(ch => ch.count === 1)!;
+    expect(roFirst.entities.length).toBe(5);
+    expect(roFirst.columns.tag).toBeUndefined();
+    expect(roFirst.columns.opt).toBeUndefined();
+    expect(roSecond.columns.opt?.value[0]).toBe(42);
+    expect(roSecond.columns.tag).toBeUndefined();
+
+    // Exact inferred read-only types and live-row lengths (arch.capacity = 32 > count = 5)
+    const roF: ReadonlyFloat32Array = roFirst.columns.all.f;
+    const roU: ReadonlyUint32Array = roFirst.columns.all.u;
+    const roI: ReadonlyInt32Array = roFirst.columns.all.i;
+    const roB: ReadonlyUint8Array = roFirst.columns.all.b;
+    const roV2: ReadonlyFloat32Array = roFirst.columns.all.v2;
+    const roV3: ReadonlyFloat32Array = roFirst.columns.all.v3;
+    const roV4: ReadonlyFloat32Array = roFirst.columns.all.v4;
+    const roQ: ReadonlyFloat32Array = roFirst.columns.all.q;
+    const roM: ReadonlyFloat32Array = roFirst.columns.all.m;
+    const roC: ReadonlyFloat32Array = roFirst.columns.all.c;
+    const roH: ReadonlyUint32Array = roFirst.columns.all.h;
+    const roRef: ReadonlyFloat64Array = roFirst.columns.all.ref;
+    const roLabel: readonly string[] = roFirst.columns.all.label;
+
+    expect(roF.length).toBe(5);
+    expect(roU.length).toBe(5);
+    expect(roI.length).toBe(5);
+    expect(roB.length).toBe(5);
+    expect(roV2.length).toBe(10);
+    expect(roV3.length).toBe(15);
+    expect(roV4.length).toBe(20);
+    expect(roQ.length).toBe(20);
+    expect(roM.length).toBe(80);
+    expect(roC.length).toBe(20);
+    expect(roH.length).toBe(5);
+    expect(roRef.length).toBe(5);
+    // Managed arrays expose backing storage directly (zero-copy; capacity length)
+    expect(roLabel.length).toBeGreaterThanOrEqual(5);
+    expect(roLabel[0]).toBe("e0");
+
+    // Readable TypedArray metadata, iteration, subarray, and slice (returns mutable copy)
+    expect(roF.BYTES_PER_ELEMENT).toBe(4);
+    expect(roF.byteLength).toBe(20);
+    expect(roF.byteOffset).toBe(0);
+    expect(roF.buffer.byteLength).toBeGreaterThan(roF.byteLength);
+    expect([...roF]).toEqual([0, 1, 2, 3, 4]);
+    const roSub: ReadonlyFloat32Array = roF.subarray(1, 3);
+    expect([...roSub]).toEqual([1, 2]);
+    const roCopy: Float32Array = roF.slice();
+    roCopy[0] = 777;
+    expect(roF[0]).toBe(0);
+
+    // Compile-time readonly rejections (typechecked, never executed at runtime)
+    function _typeChecks(): void {
+      // @ts-expect-error ReadonlyFloat32Array cannot be assigned to mutable Float32Array
+      const _badMutF: Float32Array = roF;
+      // @ts-expect-error ReadonlyUint32Array cannot be assigned to mutable Uint32Array
+      const _badMutU: Uint32Array = roU;
+      // @ts-expect-error ReadonlyInt32Array cannot be assigned to mutable Int32Array
+      const _badMutI: Int32Array = roI;
+      // @ts-expect-error ReadonlyUint8Array cannot be assigned to mutable Uint8Array
+      const _badMutB: Uint8Array = roB;
+      // @ts-expect-error ReadonlyFloat64Array cannot be assigned to mutable Float64Array
+      const _badMutRef: Float64Array = roRef;
+      // @ts-expect-error ReadonlyFloat32Array is distinct from ReadonlyUint32Array
+      const _badCross: ReadonlyUint32Array = roF;
+      // @ts-expect-error subarray on ReadonlyFloat32Array stays readonly
+      const _badSub: Float32Array = roF.subarray(0, 2);
+      // @ts-expect-error index write rejected on ReadonlyFloat32Array
+      roF[0] = 1;
+      // @ts-expect-error set rejected on ReadonlyFloat32Array
+      roF.set([1]);
+      // @ts-expect-error fill rejected on ReadonlyFloat32Array
+      roF.fill(0);
+      // @ts-expect-error copyWithin rejected on ReadonlyFloat32Array
+      roF.copyWithin(0, 1);
+      // @ts-expect-error reverse rejected on ReadonlyFloat32Array
+      roF.reverse();
+      // @ts-expect-error sort rejected on ReadonlyFloat32Array
+      roF.sort();
+      // @ts-expect-error index write rejected on readonly managed array
+      roLabel[0] = "nope";
+      // @ts-expect-error push rejected on readonly managed array
+      roLabel.push("nope");
+      // @ts-expect-error optional chunk column must be narrowed before access
+      void roFirst.columns.opt.value;
+      void _badMutF;
+      void _badMutU;
+      void _badMutI;
+      void _badMutB;
+      void _badMutRef;
+      void _badCross;
+      void _badSub;
+    }
+    expect(typeof _typeChecks).toBe("function");
+
+    // Mutable TypedArrays remain assignable to their Readonly* counterparts
+    const _acceptF: ReadonlyFloat32Array = new Float32Array(2);
+    const _acceptRef: ReadonlyFloat64Array = new Float64Array(2);
+    const _acceptU: ReadonlyUint32Array = new Uint32Array(2);
+    const _acceptI: ReadonlyInt32Array = new Int32Array(2);
+    const _acceptB: ReadonlyUint8Array = new Uint8Array(2);
+    expect(_acceptF.length + _acceptRef.length + _acceptU.length + _acceptI.length + _acceptB.length).toBe(10);
+
+    // 2. Mutable chunk query: exact mutable types, zero-copy write visibility, bulk change tracking
+    const mutQuery = world.query(query({
+      all: mut(AllFields),
+      opt: optional(OptStruct),
+      tag: Flag
+    }));
+    const mutIter = mutQuery.chunks();
+    const mutChunk = mutIter.next().value!;
+    expect(mutChunk.count).toBe(1);
+    expect(mutChunk.entities[0]).toBe(other);
+    expect(mutChunk.columns.tag).toBeUndefined();
+
+    const mutF: Float32Array = mutChunk.columns.all.f;
+    const mutU: Uint32Array = mutChunk.columns.all.u;
+    const mutI: Int32Array = mutChunk.columns.all.i;
+    const mutB: Uint8Array = mutChunk.columns.all.b;
+    const mutV3: Float32Array = mutChunk.columns.all.v3;
+    const mutH: Uint32Array = mutChunk.columns.all.h;
+    const mutRef: Float64Array = mutChunk.columns.all.ref;
+    const mutLabel: string[] = mutChunk.columns.all.label;
+
+    // Writes to mutable chunk columns are immediately visible via world.get() and query iteration
+    mutF[0] = 123.5;
+    mutU[0] = 77;
+    mutI[0] = -42;
+    mutB[0] = 0;
+    mutV3[0] = 10;
+    mutV3[1] = 20;
+    mutV3[2] = 30;
+    mutH[0] = 9;
+    mutRef[0] = other;
+    mutLabel[0] = "renamed";
+
+    const got = world.get(other, AllFields)!;
+    expect(got.f).toBe(123.5);
+    expect(got.u).toBe(77);
+    expect(got.i).toBe(-42);
+    expect(got.b).toBe(false);
+    expect(got.v3.x).toBe(10);
+    expect(got.v3.y).toBe(20);
+    expect(got.v3.z).toBe(30);
+    expect(got.h).toBe(9);
+    expect(got.ref).toBe(other);
+    expect(got.label).toBe("renamed");
+    expect(mutQuery.get(other)!.all.f).toBe(123.5);
+
+    function _mutTypeChecks(): void {
+      // @ts-expect-error column container properties are readonly
+      mutChunk.columns.all.f = new Float32Array(1);
+    }
+    expect(typeof _mutTypeChecks).toBe("function");
+
+    // Only mutable column `AllFields` on the yielded chunk is marked changed; read-only `OptStruct` is not
+    expect(changedAll.entities()).toEqual([other]);
+    expect(changedOpt.count()).toBe(0);
+    expect(mutIter.next().done).toBe(true);
+
+    // Yielding only one chunk of a multi-archetype mutable query leaves unyielded chunk unmarked
+    world.advanceTick();
+    changedAll._setLastRunTick(world.changeTick - 1);
+    const allMutIter = world.query(query({ all: mut(AllFields) })).chunks();
+    const firstYielded = allMutIter.next().value!;
+    expect(firstYielded.count).toBe(5);
+    expect(changedAll.count()).toBe(5);
+    // And trailing capacity rows beyond `count` remain at the old tick
+    const grownArch = [...world._archetypes()].find(a => a.has(AllFields.id) && a.count === 5)!;
+    expect(grownArch.capacity).toBeGreaterThan(grownArch.count);
+    const ticks = grownArch.changedTicks.get(AllFields.id)!;
+    expect(ticks[0]).toBe(world.changeTick);
+    expect(ticks[5]).not.toBe(world.changeTick);
+    const secondYielded = allMutIter.next().value!;
+    expect(secondYielded.count).toBe(1);
+    expect(changedAll.count()).toBe(6);
   });
 });

@@ -7,6 +7,12 @@
   "bin": {
     "partsandpatterns": "./src/cli/index.ts"
   },
+  "typescript": {
+    "contentMapper": {
+      "exec": ["node", "./bin/pnp-c-mapper.mjs"],
+      "extensions": [".c"]
+    }
+  },
   "imports": {
     "#native-host": "@partsandpatterns/native"
   },
@@ -33,7 +39,7 @@
     "@partsandpatterns/native": "workspace:*",
     "esbuild": "^0.28.2",
     "magic-string": "^1.4.5",
-    "typescript": "^5"
+    "typescript": "^7.1.2"
   },
   "scripts": {
     "build": "bun x tsc -p tsconfig.json --noEmit",

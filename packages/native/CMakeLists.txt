@@ -224,7 +224,7 @@ if(PP_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_executable(partsandpatterns-host
+set(PP_HOST_RUNTIME_SOURCES
   src/main.c
   src/game_export.c
   src/js_buffers.c
@@ -238,10 +238,18 @@ add_executable(partsandpatterns-host
   src/js_bindings_gltf.c
   src/js_bindings_audio.c
   src/js_bindings_addons.c
+  src/js_bindings_c_modules.c
   src/js_bindings_window.c
   src/js_host.c
   src/js_bindings_transforms.c
   src/event_loop.c
+)
+
+add_library(partsandpatterns-host-static STATIC ${PP_HOST_RUNTIME_SOURCES})
+
+add_executable(partsandpatterns-host
+  ${PP_HOST_RUNTIME_SOURCES}
+  src/c_static_default.c
 )
 
 add_library(host-services STATIC
@@ -259,7 +267,9 @@ add_library(host-services STATIC
 )
 
 add_dependencies(host-services host-codegen)
+add_dependencies(partsandpatterns-host-static host-codegen)
 add_dependencies(partsandpatterns-host host-codegen)
+target_link_libraries(partsandpatterns-host-static PUBLIC host-services qjs SDL3_image::SDL3_image-static)
 target_link_libraries(partsandpatterns-host PRIVATE host-services qjs SDL3_image::SDL3_image-static)
 target_include_directories(host-services
   PUBLIC
@@ -283,7 +293,7 @@ else()
   target_compile_definitions(host-services PRIVATE PARTS_AND_PATTERNS_HAS_CURL=0)
 endif()
 
-foreach(target IN ITEMS host-services partsandpatterns-host)
+foreach(target IN ITEMS host-services partsandpatterns-host-static partsandpatterns-host)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4)
   else()
