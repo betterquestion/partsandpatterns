@@ -44,6 +44,22 @@ export type QueryRow<S extends QueryShape> = {
   [K in keyof S]: UnwrapTerm<S[K]>
 };
 
+type UnwrapReadonlyTerm<T> =
+  T extends OptionalTerm<infer Inner>
+    ? UnwrapReadonlyTerm<Inner> | undefined
+    : T extends MutMarker<infer C>
+      ? ReadonlyViewOf<C>
+      : ReadonlyViewOf<T>;
+
+/** Row passed to a `Query.where()` predicate. Valid only during the call. */
+export type PredicateRow<S extends QueryShape> = {
+  readonly $entity: Entity
+} & {
+  readonly [K in keyof S]: UnwrapReadonlyTerm<S[K]>
+};
+
+export type QueryPredicate<S extends QueryShape> = (row: PredicateRow<S>) => boolean;
+
 export interface AndFilter {
   readonly __kind: "and",
   readonly filters: readonly QueryFilter[]
@@ -322,6 +338,8 @@ interface CursorFrame<S extends QueryShape> {
   boundCapacity: number
 }
 
+type PredicateFrame<S extends QueryShape> = CursorFrame<S> & { readonly row: PredicateRow<S> };
+
 function createCursorFrame<S extends QueryShape>(world: World, terms: readonly ParsedTerm[]): CursorFrame<S> {
   const state: CursorState = { row: 0, entities: EMPTY_ENTITIES };
   const row: Record<string, unknown> = {};
@@ -456,6 +474,32 @@ function compileFiltersForArchetype(
   };
 }
 
+function checkPredicates<S extends QueryShape>(predicates: Array<QueryPredicate<S>>): Array<QueryPredicate<S>> {
+  for(const predicate of predicates) {
+    // Component definitions are functions too
+    if(typeof predicate !== "function" || "__kind" in predicate) {
+      throw new Error("Query.where() only accepts row predicate functions. Declare component and changed() filters with query(...).where() instead.");
+    }
+  }
+  return predicates;
+}
+
+function throwNonBoolean(value: unknown): never {
+  throw new Error(`Query.where() predicate must return a boolean, got ${value === null ? "null" : typeof value}`);
+}
+
+function passesPredicates<S extends QueryShape>(predicates: ReadonlyArray<QueryPredicate<S>>, row: PredicateRow<S>): boolean {
+  for(let i = 0; i < predicates.length; i++) {
+    const predicate = predicates[i]!;
+    const pass = predicate(row);
+    if(pass !== true) {
+      if(pass !== false) throwNonBoolean(pass);
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Live query over entities matching a component shape and optional filters.
  *
@@ -469,6 +513,7 @@ function compileFiltersForArchetype(
  *   `first()`, `single()`, or structural world mutation.
  * - `pairs()` borrows two independent row objects (`[a, b]`) that remain valid for the current
  *   step only.
+ * - Views from `where()` follow the same rules and share this query's lookup frame.
  */
 export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryRow<S>> {
   readonly descriptor: QueryDescriptor<S>;
@@ -482,6 +527,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
   private readonly location: { arch: Archetype | undefined, row: number } = { arch: undefined, row: -1 };
   private lookupFrame?: CursorFrame<S>;
   private readonly cursorPool: Array<CursorFrame<S>> = [];
+  private readonly predicatePool: Array<PredicateFrame<S>> = [];
+  private readonlyTerms?: readonly ParsedTerm[];
 
   constructor(world: World, descriptor: QueryDescriptor<S>) {
     this.world = world;
@@ -555,6 +602,22 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
       if(!matchesArchetypeFilter(arch, filter)) return false;
     }
     return true;
+  }
+
+  private acquirePredicateFrame(): PredicateFrame<S> {
+    return this.predicatePool.pop() ?? createCursorFrame<S>(
+      this.world,
+      this.readonlyTerms ??= this.descriptor.parsedTerms.map(term => ({ ...term, mutable: false }))
+    ) as PredicateFrame<S>;
+  }
+
+  /**
+   * Narrow this query by runtime values. Returns a lazy view that leaves this query unchanged.
+   * Predicates run in order, each time a traversal reaches an entity matching the query,
+   * and stop at the first `false`.
+   */
+  where(...predicates: Array<QueryPredicate<S>>): FilteredQuery<S> {
+    return new FilteredQuery(this, checkPredicates(predicates));
   }
 
   /**
@@ -947,9 +1010,20 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
    * Iterate all unordered pairs `[a, b]` of matching entities.
    * Both rows are borrowed for the current iteration step only.
    */
-  * pairs(): IterableIterator<[QueryRow<S>, QueryRow<S>]> {
-    const archetypes = this.getMatchingArchetypes();
+  pairs(): IterableIterator<[QueryRow<S>, QueryRow<S>]> {
+    return this._pairsWhere(null);
+  }
+
+  /** Used by `FilteredQuery`. */
+  * _pairsWhere(predicates: ReadonlyArray<QueryPredicate<S>> | null): IterableIterator<[QueryRow<S>, QueryRow<S>]> {
     const flat: Array<{ arch: Archetype, row: number }> = [];
+    if(predicates) {
+      this._scanWhere(predicates, (arch, row) => {
+        flat.push({ arch, row });
+        return false;
+      });
+    }
+    const archetypes = predicates ? [] : this.getMatchingArchetypes();
     for(let a = 0; a < archetypes.length; a++) {
       const arch = archetypes[a]!;
       const c = arch.count;
@@ -984,5 +1058,216 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
         yield pairTuple;
       }
     }
+  }
+
+  /** Used by `FilteredQuery`. Bind the shared lookup row to an archetype row. */
+  _borrowRow(arch: Archetype, row: number): QueryRow<S> {
+    const frame = this.getLookupFrame();
+    bindArchetypeCursors(frame, arch);
+    frame.state.row = row;
+    return frame.row;
+  }
+
+  /** Used by `FilteredQuery`. */
+  _getWhere(predicates: ReadonlyArray<QueryPredicate<S>>, entity: Entity): QueryRow<S> | undefined {
+    if(!this.world._locateEntity(entity, this.location)) return undefined;
+    const { arch, row } = this.location;
+    if(!arch || !this.matchesArchetype(arch) || !this.matchesRow(arch, row)) return undefined;
+    const probe = this.acquirePredicateFrame();
+    try {
+      bindArchetypeCursors(probe, arch);
+      probe.state.row = row;
+      if(!passesPredicates(predicates, probe.row)) return undefined;
+    } finally {
+      this.predicatePool.push(probe);
+    }
+    return this._borrowRow(arch, row);
+  }
+
+  /** Used by `FilteredQuery`. Visit matching rows in iteration order until `visit` returns true. */
+  _scanWhere(predicates: ReadonlyArray<QueryPredicate<S>>, visit: (arch: Archetype, row: number) => boolean): void {
+    const archetypes = this.getMatchingArchetypes();
+    const probe = this.acquirePredicateFrame();
+    try {
+      for(let a = 0; a < archetypes.length; a++) {
+        const arch = archetypes[a]!;
+        const c = arch.count;
+        if(c === 0) continue;
+        const test = this.descriptor.hasRowFilters
+          ? compileFiltersForArchetype(arch, this.descriptor.filters, this.lastRunTick, this.hasRun)
+          : true;
+        if(test === false) continue;
+        bindArchetypeCursors(probe, arch);
+        for(let r = 0; r < c; r++) {
+          if(test !== true && !test(r)) continue;
+          probe.state.row = r;
+          if(passesPredicates(predicates, probe.row) && visit(arch, r)) return;
+        }
+      }
+    } finally {
+      this.predicatePool.push(probe);
+    }
+  }
+
+  /**
+   * Used by `FilteredQuery`. Predicates read through a separate read-only frame, and the
+   * yielded row's cursors are only bound to archetypes that have a match.
+   */
+  _iterateWhere(predicates: ReadonlyArray<QueryPredicate<S>>): IterableIterator<QueryRow<S>> {
+    const archetypes = this.getMatchingArchetypes();
+    let archCount = archetypes.length;
+    const frame = this.acquireCursorFrame();
+    const probe = this.acquirePredicateFrame();
+    const state = frame.state;
+    const probeState = probe.state;
+    const probeRow = probe.row;
+    const result: IteratorYieldResult<QueryRow<S>> = { value: frame.row, done: false };
+    const predicateCount = predicates.length;
+    const hasRowFilters = this.descriptor.hasRowFilters;
+    const filters = this.descriptor.filters;
+    const lastRunTick = this.lastRunTick;
+    const hasRun = this.hasRun;
+
+    let a = 0;
+    let r = 0;
+    let count = 0;
+    let arch: Archetype;
+    let bound = false;
+    let test: true | ((row: number) => boolean) = true;
+    let released = false;
+
+    const release = (): void => {
+      if(!released) {
+        released = true;
+        r = count = a = archCount = 0;
+        this.releaseCursorFrame(frame);
+        this.predicatePool.push(probe);
+      }
+    };
+
+    function next(): IteratorResult<QueryRow<S>> {
+      // A throwing next() never reaches return(), so release here
+      try {
+        while(true) {
+          candidates: while(r < count) {
+            const rowIdx = r++;
+            if(test !== true && !test(rowIdx)) continue;
+            probeState.row = rowIdx;
+            // passesPredicates() inlined to save a call per entity
+            for(let i = 0; i < predicateCount; i++) {
+              const predicate = predicates[i]!;
+              const pass = predicate(probeRow);
+              if(pass !== true) {
+                if(pass !== false) throwNonBoolean(pass);
+                continue candidates;
+              }
+            }
+            if(!bound) {
+              bindArchetypeCursors(frame, arch);
+              bound = true;
+            }
+            state.row = rowIdx;
+            return result;
+          }
+          if(a >= archCount) {
+            release();
+            return DONE_RESULT;
+          }
+          arch = archetypes[a++]!;
+          if(arch.count === 0) continue;
+          const compiled = hasRowFilters ? compileFiltersForArchetype(arch, filters, lastRunTick, hasRun) : true;
+          if(compiled === false) continue;
+          test = compiled;
+          bindArchetypeCursors(probe, arch);
+          bound = false;
+          count = arch.count;
+          r = 0;
+        }
+      } catch (err) {
+        release();
+        throw err;
+      }
+    }
+
+    return {
+      [Symbol.iterator]() { return this; },
+      next,
+      return(): IteratorResult<QueryRow<S>> {
+        release();
+        return DONE_RESULT;
+      }
+    };
+  }
+}
+
+/**
+ * Lazy view of a `Query` narrowed by row predicates. It reads the source query's archetypes
+ * and change-detection baseline at the time of each call.
+ */
+export class FilteredQuery<S extends QueryShape = QueryShape> implements Iterable<QueryRow<S>> {
+  private readonly source: Query<S>;
+  private readonly predicates: ReadonlyArray<QueryPredicate<S>>;
+
+  constructor(source: Query<S>, predicates: ReadonlyArray<QueryPredicate<S>>) {
+    this.source = source;
+    this.predicates = predicates;
+  }
+
+  where(...predicates: Array<QueryPredicate<S>>): FilteredQuery<S> {
+    return new FilteredQuery(this.source, [...this.predicates, ...checkPredicates(predicates)]);
+  }
+
+  [Symbol.iterator](): IterableIterator<QueryRow<S>> {
+    return this.source._iterateWhere(this.predicates);
+  }
+
+  get(entity: Entity): QueryRow<S> | undefined {
+    return this.source._getWhere(this.predicates, entity);
+  }
+
+  first(): QueryRow<S> | undefined {
+    let match: { arch: Archetype, row: number } | undefined;
+    this.source._scanWhere(this.predicates, (arch, row) => {
+      match = { arch, row };
+      return true;
+    });
+    return match && this.source._borrowRow(match.arch, match.row);
+  }
+
+  single(): QueryRow<S> {
+    const matches: Array<{ arch: Archetype, row: number }> = [];
+    this.source._scanWhere(this.predicates, (arch, row) => matches.push({ arch, row }) > 1);
+    if(matches.length !== 1) {
+      throw new Error(`Query.single() expected exactly 1 matching entity, found ${matches.length === 0 ? "0" : "more than 1"}`);
+    }
+    return this.source._borrowRow(matches[0]!.arch, matches[0]!.row);
+  }
+
+  count(): number {
+    let total = 0;
+    this.source._scanWhere(this.predicates, () => {
+      total++;
+      return false;
+    });
+    return total;
+  }
+
+  exists(): boolean {
+    let found = false;
+    this.source._scanWhere(this.predicates, () => found = true);
+    return found;
+  }
+
+  entities(): Entity[] {
+    const result: Entity[] = [];
+    this.source._scanWhere(this.predicates, (arch, row) => {
+      result.push(arch.entities[row] as Entity);
+      return false;
+    });
+    return result;
+  }
+
+  pairs(): IterableIterator<[QueryRow<S>, QueryRow<S>]> {
+    return this.source._pairsWhere(this.predicates);
   }
 }
