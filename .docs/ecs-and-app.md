@@ -160,12 +160,34 @@ game.addSystem(Every.frames(10), updateRadar);
 - A deadline reached while a run condition is false is consumed. The system waits for the next one.
 - Between runs the system is not invoked, so `changed()` filters cover everything since its last run. Events are only retained for two frames, so `read()` in an interval system misses older ones.
 - `Time.delta` is still the current frame's delta. Use the `Interval` parameter for the time since the last run, in the trigger clock's seconds (frames for `Every.frames`). `interval.count` includes collapsed and consumed deadlines.
-- Only interval systems can declare `Interval`. `addSystem` throws if one is registered on a schedule.
+- Only interval systems can declare `Interval`. `addSystem` throws if one is registered on a schedule or an event.
 - Hot reload keeps the phase when only the function body changes. Changing a trigger's kind or period causes a full reset.
 
 ### Double-Buffered Events
 - `Events<T>` maintains **two frame buffers** (`current` and `previous`) swapped in `Last`.
 - Each system's `read(MyEvent)` parameter holds a private cursor index, ensuring every system sees every event emitted since its last run across `FixedUpdate`, `Update`, and `Render`.
+
+### Event Triggers
+Pass an event token instead of a schedule to run a system only when events are pending:
+```ts
+const OnDamageReceived = defineEvent<{ target: Entity, amount: number }>("DamageReceived");
+
+const applyDamage = system({ hits: read(OnDamageReceived), health: query({ hp: mut(Health) }) }, ({ hits, health }) => {
+  for(const { target, amount } of hits) { /* ... */ }
+});
+
+game.addSystem(OnDamageReceived, applyDamage);
+```
+
+- The system must declare `read()` of the triggering token. Otherwise `addSystem` throws, and it is usually a type error too (tokens with identical payload types are indistinguishable to the type checker).
+- Handlers belong to `Update`: ordering, system sets, run conditions, ambiguity warnings and command flushing work as for any other `Update` system.
+- A handler runs at most once per frame, and is not invoked while idle. `read()` returns everything pending when its turn starts, in send order. Each handler and each ordinary reader receives every event independently.
+- Events sent before the handler's turn (including from `Startup`, `First`, `FixedUpdate` or earlier `Update` systems) arrive that frame. Events sent afterwards (later `Update` systems, fibers, `PostUpdate`, `Render`, `Last`) arrive next frame.
+- A handler's own emissions of its triggering type arrive next frame, even if it calls `read()`, `isEmpty()` or `clear()` after sending, so dispatch never recurses. Handlers later in the order receive them the same frame.
+- A batch is consumed when the run starts. If the handler throws or does not call `read()`, that batch is not delivered to it again.
+- While a run condition is false, events stay pending. They are delivered once it turns true if still retained (two-frame buffers), otherwise they expire without a run.
+- The batch limit applies only to the triggering event. Other `read()` parameters behave as usual, but only get read when the handler runs, so they can miss events. `changed()` filters cover everything since the last run.
+- Hot reload keeps pending events when only the function body changes. Changing the trigger causes a full reset.
 
 ---
 

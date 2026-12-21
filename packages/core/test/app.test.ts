@@ -11,6 +11,7 @@ import {
   EventReader,
   fiber,
   fiberSlot,
+  First,
   FixedUpdate,
   inState,
   Interval,
@@ -20,7 +21,9 @@ import {
   OnEnter,
   OnExit,
   Feature,
+  Last,
   PostStartup,
+  PostUpdate,
   PreStartup,
   PreUpdate,
   type Game,
@@ -29,6 +32,7 @@ import {
   Startup,
   state,
   system,
+  type SystemDef,
   Update,
   whenAll,
   whenAny,
@@ -1210,5 +1214,350 @@ describe("interval systems", () => {
     for(const frames of [0, -1, 1.5, NaN, Infinity]) {
       expect(() => Every.frames(frames)).toThrow(/integer >= 1/);
     }
+  });
+});
+
+describe("event-triggered systems", () => {
+  const Ping = defineEvent<{ n: number }>("TriggerPing");
+  const Pong = defineEvent<{ n: number }>("TriggerPong");
+
+  // Sends an event of the given type from outside the schedules
+  function send<T>(game: Game, event: ReturnType<typeof defineEvent<T>>, data: T): void {
+    game.world.requireResource(event.resourceToken).send(data);
+  }
+
+  // Records the batch of every run
+  function collect(batches: number[][]) {
+    return system({ pings: read(Ping) }, ({ pings }) => {
+      batches.push(pings.read().map(ping => ping.n));
+    });
+  }
+
+  it("is not invoked on idle frames and delivers bursts in order to every consumer", () => {
+    const Value = Component.Struct("EventSkippedValue", { n: f32(0) });
+    const first: number[][] = [];
+    const second: number[][] = [];
+    const ordinary: number[] = [];
+    const changedCounts: number[] = [];
+    const recorded: string[] = [];
+    let write = false;
+    const game = createGame({ mode: "test" })
+      .addSystem(Update, system({ q: query({ v: mut(Value) }) }, ({ q }) => {
+        for(const { v } of q) v.n++;
+      }).named("Writer").runIf(() => write))
+      .addSystem(Ping, collect(first).named("First"))
+      .addSystem(Ping, collect(second).named("Second"))
+      .addSystem(Ping, system({ pings: read(Ping), q: query({ v: Value }).where(changed(Value)) }, ({ q }) => {
+        changedCounts.push(q.count());
+      }).named("Changes"))
+      .addSystem(Update, system({ pings: read(Ping) }, ({ pings }) => {
+        for(const { n } of pings) ordinary.push(n);
+      }).named("Ordinary"))
+      .start();
+    game.world.spawn(Value());
+    game.setFrameObserver({
+      beginFrame() {},
+      now: () => 0,
+      record: (kind, name) => { if(kind === "system" && name !== "Ordinary") recorded.push(name); },
+      endFrame() {}
+    });
+
+    function idle(frames: number): void {
+      recorded.length = 0;
+      for(let i = 0; i < frames; i++) {
+        const tick = game.world.changeTick;
+        game.frame(0.01);
+        // Only the ordinary reader advances the tick
+        expect(game.world.changeTick).toBe(tick + 1);
+      }
+      expect(recorded).toEqual([]);
+    }
+
+    idle(300);
+    expect([first, second]).toEqual([[], []]);
+
+    send(game, Ping, { n: 1 });
+    game.frame(0.01);
+    idle(300);
+
+    write = true;
+    game.frame(0.01);
+    write = false;
+    idle(3);
+    for(const n of [2, 3, 4]) send(game, Ping, { n });
+    game.frame(0.01);
+    idle(300);
+
+    expect(first).toEqual([[1], [2, 3, 4]]);
+    expect(second).toEqual(first);
+    expect(ordinary).toEqual([1, 2, 3, 4]);
+    // The write made during an idle stretch is still seen by the next run
+    expect(changedCounts).toEqual([1, 1]);
+  });
+
+  it("delivers events sent before its turn that frame and later ones the next frame", () => {
+    const Phase = defineEvent<string>("TriggerPhase");
+    const arrivals: Array<[number, string[]]> = [];
+    let frame = 0;
+
+    function sender(label: string) {
+      return system({ out: emit(Phase) }, ({ out }) => {
+        if(frame <= 1) out.send(label);
+      }).named(label);
+    }
+
+    const handler = system({ phases: read(Phase) }, ({ phases }) => {
+      arrivals.push([frame, phases.read()]);
+    }).named("Handler");
+    const game = createGame({ mode: "test", fixedDt: 0.01 })
+      .addSystem(Startup, sender("startup"))
+      .addSystem(First, sender("first"))
+      .addSystem(PreUpdate, sender("preUpdate"))
+      .addSystem(FixedUpdate, sender("fixed"))
+      .addSystem(Update, sender("earlier"))
+      .addSystem(Phase, handler)
+      .addSystem(Update, sender("later").after(handler))
+      .addSystem(PostUpdate, sender("postUpdate"))
+      .addSystem(Render, sender("render"))
+      .addSystem(Last, sender("last"))
+      .start();
+    game.fibers.spawn(fiber(function* (ctx) {
+      ctx.emit(Phase, "fiber");
+      yield* ctx.nextFrame();
+    }), { schedule: Update });
+
+    for(frame = 1; frame <= 6; frame++) {
+      game.frame(0.035);
+    }
+
+    expect(arrivals).toEqual([
+      [1, ["startup", "first", "preUpdate", "fixed", "fixed", "fixed", "earlier"]],
+      [2, ["later", "fiber", "postUpdate", "render", "last"]]
+    ]);
+  });
+
+  it("delivers its own emissions on the next frame, even after reading or clearing again", () => {
+    const runs: Array<{ frame: number, batch: number[], rest: number[], emptyBefore: boolean }> = [];
+    const later: Array<[number, number[]]> = [];
+    const ordinary: number[][] = [];
+    let frame = 0;
+    const relay = system({ pings: read(Ping), out: emit(Ping) }, ({ pings, out }) => {
+      const batch = pings.read().map(ping => ping.n);
+      const n = batch[batch.length - 1]!;
+      if(n < 4) out.send({ n: n + 1 });
+      const emptyBefore = pings.isEmpty();
+      pings.clear();
+      runs.push({ frame, batch, rest: pings.read().map(ping => ping.n), emptyBefore });
+    }).named("Relay");
+    const game = createGame({ mode: "test" })
+      .addSystem(Ping, relay)
+      .addSystem(Ping, system({ pings: read(Ping) }, ({ pings }) => {
+        later.push([frame, pings.read().map(ping => ping.n)]);
+      }).after(relay))
+      // Ordinary systems see their own emissions immediately
+      .addSystem(Update, system({ pings: read(Pong), out: emit(Pong) }, ({ pings, out }) => {
+        if(frame !== 1) return;
+        out.send({ n: 1 });
+        ordinary.push(pings.read().map(ping => ping.n));
+      }))
+      .start();
+    send(game, Ping, { n: 1 });
+    for(frame = 1; frame <= 8; frame++) game.frame(0.01);
+
+    expect(runs).toEqual([1, 2, 3, 4].map(n => ({ frame: n, batch: [n], rest: [], emptyBefore: true })));
+    expect(later).toEqual([[1, [1, 2]], [2, [3]], [3, [4]]]);
+    expect(ordinary).toEqual([[1]]);
+  });
+
+  it("discards nothing beyond the batch when clearing before reading", () => {
+    const batches: number[][] = [];
+    const game = createGame({ mode: "test" })
+      .addSystem(Ping, system({ pings: read(Ping), again: read(Ping), out: emit(Ping) }, ({ pings, again, out }) => {
+        if(batches.length === 0) {
+          out.send({ n: 2 });
+          pings.clear();
+          expect(pings.isEmpty()).toBe(true);
+          batches.push(again.read().map(ping => ping.n));
+        } else {
+          batches.push(pings.read().map(ping => ping.n));
+        }
+      }))
+      .start();
+    send(game, Ping, { n: 1 });
+    for(let i = 0; i < 4; i++) game.frame(0.01);
+
+    expect(batches).toEqual([[1], [2]]);
+  });
+
+  it("bounds mutual emission to one run of each handler per frame", () => {
+    const log: string[] = [];
+    let frame = 0;
+    const onPing = system({ pings: read(Ping), out: emit(Pong) }, ({ pings, out }) => {
+      for(const { n } of pings) {
+        log.push(`${frame}:ping:${n}`);
+        out.send({ n });
+      }
+    });
+    const onPong = system({ pongs: read(Pong), out: emit(Ping) }, ({ pongs, out }) => {
+      for(const { n } of pongs) {
+        log.push(`${frame}:pong:${n}`);
+        out.send({ n: n + 1 });
+      }
+    });
+    const game = createGame({ mode: "test" })
+      .addSystem(Ping, onPing)
+      .addSystem(Pong, onPong)
+      .start();
+    send(game, Ping, { n: 0 });
+    for(frame = 1; frame <= 3; frame++) game.frame(0.01);
+
+    expect(log).toEqual(["1:ping:0", "1:pong:0", "2:ping:1", "2:pong:1", "3:ping:2", "3:pong:2"]);
+  });
+
+  it("keeps events pending while run conditions are false, until they expire", () => {
+    const Gate = defineSystemSet("EventGate");
+    let open = false;
+    const direct: number[][] = [];
+    const viaSet: number[][] = [];
+    const game = createGame({ mode: "test" })
+      .configureSet(Update, Gate, { runIf: () => open })
+      .addSystem(Ping, collect(direct).runIf(() => open))
+      .addSystem(Ping, collect(viaSet).inSet(Gate))
+      .start();
+
+    // Retained across one buffer swap
+    send(game, Ping, { n: 1 });
+    game.frame(0.01);
+    expect([direct, viaSet]).toEqual([[], []]);
+    open = true;
+    game.frame(0.01);
+    expect([direct, viaSet]).toEqual([[[1]], [[1]]]);
+
+    open = false;
+    send(game, Ping, { n: 2 });
+    game.frame(0.01);
+    game.frame(0.01);
+    open = true;
+    const tick = game.world.changeTick;
+    game.frame(0.01);
+    expect(game.world.changeTick).toBe(tick);
+    expect([direct, viaSet]).toEqual([[[1]], [[1]]]);
+
+    send(game, Ping, { n: 3 });
+    game.frame(0.01);
+    expect([direct, viaSet]).toEqual([[[1], [3]], [[1], [3]]]);
+  });
+
+  it("consumes the batch when a handler throws or does not read it", () => {
+    const errors: ErrorSource[] = [];
+    let throwing = 0;
+    let silent = 0;
+    const batches: number[][] = [];
+    const game = createGame({ mode: "test", onError: (_err, source) => { errors.push(source); } })
+      .addSystem(Ping, system({ pings: read(Ping) }, () => {
+        throwing++;
+        throw new Error("boom");
+      }).named("Thrower"))
+      .addSystem(Ping, system({ pings: read(Ping) }, ({ pings }) => {
+        // Only the second run reads
+        if(++silent === 2) batches.push(pings.read().map(ping => ping.n));
+      }))
+      .start();
+
+    send(game, Ping, { n: 1 });
+    for(let i = 0; i < 5; i++) game.frame(0.01);
+    expect([throwing, silent]).toEqual([1, 1]);
+    expect(errors).toEqual([{ kind: "system", name: "Thrower", schedule: Update }]);
+
+    send(game, Ping, { n: 2 });
+    game.frame(0.01);
+    send(game, Ping, { n: 3 });
+    for(let i = 0; i < 5; i++) game.frame(0.01);
+    expect([throwing, silent]).toEqual([3, 3]);
+    expect(batches).toEqual([[2]]);
+  });
+
+  it("orders handlers with Update systems and flushes their commands", () => {
+    const Marker = Component.Tag("EventMarker");
+    const Early = defineSystemSet("EventEarly");
+    const Late = defineSystemSet("EventLate");
+    const log: string[] = [];
+
+    const counter = system({ q: query({ m: Marker }) }, ({ q }) => { log.push(`counter:${q.count()}`); }).inSet(Late);
+    const spawner = system({ pings: read(Ping), commands: Commands }, ({ commands }) => {
+      log.push("spawner");
+      commands.spawn(Marker);
+    });
+    const before = system({ pings: read(Ping) }, () => { log.push("before"); }).before(spawner);
+    const early = system({}, () => { log.push("early"); }).inSet(Early);
+
+    const game = createGame({ mode: "test" })
+      .configureSetChain(Update, Early, Late)
+      .addSystem(Update, counter)
+      .addSystem(Ping, spawner)
+      .addSystem(Ping, before)
+      .addSystem(Update, early)
+      .start();
+    send(game, Ping, { n: 1 });
+    game.frame(0.01);
+    expect(log).toEqual(["before", "early", "spawner", "counter:1"]);
+
+    const warnings: string[] = [];
+    const Value = Component.Struct("EventValue", { n: f32(0) });
+    createGame({ mode: "dev", warnWriteAmbiguities: true, onWarning: msg => warnings.push(msg) })
+      .addSystem(Ping, system({ pings: read(Ping), q: query({ v: mut(Value) }) }, () => {}).named("Handler"))
+      .addSystem(Update, system({ q: query({ v: Value }) }, () => {}).named("Reader"))
+      .start();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("Handler");
+  });
+
+  it("requires a read() of the triggering event, in types and at runtime", () => {
+    const Damage = defineEvent<{ amount: number }>("TriggerDamage");
+    const Heal = defineEvent<{ amount: string }>("TriggerHeal");
+    const Twin = defineEvent<{ amount: number }>("TriggerTwin");
+    const missing = /"Handler" is triggered by event "TriggerDamage" but has no read\(\)/;
+
+    const none = system({}, () => {}).named("Handler");
+    const emitsOnly = system({ out: emit(Damage) }, () => {}).named("Handler");
+    const otherPayload = system({ heals: read(Heal) }, () => {}).named("Handler");
+    const samePayload = system({ twins: read(Twin) }, () => {}).named("Handler");
+    // @ts-expect-error: no parameters
+    expect(() => createGame().addSystem(Damage, none)).toThrow(missing);
+    // @ts-expect-error: emit() is not a read()
+    expect(() => createGame().addSystem(Damage, emitsOnly)).toThrow(missing);
+    // @ts-expect-error: reads an event with another payload type
+    expect(() => createGame().addSystem(Damage, otherPayload)).toThrow(missing);
+    // Identical payload types can only be told apart at runtime
+    expect(() => createGame().addSystem(Damage, samePayload)).toThrow(missing);
+    // @ts-expect-error: inline system without a reader
+    expect(() => createGame().addSystem(Damage, system({}, () => {}).named("Handler"))).toThrow(missing);
+
+    // Inline systems keep their contextual parameter types
+    const game = createGame({ mode: "test" });
+    let total = 0;
+    game.addSystem(Damage, system({ hits: read(Damage), heals: read(Heal), seen: local(() => [0]) }, ({ hits, heals, seen }) => {
+      for(const hit of hits) total += hit.amount;
+      const text: string[] = heals.read().map(heal => heal.amount);
+      const first: number = seen[0]!;
+      // @ts-expect-error: payloads are typed, not any
+      const wrong: string[] = hits.read().map(hit => hit.amount);
+      void [text, first, wrong];
+    }).runIf(() => true));
+    // Schedule registrations accept any system, as before
+    const widened: SystemDef = none;
+    game.addSystem(Update, widened).addSystem(Every.frames(1), otherPayload);
+    // A widened definition cannot be checked statically
+    expect(() => game.addSystem(Damage, widened)).toThrow(missing);
+    game.start();
+    send(game, Damage, { amount: 3 });
+    game.frame(0.01);
+    expect(total).toBe(3);
+
+    const periodic = system({ pings: read(Ping), interval: Interval }, () => {}).named("Periodic");
+    expect(() => createGame().addSystem(Ping, periodic)).toThrow(/"Periodic" triggered by event "TriggerPing" uses Interval.*Every/);
+    const twice = collect([]);
+    expect(() => createGame().addSystem(Update, twice).addSystem(Ping, twice)).toThrow(/Duplicate system/);
+    expect(() => game.addSystem(Ping, twice)).toThrow(/after game.start/);
   });
 });
