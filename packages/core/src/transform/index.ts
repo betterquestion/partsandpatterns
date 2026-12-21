@@ -277,7 +277,7 @@ export class TransformFeature extends Feature {
         }
         last = game.world.changeTick;
         scratchDirtySet.clear();
-        for(const [entity] of dirty) {
+        for(const { $entity: entity } of dirty) {
           scratchDirtySet.add(entity);
         }
         if(dirtyHierarchy.size > 0) {

@@ -13,7 +13,7 @@ it("counts player pickups, completes at the flag, and restores the course on rep
   const { input } = world.requireResource(PlatformResource);
   const physics = world.requireResource(SpatialQuery3D);
   let playerEntity: Entity | undefined;
-  for(const [entity, { body }] of world.query(query({ body: RigidBody3D }))) {
+  for(const { $entity: entity, body } of world.query(query({ body: RigidBody3D }))) {
     if(body.type === "dynamic") playerEntity = entity;
   }
   const player = world.get(playerEntity!, Transform)!;
@@ -25,7 +25,7 @@ it("counts player pickups, completes at the flag, and restores the course on rep
   }
 
   function hud() {
-    return Array.from(world.query(query({ text: UiText })), ([, { text }]) => text.text)
+    return Array.from(world.query(query({ text: UiText })), ({ text }) => text.text)
       .filter(text => /^(COINS|REACH|SUMMIT)/.test(text));
   }
 

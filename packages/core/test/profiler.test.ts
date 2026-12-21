@@ -19,7 +19,7 @@ describe("frame profiling", () => {
     const input = game.world.requireResource(PlatformResource).input;
     const nodes = game.world.query(query({ node: UiNode }));
     function visible() {
-      for(const [, { node }] of nodes) {
+      for(const { node } of nodes) {
         if(node.zIndex === 99999) return node.display !== "none";
       }
       throw new Error("Missing HUD panel");

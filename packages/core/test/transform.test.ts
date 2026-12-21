@@ -34,7 +34,7 @@ describe("partsandpatterns/transform", () => {
       .addSystem(Update, system(
         { movers: query({ t: mut(Transform) }).where(Mover) },
         ({ movers }) => {
-          for(const [, { t }] of movers) {
+          for(const { t } of movers) {
             Transform.translate(t, 1, 0, 0);
           }
         }
@@ -224,7 +224,7 @@ describe("partsandpatterns/transform", () => {
       .use(TransformFeature)
       .addSystem(Update, system({ cameras: query({ tf: mut(Transform) }) }, ({ cameras }) => {
         if(!aim) return;
-        for(const [, { tf }] of cameras) tf.lookAt([0, 0, 0]);
+        for(const { tf } of cameras) tf.lookAt([0, 0, 0]);
       }))
       .start();
     const { world } = game;

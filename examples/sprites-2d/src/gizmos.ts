@@ -41,7 +41,7 @@ export const drawGizmos = system(
 
     // Orbit paths for drones
     const orbitColor = Color.linear(0.85, 0.25, 0.3, 0.55);
-    for(const [, { o }] of orbiters) {
+    for(const { o } of orbiters) {
       const segments = 48;
       const step = (Math.PI * 2) / segments;
       for(let i = 0; i < segments; i++) {
@@ -57,7 +57,7 @@ export const drawGizmos = system(
 
     // Player pulse ring & facing ray
     const pulse = 42 + Math.sin(time.elapsed * 4) * 5;
-    for(const [, { gt, v }] of players) {
+    for(const { gt, v } of players) {
       const m = gt.matrix.data;
       const px = m[12]!;
       const py = m[13]!;

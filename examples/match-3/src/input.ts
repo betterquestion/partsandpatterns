@@ -37,7 +37,7 @@ export const handleInput = system(
     const camEntry = cameras.first();
     const hovered = camEntry
       ? (() => {
-        const [, { cam, gt }] = camEntry;
+        const { cam, gt } = camEntry;
         const worldPos = Camera2D.screenToWorld(cam, gt, [mouse.logicalX, mouse.logicalY], platform.windowing);
         return worldToCell(worldPos.x, worldPos.y);
       })()
@@ -51,7 +51,7 @@ export const handleInput = system(
     // Update Kenney hand cursor position & open/closed state
     const cursor = cursors.first();
     if(cursor) {
-      const [, { tf, sprite }] = cursor;
+      const { tf, sprite } = cursor;
       tf.position.x = cellWorldX(board.cursorCol) + 22;
       tf.position.y = cellWorldY(board.cursorRow) - 22;
       const holding = mouse.down(MouseButton.Left) || board.selectedCol >= 0;

@@ -697,7 +697,7 @@ describe("partsandpatterns/ui", () => {
           { q: query({ layout: ComputedLayout }).where(changed(ComputedLayout)) },
           ({ q }) => {
             const list: number[] = [];
-            for(const [e] of q) list.push(e);
+            for(const { $entity: e } of q) list.push(e);
             changedPerFrame.push(list);
           }
         )

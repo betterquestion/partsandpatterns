@@ -6,7 +6,9 @@ import {
   Vec2View,
   Vec3View,
   Vec4View,
+  type ChangeTickSource,
   type ColumnStorage,
+  type CursorRowRef,
   type FieldDescriptor,
   type ReadonlyFieldValue,
   type TypedArray,
@@ -211,115 +213,215 @@ export const Component = {
 
 export interface BoundCursorView {
   readonly view: Record<string, unknown>,
-  bind(columns: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null, readOnly?: boolean): void
+  bindArchetype(columns: Record<string, ColumnStorage>, changedTicks: Uint32Array | null): void
 }
 
-/** Creates a single reusable zero-allocation cursor view object for a StructComponentDef. */
-export function createCursorView(def: StructComponentDef<any>, mutable: boolean): BoundCursorView {
-  let currentCols: Record<string, ColumnStorage> = {};
-  let currentRow = 0;
-  let currentOnWrite: WriteHook | null = null;
-  let currentReadOnly = false;
+const VEC2_PROPS = ["x", "y"] as const;
+const VEC3_PROPS = ["x", "y", "z"] as const;
+const VEC4_PROPS = ["x", "y", "z", "w"] as const;
+const COLOR_PROPS = ["r", "g", "b", "a"] as const;
+
+function attachPackedAccessors(
+  view: object,
+  stride: number,
+  props: readonly string[],
+  mutable: boolean,
+  state: CursorRowRef,
+  tickSource: ChangeTickSource,
+  throwReadOnly: () => never
+): (buf: Float32Array, ticks: Uint32Array | null) => void {
+  let buf!: Float32Array;
+  let ticks: Uint32Array | null = null;
+
+  for(let lane = 0; lane < props.length; lane++) {
+    const prop = props[lane]!;
+    if(lane === 0) {
+      Object.defineProperty(view, prop, {
+        enumerable: true,
+        get() {
+          return buf[state.row * stride]!;
+        },
+        set: mutable
+          ? (val: number) => {
+            const r = state.row;
+            buf[r * stride] = val;
+            ticks![r] = tickSource._changeTick;
+          }
+          : throwReadOnly
+      });
+    } else {
+      const offset = lane;
+      Object.defineProperty(view, prop, {
+        enumerable: true,
+        get() {
+          return buf[state.row * stride + offset]!;
+        },
+        set: mutable
+          ? (val: number) => {
+            const r = state.row;
+            buf[r * stride + offset] = val;
+            ticks![r] = tickSource._changeTick;
+          }
+          : throwReadOnly
+      });
+    }
+  }
+
+  return (nextBuf, nextTicks) => {
+    buf = nextBuf;
+    ticks = nextTicks;
+  };
+}
+
+/**
+ * Creates a reusable zero-allocation cursor view bound to a shared `CursorRowRef`.
+ * Columns and change-tracking buffers are resolved once per archetype via `bindArchetype()`;
+ * advancing rows only updates `state.row`.
+ */
+export function createCursorView(
+  def: StructComponentDef<any>,
+  mutable: boolean,
+  state: CursorRowRef,
+  tickSource: ChangeTickSource
+): BoundCursorView {
+  let ticks: Uint32Array | null = null;
+  const readOnly = !mutable;
+  function throwReadOnly(): never {
+    throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+  }
 
   const view: Record<string, unknown> = mutable && def.mutableViewMethods ? Object.create(def.mutableViewMethods) : {};
-  const compositeBinders: Array<(cols: Record<string, ColumnStorage>, row: number, onWrite: WriteHook | null, readOnly: boolean) => void> = [];
+  const fieldBinders: Array<(columns: Record<string, ColumnStorage>, changedTicks: Uint32Array | null) => void> = [];
 
   for(const fieldName of def.fieldNames) {
     const field = def.schema[fieldName]!;
     switch(field.kind) {
       case "vec2": {
         const v = new Vec2View();
+        v._attachCursor(state, tickSource, readOnly);
+        const bindPacked = attachPackedAccessors(v, 2, VEC2_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 2, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          const buf = cols[fieldName] as Float32Array;
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
       case "vec3": {
         const v = new Vec3View();
+        v._attachCursor(state, tickSource, readOnly);
+        const bindPacked = attachPackedAccessors(v, 3, VEC3_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 3, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          const buf = cols[fieldName] as Float32Array;
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
       case "vec4": {
         const v = new Vec4View();
+        v._attachCursor(state, tickSource, readOnly);
+        const bindPacked = attachPackedAccessors(v, 4, VEC4_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          const buf = cols[fieldName] as Float32Array;
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
       case "quat": {
         const v = new QuatView();
+        v._attachCursor(state, tickSource, readOnly);
+        const bindPacked = attachPackedAccessors(v, 4, VEC4_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          const buf = cols[fieldName] as Float32Array;
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
       case "mat4": {
         const v = new Mat4View();
+        v._attachCursor(state, tickSource, readOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 16, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          v._bindArchetype(cols[fieldName] as Float32Array, changedTicks);
         });
         break;
       }
       case "color": {
         const v = new ColorView();
+        v._attachCursor(state, tickSource, readOnly);
+        const bindPacked = attachPackedAccessors(v, 4, COLOR_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        compositeBinders.push((cols, row, onWrite, readOnly) => {
-          v._bind(cols[fieldName] as Float32Array, row * 4, onWrite, readOnly);
+        fieldBinders.push((cols, changedTicks) => {
+          const buf = cols[fieldName] as Float32Array;
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
       case "bool": {
+        let col!: Uint8Array;
+        fieldBinders.push(cols => {
+          col = cols[fieldName] as Uint8Array;
+        });
         Object.defineProperty(view, fieldName, {
           enumerable: true,
           get() {
-            return (currentCols[fieldName] as Uint8Array)[currentRow] !== 0;
+            return col[state.row] !== 0;
           },
-          set(val: boolean) {
-            if(currentReadOnly) {
-              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+          set: mutable
+            ? (val: boolean) => {
+              const r = state.row;
+              col[r] = val ? 1 : 0;
+              ticks![r] = tickSource._changeTick;
             }
-            (currentCols[fieldName] as Uint8Array)[currentRow] = val ? 1 : 0;
-            currentOnWrite?.();
-          }
+            : throwReadOnly
         });
         break;
       }
       case "managed": {
+        let col!: unknown[];
+        fieldBinders.push(cols => {
+          col = cols[fieldName] as unknown[];
+        });
         Object.defineProperty(view, fieldName, {
           enumerable: true,
           get() {
-            return (currentCols[fieldName] as unknown[])[currentRow];
+            return col[state.row];
           },
-          set(val: unknown) {
-            if(currentReadOnly) {
-              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+          set: mutable
+            ? (val: unknown) => {
+              const r = state.row;
+              col[r] = val;
+              ticks![r] = tickSource._changeTick;
             }
-            (currentCols[fieldName] as unknown[])[currentRow] = val;
-            currentOnWrite?.();
-          }
+            : throwReadOnly
         });
         break;
       }
       default: {
+        let col!: TypedArray;
+        fieldBinders.push(cols => {
+          col = cols[fieldName] as TypedArray;
+        });
         Object.defineProperty(view, fieldName, {
           enumerable: true,
           get() {
-            return (currentCols[fieldName] as TypedArray)[currentRow];
+            return col[state.row];
           },
-          set(val: number) {
-            if(currentReadOnly) {
-              throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
+          set: mutable
+            ? (val: number) => {
+              const r = state.row;
+              col[r] = val;
+              ticks![r] = tickSource._changeTick;
             }
-            (currentCols[fieldName] as TypedArray)[currentRow] = val;
-            currentOnWrite?.();
-          }
+            : throwReadOnly
         });
         break;
       }
@@ -328,13 +430,10 @@ export function createCursorView(def: StructComponentDef<any>, mutable: boolean)
 
   return {
     view,
-    bind(columns, row, onWrite, readOnly = false) {
-      currentCols = columns;
-      currentRow = row;
-      currentOnWrite = onWrite;
-      currentReadOnly = readOnly;
-      for(let i = 0; i < compositeBinders.length; i++) {
-        compositeBinders[i]!(columns, row, onWrite, readOnly);
+    bindArchetype(columns, changedTicks) {
+      ticks = changedTicks;
+      for(let i = 0; i < fieldBinders.length; i++) {
+        fieldBinders[i]!(columns, changedTicks);
       }
     }
   };
@@ -373,7 +472,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 2, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });
@@ -385,7 +484,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 3, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });
@@ -397,7 +496,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 4, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });
@@ -409,7 +508,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 4, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });
@@ -421,7 +520,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 16, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });
@@ -433,7 +532,7 @@ export function createEntityCursorView(
           enumerable: true,
           get() {
             const loc = requireLocation();
-            v._bind(loc.cols[fieldName] as Float32Array, loc.row * 4, loc.onWrite);
+            v._bind(loc.cols[fieldName] as Float32Array, loc.row, loc.onWrite);
             return v;
           }
         });

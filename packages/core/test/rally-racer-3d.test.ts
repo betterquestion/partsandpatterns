@@ -12,9 +12,9 @@ it("updates player telemetry, engine pitch, and both camera views from race inpu
   game.start();
   const world = game.world;
   const { input } = world.requireResource(PlatformResource);
-  const cameraEntity = world.query(query().where(Camera3D)).single()[0];
+  const cameraEntity = world.query(query().where(Camera3D)).single().$entity;
   const camera = world.get(cameraEntity, Transform)!;
-  const engineEntity = world.query(query({ audio: AudioPlayer }).where(not(SpatialAudio))).single()[0];
+  const engineEntity = world.query(query({ audio: AudioPlayer }).where(not(SpatialAudio))).single().$entity;
   const engine = world.get(engineEntity, AudioPlayer)!;
   const playerEntity = world.targets(engineEntity, ChildOf)[0]!;
   const player = world.get(playerEntity, Transform)!;
@@ -27,7 +27,7 @@ it("updates player telemetry, engine pitch, and both camera views from race inpu
   }
 
   function telemetry() {
-    for(const [, { text }] of world.query(query({ text: UiText }))) {
+    for(const { text } of world.query(query({ text: UiText }))) {
       const match = /^SPEED: (\d+) KM\/H +NITRO: (\d+)%$/.exec(text.text);
       if(match) return { speed: Number(match[1]), nitro: Number(match[2]) };
     }
@@ -67,7 +67,7 @@ it("updates player telemetry, engine pitch, and both camera views from race inpu
   expect(camera.position.y).toBeCloseTo(4.6, 1);
   expect(player.position.x).toBeCloseTo(0.5);
 
-  const rivalEngineEntity = world.query(query({ audio: AudioPlayer }).where(SpatialAudio)).first()![0];
+  const rivalEngineEntity = world.query(query({ audio: AudioPlayer }).where(SpatialAudio)).first()!.$entity;
   const rivalEntity = world.targets(rivalEngineEntity, ChildOf)[0]!;
   const rival = world.get(rivalEntity, Transform)!;
   rival.position.set(player.position.x + 1, player.position.y, player.position.z);

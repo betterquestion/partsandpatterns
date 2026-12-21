@@ -12,7 +12,7 @@ export const updateOrbits = system(
     spinners: query({ t: mut(Transform), spin: OrbitSpin })
   },
   ({ time, spinners }) => {
-    for(const [, { t, spin }] of spinners) {
+    for(const { t, spin } of spinners) {
       t.rotation.multiply(Quat.fromAxisAngle([0, 1, 0], time.delta * spin.speed));
     }
   }

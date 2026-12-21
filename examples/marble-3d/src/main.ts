@@ -306,7 +306,7 @@ class MarbleArenaFeature extends Feature {
         const dt = Math.min(time.delta, 0.05);
         const steer = controls.vec2("steer");
         const hop = controls.pressed("hop");
-        for(const [entity, { tf }] of marbles) {
+        for(const { $entity: entity, tf } of marbles) {
           if(Math.abs(steer.x) > 0.01 || Math.abs(steer.y) > 0.01) {
             const impulse = 39 * dt;
             physics.applyImpulse(entity, steer.x * impulse, 0, -steer.y * impulse);
@@ -341,14 +341,14 @@ class MarbleArenaFeature extends Feature {
         hudStatus: query({ text: mut(UiText) }).where(HudStatus)
       },
       ({ stats, gameState, hudStats, hudStatus }) => {
-        for(const [, { text }] of hudStats) {
+        for(const { text } of hudStats) {
           text.text = `HITS: ${stats.hits}   CHECKPOINTS: ${stats.checkpoints}`;
         }
         const statusText =
           gameState.current === "paused"
             ? "PAUSED (PRESS P TO RESUME | ESC QUIT)"
             : "WASD STEER | SPACE HOP | P PAUSE | ESC QUIT";
-        for(const [, { text }] of hudStatus) {
+        for(const { text } of hudStatus) {
           text.text = statusText;
         }
       }
@@ -367,8 +367,8 @@ class MarbleArenaFeature extends Feature {
         if(m && cam) {
           const dt = Math.min(time.delta, 0.05);
           const alpha = 1 - Math.exp(-5.0 * dt);
-          const [, { tf: mtf }] = m;
-          const [, { tf: ctf }] = cam;
+          const { tf: mtf } = m;
+          const { tf: ctf } = cam;
           ctf.position.x += (mtf.position.x - ctf.position.x) * alpha;
           ctf.position.z += (mtf.position.z + 9.0 - ctf.position.z) * alpha;
           gizmos.axes(new Vec3(mtf.position.x, mtf.position.y + 0.8, mtf.position.z), 0.4);

@@ -127,7 +127,7 @@ export const updateButtonVisuals = system(
   },
   ({ buttons }) => {
     // Visual hover / press feedback on buttons
-    for(const [, { inter, bg }] of buttons) {
+    for(const { inter, bg } of buttons) {
       if(inter.state === "pressed") {
         bg.color.set(0.22, 0.55, 0.88, 0.98);
       } else if(inter.state === "hovered") {
@@ -151,7 +151,7 @@ export const handleButtonClicks = system(
   },
   ({ clicks, buses, state, commands, buttons, statusNodes, muteLabels }) => {
     const actionsByEntity = new Map<number, "chime" | "ping" | "mute">();
-    for(const [entity, { action }] of buttons) {
+    for(const { $entity: entity, action } of buttons) {
       actionsByEntity.set(entity, action.kind);
     }
 
@@ -173,10 +173,10 @@ export const handleButtonClicks = system(
 
     if(changed) {
       const muted = buses.isMuted(AudioBus.Master);
-      for(const [, { text }] of statusNodes) {
+      for(const { text } of statusNodes) {
         text.text = `CLICKS: ${state.clicks}   AUDIO: ${muted ? "MUTED" : "ON"}`;
       }
-      for(const [, { text }] of muteLabels) {
+      for(const { text } of muteLabels) {
         text.text = muted ? "UNMUTE" : "MUTE";
       }
     }

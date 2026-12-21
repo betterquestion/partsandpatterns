@@ -21,7 +21,7 @@ it("refills every tile position after a scoring swap", () => {
 
   function tilePositions() {
     const positions: string[] = [];
-    for(const [, { tf, sprite }] of game.world.query(query({ tf: Transform, sprite: Sprite }))) {
+    for(const { tf, sprite } of game.world.query(query({ tf: Transform, sprite: Sprite }))) {
       if(sprite.width === 68) positions.push(`${tf.position.x},${tf.position.y}`);
     }
     return positions.sort();
@@ -42,7 +42,7 @@ it("refills every tile position after a scoring swap", () => {
     input.push({ kind: "mouseButtonUp", button: MouseButton.Left });
     advanceFrames(120);
 
-    const hud = Array.from(game.world.query(query({ text: UiText })), ([, { text }]) => text.text);
+    const hud = Array.from(game.world.query(query({ text: UiText })), ({ text }) => text.text);
     expect(hud).toContain("MOVES: 1");
     expect(hud).toContain("SCORE: 300   BEST: 300");
     expect(tilePositions()).toEqual(initialPositions);

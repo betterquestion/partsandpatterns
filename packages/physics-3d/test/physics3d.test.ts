@@ -160,7 +160,7 @@ describe("@partsandpatterns/physics-3d", () => {
           },
           ({ q }) => {
             stepNum++;
-            for(const [e, { tf, vel, avel }] of q) {
+            for(const { $entity: e, tf, vel, avel } of q) {
               if(e === dyn && stepNum === 1) {
                 vel.value.set(6, 0, 0);
                 avel.value.set(0, 4, 0);
@@ -180,7 +180,7 @@ describe("@partsandpatterns/physics-3d", () => {
           },
           ({ changedBodies }) => {
             if(!measureWritebacks) return;
-            for(const [e] of changedBodies) {
+            for(const { $entity: e } of changedBodies) {
               if(e === floor) staticWritebacks++;
               if(e === settled) settledWritebacks++;
             }
@@ -458,7 +458,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
     q: query({ tf: mut(Transform), vel: mut(LinearVelocity3D) })
   }, ({ q }) => {
     fixedSteps++;
-    for(const [e, { tf }] of q) {
+    for(const { $entity: e, tf } of q) {
       if(e === kin && fixedSteps <= 2) {
         tf.position.x += 0.5;
       }
@@ -474,7 +474,7 @@ const game = createGame({ mode: "release", fixedDt: 1 / 60 })
     for(const ev of ce) contactEnds.push(ev);
     for(const ev of sx) sensorExits.push(ev);
     if(measureWritebacks) {
-      for(const [e] of changedBodies) {
+      for(const { $entity: e } of changedBodies) {
         if(staticTrack.has(e)) staticWritebacks++;
         if(e === sphere) sleepingWritebacks++;
       }

@@ -155,7 +155,7 @@ async function main() {
       assets.load(JsonAsset, "config.json");
     }))
     .addSystem(Update, system({ movers: query({ t: mut(Transform) }).where(Mover) }, ({ movers }) => {
-      for(const [, { t }] of movers) {
+      for(const { t } of movers) {
         Transform.translate(t, 2, 3, 4);
       }
     }))
