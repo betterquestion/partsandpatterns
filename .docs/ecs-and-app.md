@@ -96,8 +96,29 @@ enemies.where(({ health }) => lessThan(health.value, 25)).find(row => canAttack(
 
 - Other arguments, such as `center`, `radius` and a limit, are read when `where()` is called. Call it where those values are current, usually inside the system.
 - Each filter only tests the rows the previous ones kept, so put the most selective or cheapest first.
-- `lessThan(column, limit)` and `withinCircle(x, y, center, radius)` are built in and take `f32` columns, including the components of composite fields. They agree with `value < limit` and `dx * dx + dy * dy <= radius * radius` in TypeScript, so NaN never matches. A negative radius throws. Both need the native host.
+- The [built-in filters](#built-in-filters) cover comparisons, ranges and a few shapes. They need the native host.
 - For anything else, [write a filter in C](./native-c-modules.md#6-column-filter-kernels).
+
+#### Built-in filters
+
+All are exported by `partsandpatterns/math`. Each keeps the rows for which its condition is true in TypeScript:
+
+| Filter | Keeps rows where | Columns |
+| :--- | :--- | :--- |
+| `lessThan(column, limit)` | `value < limit` | any |
+| `atMost(column, limit)` | `value <= limit` | any |
+| `greaterThan(column, limit)` | `value > limit` | any |
+| `atLeast(column, limit)` | `value >= limit` | any |
+| `equalTo(column, wanted)` | `value === wanted` | any |
+| `between(column, min, max)` | `value >= min && value <= max` | any |
+| `withinRect(x, y, area)` | `area.containsPoint([x, y])`, with `area` a `Rect` | `f32` |
+| `withinCircle(x, y, center, radius)` | `dx * dx + dy * dy <= radius * radius` | `f32` |
+| `withinSphere(x, y, z, center, radius)` | `dx * dx + dy * dy + dz * dz <= radius * radius` | `f32` |
+
+- "Any" is every filterable field: `f32`, `u32`, `i32`, `handle` and `entityRef` fields, and the components of composite ones. Values are compared in double, as TypeScript compares them.
+- NaN in a column never matches, and a NaN argument matches nothing.
+- **`equalTo` compares what the column holds.** An `f32` column stores 0.7 rounded to `f32`, so `equalTo(x, 0.7)` does not match it, just as `row.x === 0.7` is false. Pass `Math.fround(0.7)`, or use `between`.
+- Ranges and shapes include their edges. `between` matches nothing if `min > max`, and `withinRect` if `area` has a negative width or height; a width or height of zero keeps the points on that line. `withinCircle` and `withinSphere` throw on a negative radius.
 
 **Which fields can be filtered.** A filter reads one number per row, so it is given one column of numbers:
 
@@ -154,7 +175,7 @@ for (const row of enemies.where(({ health }) => lessThan(health.value, 25))) {
 | Arbitrary logic over every entity | `for...of` with `if` |
 | Bulk arithmetic over columns, or handing columns to C | `chunks()` |
 
-`where()` saves the most when few rows pass, and `count()` on a view without a condition never visits rows (unless the descriptor has `changed()`). Visiting a passing row costs what it does in any loop, so when nearly every row passes, a loop with `if` is as good. Filtering also costs something per archetype, which matters when entities are spread over many small ones. `scripts/bench-native-filters.ts` measures these cases, and `scripts/bench-vector-filters.ts` measures them on transform components.
+`where()` saves the most when few rows pass, and `count()` on a view without a condition never visits rows (unless the descriptor has `changed()`). Visiting a passing row costs what it does in any loop, so when nearly every row passes, a loop with `if` is as good. Filtering also costs something per archetype, which matters when entities are spread over many small ones. `scripts/bench-native-filters.ts` measures these cases, `scripts/bench-vector-filters.ts` measures them on transform components, and `scripts/bench-builtin-filters.ts` measures every built-in filter.
 
 ---
 
