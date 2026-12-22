@@ -1,0 +1,229 @@
+// Built-in and game-written filter kernels, run in the embedded QuickJS host.
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { build as esbuild } from "esbuild";
+import { compileCModulesShared, createCModulesPlugin, nativeSharedLibExtension, type CompiledCModule } from "../src/cli/c-esbuild.ts";
+import { assertNativeHostBuilt } from "../src/native/index.ts";
+
+const CORE_SRC = resolve(import.meta.dir, "..", "src");
+const HEX_SOURCE = resolve(import.meta.dir, "fixtures", "native-filters", "hex-distance.c");
+
+const SCRIPT = `
+import { defineFilter, lessThan, withinCircle } from "partsandpatterns/math";
+import { acquireSelection, columnRef, evaluateFilters, releaseSelection } from ${JSON.stringify(join(CORE_SRC, "math", "filter.ts"))};
+import { within_hex_distance } from "./hex-distance.c";
+
+const withinHexDistance = defineFilter(within_hex_distance);
+
+const x = columnRef("f32", "position.x");
+const y = columnRef("f32", "position.y");
+const health = columnRef("f32", "health.value");
+const q = columnRef("i32", "hex.q");
+const r = columnRef("i32", "hex.r");
+
+function run(filters, rowCount, views) {
+  const selection = acquireSelection();
+  const count = evaluateFilters(filters, rowCount, ref => views.get(ref), selection);
+  const rows = Array.from(selection.rows.subarray(0, count));
+  releaseSelection(selection);
+  return rows;
+}
+
+function reference(rowCount, passes) {
+  const rows = [];
+  for(let i = 0; i < rowCount; i++) {
+    if(passes(i)) rows.push(i);
+  }
+  return rows;
+}
+
+function errorOf(fn) {
+  try {
+    fn();
+    return "no error";
+  } catch(err) {
+    return err.name + ": " + err.message;
+  }
+}
+
+const cModules = globalThis.__partsAndPatternsHost.cModules;
+
+// Boundaries of lessThan.
+const values = new Float32Array([25 - 0.000002, 25, 25 + 0.000002, -Infinity, Infinity, NaN, -0, 0]);
+const healthViews = new Map([[health, values]]);
+const limits = [25, 0, NaN, Infinity, -Infinity].map(limit => ({
+  rows: run([lessThan(health, limit)], values.length, healthViews),
+  expected: reference(values.length, i => values[i] < Math.fround(limit))
+}));
+const rounded = run([lessThan(health, 0.1)], 1, new Map([[health, new Float32Array([0.1])]]));
+
+// Boundaries of withinCircle.
+const px = new Float32Array([3, 5, 5.000001, 0, NaN, 0, Infinity, -Infinity, -3]);
+const py = new Float32Array([4, 0, 0, 0, 0, NaN, 0, 0, -4]);
+const pointViews = new Map([[x, px], [y, py]]);
+const circles = [
+  [[0, 0], 5], [{ x: 0, y: 0 }, 0], [[NaN, 0], 5], [[0, 0], NaN], [[0, 0], Infinity], [[Infinity, 0], 5]
+].map(([center, radius]) => {
+  const cx = Array.isArray(center) ? center[0] : center.x;
+  const cy = Array.isArray(center) ? center[1] : center.y;
+  return {
+    rows: run([withinCircle(x, y, center, radius)], px.length, pointViews),
+    expected: reference(px.length, i => (px[i] - cx) ** 2 + (py[i] - cy) ** 2 <= radius * radius)
+  };
+});
+
+// Random rows with special values mixed in, one filter and three combined.
+const N = 4001;
+let seed = 148;
+function random() {
+  seed = (seed * 48271) % 2147483647;
+  return seed / 2147483647;
+}
+const specials = [NaN, Infinity, -Infinity, 0, 25];
+function column(low, high) {
+  const out = new Float32Array(N);
+  for(let i = 0; i < N; i++) out[i] = random() < 0.05 ? specials[Math.floor(random() * specials.length)] : low + random() * (high - low);
+  return out;
+}
+const hx = column(-100, 100);
+const hy = column(-100, 100);
+const hp = column(0, 100);
+const hq = new Int32Array(N);
+const hr = new Int32Array(N);
+for(let i = 0; i < N; i++) {
+  hq[i] = Math.floor(random() * 21) - 10;
+  hr[i] = Math.floor(random() * 21) - 10;
+}
+const views = new Map([[x, hx], [y, hy], [health, hp], [q, hq], [r, hr]]);
+const center = { x: 10, y: -5 };
+const inCircle = i => (hx[i] - 10) ** 2 + (hy[i] + 5) ** 2 <= 60 * 60;
+const low = i => hp[i] < 40;
+const inHex = i => (Math.abs(hq[i] - 2) + Math.abs(hr[i] + 1) + Math.abs(hq[i] - 2 + hr[i] + 1)) / 2 <= 6;
+const randomCases = [
+  { rows: run([lessThan(health, 40)], N, views), expected: reference(N, low) },
+  { rows: run([withinCircle(x, y, center, 60)], N, views), expected: reference(N, inCircle) },
+  { rows: run([withinHexDistance(q, r, 2, -1, 6)], N, views), expected: reference(N, inHex) },
+  {
+    rows: run([withinCircle(x, y, center, 60), lessThan(health, 40)], N, views),
+    expected: reference(N, i => inCircle(i) && low(i))
+  },
+  {
+    rows: run([lessThan(health, 40), withinHexDistance(q, r, 2, -1, 6), withinCircle(x, y, center, 60)], N, views),
+    expected: reference(N, i => low(i) && inHex(i) && inCircle(i))
+  }
+];
+
+const ones = new Map([[health, new Float32Array(100).fill(1)]]);
+const all = run([lessThan(health, 2)], 100, ones).length;
+const none = run([lessThan(health, 1)], 100, ones).length;
+const empty = run([lessThan(health, 2)], 0, ones).length;
+
+// The kernel contract, without the evaluator.
+const rawLess = cModules.bind("partsandpatterns:filters", "less_than");
+const rawCircle = cModules.bind("partsandpatterns:filters", "within_circle");
+const selected = new Uint32Array([1, 3, 5, 7]);
+const partialCount = rawLess(selected, 3, new Float32Array([9, 9, 9, 1, 9, 1, 9, 1]), 2);
+const outOfView = new Uint32Array([0, 1, 100000]);
+const contract = {
+  partial: [partialCount, Array.from(selected.subarray(0, partialCount)), selected[3]],
+  outOfView: [rawLess(outOfView, 3, new Float32Array([1, 1]), 2), Array.from(outOfView.subarray(0, 2))],
+  countPastList: rawLess(new Uint32Array([0]), 9, new Float32Array([1]), 2),
+  emptyViews: [
+    rawLess(new Uint32Array(0), 0, new Float32Array(0), 2),
+    rawCircle(new Uint32Array(0), 0, new Float32Array(0), new Float32Array(0), 0, 0, 1),
+    rawCircle(new Uint32Array([0]), 1, new Float32Array([0]), new Float32Array(0), 0, 0, 1)
+  ]
+};
+
+const errors = {
+  wrongElement: errorOf(() => lessThan(q, 1)),
+  strided: errorOf(() => lessThan(columnRef("f32", "position.value", 2), 1)),
+  wrongView: errorOf(() => run([lessThan(health, 1)], 1, new Map([[health, new Int32Array(1)]]))),
+  wrongScalar: errorOf(() => run([lessThan(health, "1")], 1, new Map([[health, new Float32Array(1)]])))
+};
+
+console.log("RESULT:" + JSON.stringify({
+  limits, rounded, circles, random: randomCases, all, none, empty, contract, errors
+}));
+`;
+
+interface Compared {
+  readonly rows: number[],
+  readonly expected: number[]
+}
+
+describe("filter kernels in the embedded host", () => {
+  test("match the same conditions written in TypeScript", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pnp-filters-native-"));
+    try {
+      const entry = join(dir, "main.ts");
+      const bundle = join(dir, "bundle.js");
+      const library = join(dir, `filters${nativeSharedLibExtension()}`);
+      copyFileSync(HEX_SOURCE, join(dir, "hex-distance.c"));
+      writeFileSync(entry, SCRIPT, "utf8");
+
+      const modules: CompiledCModule[] = [];
+      await esbuild({
+        entryPoints: [entry],
+        bundle: true,
+        platform: "browser",
+        format: "iife",
+        target: "es2022",
+        outfile: bundle,
+        absWorkingDir: dir,
+        alias: {
+          "partsandpatterns/math": join(CORE_SRC, "math", "index.ts"),
+          "partsandpatterns/platform": join(CORE_SRC, "platform", "index.ts")
+        },
+        plugins: [createCModulesPlugin({ rootDir: dir, onModule: mod => { modules.push(mod); } })]
+      });
+      compileCModulesShared(modules, library);
+
+      const run = spawnSync(assertNativeHostBuilt(), ["--c-module", library, "--run", bundle], {
+        encoding: "utf8",
+        timeout: 20000
+      });
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      const line = run.stdout.split("\n").find(l => l.startsWith("RESULT:"))!;
+      const data = JSON.parse(line.slice("RESULT:".length)) as {
+        limits: Compared[],
+        rounded: number[],
+        circles: Compared[],
+        random: Compared[],
+        all: number,
+        none: number,
+        empty: number,
+        contract: Record<string, unknown>,
+        errors: Record<string, string>
+      };
+
+      for(const { rows, expected } of [...data.limits, ...data.circles, ...data.random]) {
+        expect(rows).toEqual(expected);
+      }
+      expect(data.limits.map(c => c.rows)).toEqual([[0, 3, 6, 7], [3], [], [0, 1, 2, 3, 6, 7], []]);
+      expect(data.rounded).toEqual([]);
+      expect(data.circles.map(c => c.rows)).toEqual([[0, 1, 3, 8], [3], [], [], [0, 1, 2, 3, 6, 7, 8], []]);
+      for(const { rows } of data.random) {
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.length).toBeLessThan(4001);
+      }
+      expect([data.all, data.none, data.empty]).toEqual([100, 0, 0]);
+      expect(data.contract).toEqual({
+        partial: [2, [3, 5], 7],
+        outOfView: [2, [0, 1]],
+        countPastList: 1,
+        emptyViews: [0, 0, 0]
+      });
+      expect(data.errors.wrongElement).toBe("TypeError: lessThan() only supports f32 columns, and \"hex.q\" is i32.");
+      expect(data.errors.strided).toContain("strided columns");
+      expect(data.errors.wrongView).toContain("Expected Float32Array");
+      expect(data.errors.wrongScalar).toContain("argument 2 must be a column reference, number, boolean or bigint");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+});
