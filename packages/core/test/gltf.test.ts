@@ -907,13 +907,13 @@ hooks.onShutdown = () => {
     try {
       const assetsDir = join(tmp, "assets");
       mkdirSync(join(assetsDir, "Textures"), { recursive: true });
-      const repoRoot = join(import.meta.dir, "..", "..", "..");
+      const fixturesDir = join(import.meta.dir, "fixtures", "gltf");
       copyFileSync(
-        join(repoRoot, "examples", "rally-racer-3d", "assets", "models", "vehicle-truck-red.glb"),
+        join(fixturesDir, "vehicle-truck-red.glb"),
         join(assetsDir, "vehicle-truck-red.glb")
       );
       copyFileSync(
-        join(repoRoot, "examples", "rally-racer-3d", "assets", "textures", "colormap.png"),
+        join(fixturesDir, "colormap.png"),
         join(assetsDir, "Textures", "colormap.png")
       );
 

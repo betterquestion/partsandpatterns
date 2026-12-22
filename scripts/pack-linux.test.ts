@@ -110,23 +110,6 @@ afterEach(() => {
 });
 
 describe("scripts/pack-linux", () => {
-  it("has root MIT LICENSE and MIT license metadata in workspace packages", () => {
-    const licenseText = readFileSync(join(repoRoot, "LICENSE"), "utf8");
-    expect(licenseText).toContain("MIT License");
-    expect(licenseText).toContain("Copyright (c) 2026 betterquestion");
-
-    for(const relPath of [
-      "package.json",
-      "packages/core/package.json",
-      "packages/native/package.json",
-      "packages/physics-2d/package.json",
-      "packages/physics-3d/package.json"
-    ]) {
-      const pkg = JSON.parse(readFileSync(join(repoRoot, relPath), "utf8")) as { license?: string };
-      expect(pkg.license).toBe("MIT");
-    }
-  });
-
   it.skipIf(process.platform !== "linux" || process.arch !== "x64")(
     "packs root LICENSE bytes, MIT package metadata, and third-party notices via subprocess",
     () => {

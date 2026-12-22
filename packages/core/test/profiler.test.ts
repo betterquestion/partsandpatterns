@@ -84,13 +84,27 @@ describe("frame profiling", () => {
     const root = join(import.meta.dir, "../../..");
     const dir = mkdtempSync(join(tmpdir(), "pp-trace-"));
     try {
+      const project = join(dir, "project");
+      mkdirSync(join(project, "src"), { recursive: true });
+      const core = join(root, "packages/core/src");
+      writeFileSync(join(project, "src/main.ts"), [
+        "import { createGame, DefaultFeatures, Startup, system } from " + JSON.stringify(join(core, "index.ts")) + ";",
+        "import { camera3D } from " + JSON.stringify(join(core, "render/index.ts")) + ";",
+        "const game = createGame().use(DefaultFeatures);",
+        "game.addSystem(Startup, system({}, () => {",
+        "  game.world.spawn(camera3D());",
+        "}));",
+        "export default game;",
+        ""
+      ].join("\n"));
+
       for(const mode of ["run", "dev"]) {
         const args = [
           join(root, "packages/core/src/cli/index.ts"),
           mode,
           "--profile",
           "--root",
-          join(root, "examples/basic"),
+          project,
           "--frames",
           "4",
           "--save-dir",

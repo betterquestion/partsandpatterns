@@ -178,6 +178,57 @@ describe("CLI argument and path helpers", () => {
   });
 });
 
+describe("CLI entrypoint loading", () => {
+  const nodeBin = Bun.which("node");
+  const env = { ...process.env, SDL_VIDEODRIVER: "dummy", SDL_AUDIODRIVER: "dummy" };
+
+  function runCli(runtime: string, entrySource: string[], cliArgs: string[]) {
+    const root = makeTempWorkspace("partsandpatterns-entry-");
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src/main.ts"), entrySource.join("\n"), "utf8");
+      return spawnSync(runtime, [CLI_ENTRY, ...cliArgs, "--root", root], { env, encoding: "utf8", timeout: 15000 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it.skipIf(!nodeBin)("runs a project under Node.js (runtime-agnostic CLI)", () => {
+    const result = runCli(nodeBin!, [
+      "import { Component, createGame, Startup, system } from " + JSON.stringify(CORE_INDEX) + ";",
+      "const Marker = Component.Tag(\"Marker\");",
+      "const game = createGame();",
+      "game.addSystem(Startup, system({}, () => { game.world.spawn(Marker); }));",
+      "export default game;"
+    ], ["--frames", "5", "--summary"]);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({ entry: "src/main.ts", frames: 5, entities: 1 });
+  }, 20000);
+
+  it("runs a project in dev mode with the exported schedule subpath", () => {
+    const result = runCli(process.execPath, [
+      "import { createGame, system } from \"partsandpatterns/app\";",
+      "import * as Schedule from \"partsandpatterns/app/schedule\";",
+      "import { Component } from \"partsandpatterns/ecs\";",
+      "const Marker = Component.Tag(\"Marker\");",
+      "const game = createGame();",
+      "game.addSystem(Schedule.Startup, system({}, () => { game.world.spawn(Marker); }));",
+      "export default game;"
+    ], ["dev", "--frames", "3", "--summary"]);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({ frames: 3, entities: 1 });
+  }, 20000);
+
+  it("fails with a clear error when the entrypoint does not default-export a Game", () => {
+    const result = runCli(process.execPath, ["export const notDefault = 42;", ""], ["--frames", "1"]);
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("must default-export a Game instance");
+  }, 20000);
+});
+
 describe("serialized atomic rebuilds and lossless asset signal writer", () => {
   it("serializes overlapping rebuilds, coalesces bursts, writes atomically, and recovers from errors", async () => {
     const dir = makeTempWorkspace("partsandpatterns-queue-test-");

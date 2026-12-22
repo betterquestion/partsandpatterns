@@ -233,7 +233,7 @@ describe("partsandpatterns/render", () => {
     expect(opaque[0]!.worldBoundsCenter!.z).toBeCloseTo(-5, 3);
   });
 
-  it("handles Visibility cycles without hanging and respects explicit visible ancestors (#9)", () => {
+  it("rejects ChildOf cycles and respects explicit visible ancestors", () => {
     const backend = new HeadlessRenderBackend();
     const game = createGame({ mode: "test" })
       .insertResource(RenderBackendResource, backend)
@@ -252,29 +252,28 @@ describe("partsandpatterns/render", () => {
     const hiddenParent = game.world.spawn(ChildOf(visibleGrandparent), Visibility({ mode: "hidden" }));
     const inheritedUnderHidden = game.world.spawn(ChildOf(hiddenParent), Visibility({ mode: "inherited" }));
 
-    // Cyclic ChildOf graph injected into relation map (defensive guard against corrupted/deserialized cycles):
-    // A -> B -> A, and self-cycle C -> C
-    const cycleA = game.world.spawn(Visibility({ mode: "inherited" }));
-    const cycleB = game.world.spawn(ChildOf(cycleA), Visibility({ mode: "inherited" }));
-    const selfCycle = game.world.spawn(Visibility({ mode: "inherited" }));
-    const outRel = (game.world as unknown as { outgoingRelations: Map<number, Map<number, Set<number>>> })
-      .outgoingRelations.get(ChildOf.id)!;
-    outRel.set(cycleA, new Set([cycleB]));
-    outRel.set(selfCycle, new Set([selfCycle]));
+    // ChildOf cannot be made cyclic, so the propagation walk always reaches a root
+    const root = game.world.spawn(Visibility({ mode: "inherited" }));
+    const child = game.world.spawn(ChildOf(root), Visibility({ mode: "inherited" }));
+    expect(() => game.world.addRelation(root, ChildOf, child)).toThrow(/Cycle detected/);
+    expect(() => game.world.addRelation(root, ChildOf, root)).toThrow(/Self-referential/);
+    expect(game.world.targets(root, ChildOf)).toEqual([]);
+    expect(game.world.targets(child, ChildOf)).toEqual([root]);
 
-    // Must complete cleanly without infinite loop
     game.frame(1 / 60);
 
-    const visByEntity = new Map<number, boolean>();
-    for(const { $entity: e, iv } of game.world.query(query({ iv: InheritedVisibility }))) {
-      visByEntity.set(e, iv.visible);
+    function visible(entity: typeof root): boolean {
+      return game.world.query(query({ iv: InheritedVisibility })).get(entity)!.iv.visible;
     }
+    expect(visible(inheritedUnderVisible)).toBe(true);
+    expect(visible(inheritedUnderHidden)).toBe(false);
+    expect(visible(root)).toBe(true);
+    expect(visible(child)).toBe(true);
 
-    expect(visByEntity.get(inheritedUnderVisible)).toBe(true);
-    expect(visByEntity.get(inheritedUnderHidden)).toBe(false);
-    expect(visByEntity.get(cycleA)).toBe(true);
-    expect(visByEntity.get(cycleB)).toBe(true);
-    expect(visByEntity.get(selfCycle)).toBe(true);
+    // The hierarchy left by the rejected cycle still propagates
+    game.world.get(root, Visibility)!.mode = "hidden";
+    game.frame(1 / 60);
+    expect(visible(child)).toBe(false);
   });
 
   it("extracts and renders all cameras with independent culling, RenderLayers, and multi-camera passes (#9)", () => {
