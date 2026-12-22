@@ -242,6 +242,7 @@ set(PP_HOST_RUNTIME_SOURCES
   src/c_builtin_filters.c
   src/js_bindings_window.c
   src/js_host.c
+  src/allocation_counter.c
   src/js_bindings_transforms.c
   src/event_loop.c
 )

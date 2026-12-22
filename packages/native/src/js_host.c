@@ -71,6 +71,7 @@ void install_host_bindings(JSContext *ctx) {
   install_addons_bindings(ctx, host_obj);
   install_c_modules_bindings(ctx, host_obj);
   install_window_bindings(ctx, host_obj);
+  install_allocation_bindings(ctx, host_obj);
 
   JS_SetPropertyStr(ctx, global, "__partsAndPatternsHost", host_obj);
   JS_FreeValue(ctx, global);
