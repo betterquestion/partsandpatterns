@@ -43,6 +43,7 @@ export const Mesh3D = Component.Struct(
 - When `world.spawn(Mesh3D({ mesh }))` or `world.add(e, Mesh3D({ mesh }))` runs, any missing required components are inserted automatically with their defaults (recursively, with cycle detection).
 - Explicitly supplied components always override `requires` defaults.
 - `requires` factories and `managed` default factories may change the world. If one despawns the entity that is being given its components, `spawn()` or `add()` throws.
+- A `spawn()` that throws leaves no entity behind. An `add()` that throws because of a `requires` factory or an invalid relation (a dead target, or a cycle or self-link in an acyclic relation) leaves the entity as it was, apart from what the factories did themselves. If a `managed` default factory throws, the entity keeps the added components with their given or default values, new `managed` fields without a default yet are `undefined`, and no relation is added.
 - For high-level discoverability (IDE autocomplete), subsystems also export **typed bundle helpers** (e.g., `camera3D({ transform, projection, bloom, colorGrading })`) that return plain component tuples.
 
 ### Relations

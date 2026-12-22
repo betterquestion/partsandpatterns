@@ -321,6 +321,9 @@ export class World {
   //
   // `requires` and `managed` default factories may change the world. Where the entity is stored has
   // to be looked up again after each of them.
+  //
+  // What can be checked is checked before the entity changes. Plain values are written before any
+  // default factory runs, so that one that throws leaves no component unwritten.
   private addInputs(entity: Entity, inputs: readonly Spawnable[]): void {
     const idx = entityIndex(entity);
     let oldArch = this.entityArchetypes[idx] ?? this.emptyArchetype;
@@ -346,6 +349,12 @@ export class World {
         oldArch = this.entityArchetypes[idx]!;
         oldRow = this.entityRows[idx]!;
         if(oldArch !== this.emptyArchetype) dropPresent(resolution, explicitCount, oldArch);
+      }
+
+      // Links made by this call all start at the entity, so they cannot close a cycle for each other.
+      for(let i = 0; i < relations.length; i++) {
+        const rel = relations[i]!;
+        this.assertRelationAllowed(entity, rel.relation, rel.target);
       }
 
       const ids = this.transitionIds;
@@ -374,26 +383,41 @@ export class World {
         targetRow = this.placeEntity(entity, oldArch);
       }
 
-      let relocated = false;
-      for(let i = 0; i < defs.length; i++) {
-        const def = defs[i]!;
-        if(relocated && !targetArch.has(def.id)) continue; // removed by a factory
-        if(def.__kind === "struct") {
-          targetArch.writeComponent(def, targetRow, inits[i], this._changeTick);
-          if(def.managedFieldNames.length > 0) {
-            this.writeManagedDefaults(entity, def, inits[i]);
-            targetArch = this.entityArchetypes[idx]!;
-            targetRow = this.entityRows[idx]!;
-            relocated = true;
+      let hasManaged = false;
+      let at = 0;
+      try {
+        for(; at < defs.length; at++) {
+          const def = defs[at]!;
+          if(def.__kind === "struct") {
+            targetArch.writeComponent(def, targetRow, inits[at], this._changeTick);
+            if(def.managedFieldNames.length > 0) hasManaged = true;
+          } else {
+            targetArch.markChanged(def.id, targetRow, this._changeTick);
           }
-        } else {
-          targetArch.markChanged(def.id, targetRow, this._changeTick);
+        }
+      } catch (err) {
+        // An invalid value. New rows still hold what an earlier entity left there.
+        for(; at < defs.length; at++) {
+          const def = defs[at]!;
+          if(def.__kind === "struct" && !oldArch.has(def.id)) {
+            targetArch.writeComponent(def, targetRow, undefined, this._changeTick);
+          }
+        }
+        throw err;
+      }
+
+      if(hasManaged) {
+        for(let i = 0; i < defs.length; i++) {
+          const def = defs[i]!;
+          if(def.__kind === "struct") this.writeManagedDefaults(entity, def, inits[i]);
         }
       }
 
       for(let i = 0; i < relations.length; i++) {
         const rel = relations[i]!;
-        this.addRelation(entity, rel.relation, rel.target);
+        // Checked above, but a default factory or a listener may have changed the world since.
+        if(hasManaged || i > 0) this.assertRelationAllowed(entity, rel.relation, rel.target);
+        this.linkRelation(entity, rel.relation, rel.target);
       }
     } finally {
       // Emptied, so that no init object outlives the call.
@@ -419,10 +443,11 @@ export class World {
     for(let i = 0; i < def.managedFieldNames.length; i++) {
       const fieldName = def.managedFieldNames[i]!;
       if(init && init[fieldName] !== undefined) continue;
+      if(!this.entityArchetypes[idx]!.has(def.id)) return; // removed by an earlier factory
       const value = (def.schema[fieldName]!.defaultValue as () => unknown)();
       this.assertSurvived(entity);
       const cols = this.entityArchetypes[idx]!.columns.get(def.id);
-      if(!cols) return; // removed by the factory
+      if(!cols) return; // removed by this one
       (cols[fieldName] as unknown[])[this.entityRows[idx]!] = value;
     }
   }
@@ -563,6 +588,11 @@ export class World {
   // --- Relations ---
 
   addRelation(source: Entity, relation: RelationDef, target: Entity): void {
+    this.assertRelationAllowed(source, relation, target);
+    this.linkRelation(source, relation, target);
+  }
+
+  private assertRelationAllowed(source: Entity, relation: RelationDef, target: Entity): void {
     if(!this.alive(source)) {
       throw new Error(`Cannot add relation "${relation.name}" from dead entity ${source}`);
     }
@@ -573,19 +603,8 @@ export class World {
       throw new Error(`Self-referential relation "${relation.name}" on entity ${source} is not allowed`);
     }
 
-    this.relationDefs.set(relation.id, relation);
-    let outMap = this.outgoingRelations.get(relation.id);
-    if(!outMap) {
-      outMap = new Map();
-      this.outgoingRelations.set(relation.id, outMap);
-    }
-    let incMap = this.incomingRelations.get(relation.id);
-    if(!incMap) {
-      incMap = new Map();
-      this.incomingRelations.set(relation.id, incMap);
-    }
-
-    if(relation.acyclic) {
+    const outMap = relation.acyclic ? this.outgoingRelations.get(relation.id) : undefined;
+    if(outMap) {
       // Cycle detection: check if `source` is reachable from `target`
       const stack: Entity[] = [target];
       const visited = new Set<Entity>();
@@ -602,6 +621,21 @@ export class World {
           stack.push(next);
         }
       }
+    }
+  }
+
+  /** Adds a relation that assertRelationAllowed() accepts. */
+  private linkRelation(source: Entity, relation: RelationDef, target: Entity): void {
+    this.relationDefs.set(relation.id, relation);
+    let outMap = this.outgoingRelations.get(relation.id);
+    if(!outMap) {
+      outMap = new Map();
+      this.outgoingRelations.set(relation.id, outMap);
+    }
+    let incMap = this.incomingRelations.get(relation.id);
+    if(!incMap) {
+      incMap = new Map();
+      this.incomingRelations.set(relation.id, incMap);
     }
 
     let targets = outMap.get(source);
