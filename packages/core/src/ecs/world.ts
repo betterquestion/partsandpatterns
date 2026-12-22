@@ -369,37 +369,42 @@ export class World {
     if(!this.alive(entity)) return false;
 
     // Collect cascade targets before removing this entity
-    const toCascade: Entity[] = [];
-    for(const [relId, incMap] of this.incomingRelations) {
-      const sources = incMap.get(entity);
-      if(!sources || sources.size === 0) continue;
-      const relDef = this.relationDefs.get(relId)!;
-      const outMap = this.outgoingRelations.get(relId)!;
-      for(const src of sources) {
-        const removed = outMap.get(src)?.delete(entity) ?? false;
-        if(outMap.get(src)?.size === 0) outMap.delete(src);
-        if(relDef.onTargetDespawn === "cascade") {
-          toCascade.push(src);
-        } else if(removed) {
-          this.notifyRelationChange(relId, src, entity, "remove");
+    let toCascade: Entity[] | undefined;
+    // Looked at first, because iterating even an empty map allocates.
+    if(this.incomingRelations.size > 0) {
+      for(const [relId, incMap] of this.incomingRelations) {
+        const sources = incMap.get(entity);
+        if(!sources || sources.size === 0) continue;
+        const relDef = this.relationDefs.get(relId)!;
+        const outMap = this.outgoingRelations.get(relId)!;
+        for(const src of sources) {
+          const removed = outMap.get(src)?.delete(entity) ?? false;
+          if(outMap.get(src)?.size === 0) outMap.delete(src);
+          if(relDef.onTargetDespawn === "cascade") {
+            (toCascade ??= []).push(src);
+          } else if(removed) {
+            this.notifyRelationChange(relId, src, entity, "remove");
+          }
         }
+        incMap.delete(entity);
       }
-      incMap.delete(entity);
     }
 
     // Remove outgoing relations from this entity
-    for(const [relId, outMap] of this.outgoingRelations) {
-      const targets = outMap.get(entity);
-      if(!targets) continue;
-      const incMap = this.incomingRelations.get(relId)!;
-      for(const target of targets) {
-        const incSet = incMap.get(target);
-        if(incSet) {
-          incSet.delete(entity);
-          if(incSet.size === 0) incMap.delete(target);
+    if(this.outgoingRelations.size > 0) {
+      for(const [relId, outMap] of this.outgoingRelations) {
+        const targets = outMap.get(entity);
+        if(!targets) continue;
+        const incMap = this.incomingRelations.get(relId)!;
+        for(const target of targets) {
+          const incSet = incMap.get(target);
+          if(incSet) {
+            incSet.delete(entity);
+            if(incSet.size === 0) incMap.delete(target);
+          }
         }
+        outMap.delete(entity);
       }
-      outMap.delete(entity);
     }
 
     const idx = entityIndex(entity);
@@ -417,8 +422,10 @@ export class World {
     this.freeList.push(idx);
     this._entityCount--;
 
-    for(const child of toCascade) {
-      this.despawn(child);
+    if(toCascade) {
+      for(const child of toCascade) {
+        this.despawn(child);
+      }
     }
 
     return true;

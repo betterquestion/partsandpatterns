@@ -4,6 +4,11 @@ import { allocateColumn, copyFieldRow, growColumn, writeFieldValue, type ColumnS
 
 const INITIAL_CAPACITY = 16;
 
+interface StructColumns {
+  readonly def: StructComponentDef,
+  readonly cols: Record<string, ColumnStorage>
+}
+
 export class Archetype {
   readonly key: string;
   readonly componentIds: readonly number[];
@@ -18,6 +23,10 @@ export class Archetype {
   readonly columns = new Map<number, Record<string, ColumnStorage>>();
   readonly changedTicks = new Map<number, Uint32Array>();
 
+  // The entries of the two maps as arrays, which can be walked without allocating an iterator.
+  private readonly structColumns: StructColumns[] = [];
+  private readonly tickColumns: Uint32Array[] = []; // parallel to componentIds
+
   constructor(key: string, defs: readonly AnyComponentDef[]) {
     this.key = key;
     const sorted = [...defs].sort((a, b) => a.id - b.id);
@@ -26,13 +35,16 @@ export class Archetype {
     const compMap = new Map<number, AnyComponentDef>();
     for(const def of sorted) {
       compMap.set(def.id, def);
-      this.changedTicks.set(def.id, new Uint32Array(INITIAL_CAPACITY));
+      const ticks = new Uint32Array(INITIAL_CAPACITY);
+      this.changedTicks.set(def.id, ticks);
+      this.tickColumns.push(ticks);
       if(def.__kind === "struct") {
         const cols: Record<string, ColumnStorage> = {};
         for(const fieldName of def.fieldNames) {
           cols[fieldName] = allocateColumn(def.schema[fieldName]!, INITIAL_CAPACITY);
         }
         this.columns.set(def.id, cols);
+        this.structColumns.push({ def, cols });
       }
     }
     this.components = compMap;
@@ -52,14 +64,14 @@ export class Archetype {
     newEntities.set(this.entities);
     this.entities = newEntities;
 
-    for(const [compId, ticks] of this.changedTicks) {
+    for(let i = 0; i < this.tickColumns.length; i++) {
       const nextTicks = new Uint32Array(newCap);
-      nextTicks.set(ticks);
-      this.changedTicks.set(compId, nextTicks);
+      nextTicks.set(this.tickColumns[i]!);
+      this.tickColumns[i] = nextTicks;
+      this.changedTicks.set(this.componentIds[i]!, nextTicks);
     }
 
-    for(const [compId, cols] of this.columns) {
-      const def = this.components.get(compId) as StructComponentDef;
+    for(const { def, cols } of this.structColumns) {
       for(const fieldName of def.fieldNames) {
         cols[fieldName] = growColumn(def.schema[fieldName]!, cols[fieldName]!, newCap);
       }
@@ -72,8 +84,9 @@ export class Archetype {
     const row = this.count;
     this.ensureCapacity(row + 1);
     this.entities[row] = entity;
-    for(const ticks of this.changedTicks.values()) {
-      ticks[row] = tick;
+    const tickColumns = this.tickColumns;
+    for(let i = 0; i < tickColumns.length; i++) {
+      tickColumns[i]![row] = tick;
     }
     this.count = row + 1;
     this.rowRevision++;
@@ -82,7 +95,10 @@ export class Archetype {
 
   writeComponent(def: StructComponentDef, row: number, init: Record<string, unknown> | undefined, tick: number): void {
     const cols = this.columns.get(def.id)!;
-    for(const fieldName of def.fieldNames) {
+    const fieldNames = def.fieldNames;
+    for(let i = 0; i < fieldNames.length; i++) {
+      const fieldName = fieldNames[i]!;
+      // The column is read for each field, since a default factory may grow this archetype.
       writeFieldValue(def.schema[fieldName]!, cols[fieldName]!, row, init ? init[fieldName] : undefined);
     }
     this.changedTicks.get(def.id)![row] = tick;
@@ -94,22 +110,21 @@ export class Archetype {
   }
 
   copyRowTo(srcRow: number, dst: Archetype, dstRow: number): void {
-    for(const [compId, srcCols] of this.columns) {
-      const dstCols = dst.columns.get(compId);
+    const structColumns = this.structColumns;
+    for(let i = 0; i < structColumns.length; i++) {
+      const { def, cols } = structColumns[i]!;
+      const dstCols = dst.columns.get(def.id);
       if(!dstCols) continue;
-      const def = this.components.get(compId) as StructComponentDef;
-      for(const fieldName of def.fieldNames) {
-        copyFieldRow(def.schema[fieldName]!, srcCols[fieldName]!, srcRow, dstCols[fieldName]!, dstRow);
+      const fieldNames = def.fieldNames;
+      for(let f = 0; f < fieldNames.length; f++) {
+        const fieldName = fieldNames[f]!;
+        copyFieldRow(def.schema[fieldName]!, cols[fieldName]!, srcRow, dstCols[fieldName]!, dstRow);
       }
-      const srcTicks = this.changedTicks.get(compId)!;
-      const dstTicks = dst.changedTicks.get(compId)!;
-      dstTicks[dstRow] = srcTicks[srcRow]!;
     }
-    // Preserve tag changed ticks too
-    for(const [compId, srcTicks] of this.changedTicks) {
-      if(this.columns.has(compId)) continue;
-      const dstTicks = dst.changedTicks.get(compId);
-      if(dstTicks) dstTicks[dstRow] = srcTicks[srcRow]!;
+    const tickColumns = this.tickColumns;
+    for(let i = 0; i < tickColumns.length; i++) {
+      const dstTicks = dst.changedTicks.get(this.componentIds[i]!);
+      if(dstTicks) dstTicks[dstRow] = tickColumns[i]![srcRow]!;
     }
   }
 
@@ -118,11 +133,14 @@ export class Archetype {
     const last = this.count - 1;
     this.count = last;
     this.rowRevision++;
+    const structColumns = this.structColumns;
     if(row === last) {
       // Clear managed references to avoid retaining GC objects
-      for(const [compId, cols] of this.columns) {
-        const def = this.components.get(compId) as StructComponentDef;
-        for(const fieldName of def.fieldNames) {
+      for(let i = 0; i < structColumns.length; i++) {
+        const { def, cols } = structColumns[i]!;
+        const fieldNames = def.fieldNames;
+        for(let f = 0; f < fieldNames.length; f++) {
+          const fieldName = fieldNames[f]!;
           if(def.schema[fieldName]!.kind === "managed") {
             (cols[fieldName] as unknown[])[last] = undefined;
           }
@@ -134,13 +152,17 @@ export class Archetype {
     const movedEntity = this.entities[last] as Entity;
     this.entities[row] = movedEntity;
 
-    for(const ticks of this.changedTicks.values()) {
+    const tickColumns = this.tickColumns;
+    for(let i = 0; i < tickColumns.length; i++) {
+      const ticks = tickColumns[i]!;
       ticks[row] = ticks[last]!;
     }
 
-    for(const [compId, cols] of this.columns) {
-      const def = this.components.get(compId) as StructComponentDef;
-      for(const fieldName of def.fieldNames) {
+    for(let i = 0; i < structColumns.length; i++) {
+      const { def, cols } = structColumns[i]!;
+      const fieldNames = def.fieldNames;
+      for(let f = 0; f < fieldNames.length; f++) {
+        const fieldName = fieldNames[f]!;
         const field = def.schema[fieldName]!;
         copyFieldRow(field, cols[fieldName]!, last, cols[fieldName]!, row);
         if(field.kind === "managed") {
