@@ -1,15 +1,26 @@
 import { describe, expect, it } from "bun:test";
 import {
+  bool,
   changed,
+  color,
   Component,
+  entityRef,
   f32,
+  handle,
+  i32,
   managed,
+  mat4,
   mut,
   optional,
+  quat,
   query,
+  u32,
+  vec2,
   vec3,
+  vec4,
   World,
-  type AnyComponentDef
+  type AnyComponentDef,
+  type Entity
 } from "../src/ecs/index.ts";
 import { lessThan } from "../src/math/index.ts";
 
@@ -55,6 +66,39 @@ describe("Query.chunks()", () => {
     // Views of the live buffers, not copies.
     arch.columns.get(Value.id)!.n![1] = 42;
     expect(plain!.columns.value.n[1]).toBe(42);
+  });
+
+  it("views every column type over the archetype's own buffer", () => {
+    const Kinds = Component.Struct("ChunksKinds", {
+      f: f32(1),
+      u: u32(2),
+      i: i32(-3),
+      h: handle(),
+      flag: bool(true),
+      e: entityRef(),
+      v2: vec2(1, 2),
+      v4: vec4(),
+      q: quat(),
+      c: color(1, 1, 1, 1),
+      m: mat4()
+    });
+    const world = new World();
+    world.spawn(Kinds());
+    world.spawn(Kinds());
+    const arch = archetypeWith(world, Kinds);
+    const [chunk] = [...world.query(query({ kinds: Kinds })).chunks()];
+    const columns = chunk!.columns.kinds as unknown as Record<string, Float32Array>;
+    for(const fieldName of Kinds.fieldNames) {
+      const column = columns[fieldName]!;
+      const backing = arch.columns.get(Kinds.id)![fieldName] as Float32Array;
+      expect(column.constructor).toBe(backing.constructor);
+      expect(column.buffer).toBe(backing.buffer);
+      expect(column.byteOffset).toBe(backing.byteOffset);
+      expect(column.length).toBe(2 * Kinds.schema[fieldName as keyof typeof Kinds.schema].stride);
+      expect([...column]).toEqual([...backing.subarray(0, column.length)]);
+    }
+    expect(chunk!.entities.constructor).toBe(Float64Array);
+    expect(chunk!.entities.buffer).toBe(arch.entities.buffer);
   });
 
   it("marks the live rows of mutable columns on every scan with the current tick", () => {
@@ -270,5 +314,101 @@ describe("Query.chunks()", () => {
     expect(() => filtered.chunks()).toThrow("does not support row-level filters such as changed(...)");
     const view = world.query(query({ extra: Extra })).where(({ extra }) => lessThan(extra.n, 1));
     expect(() => (view as unknown as typeof filtered).chunks()).toThrow("not available on a where() view");
+  });
+});
+
+describe("Query.chunks() reuse", () => {
+  function scan() {
+    const world = new World();
+    const entities = spawnValues(world, 3);
+    spawnValues(world, 2, Flag);
+    const source = world.query(query({ value: mut(Value) }));
+    function chunks() {
+      return [...source.chunks()];
+    }
+    return { world, entities, source, chunks, arch: archetypeWith(world, Value) };
+  }
+
+  it("yields the same chunk while its archetype is unchanged", () => {
+    const { world, chunks } = scan();
+    const [first, second] = chunks();
+    // Another archetype, and writes, leave the chunks alone.
+    world.spawn(Value(), Mark);
+    first!.columns.value.n[0] = 5;
+    const again = chunks();
+    expect(again[0]).toBe(first!);
+    expect(again[1]).toBe(second!);
+    expect(again.length).toBe(3);
+  });
+
+  it("builds a new chunk when the count changes, for that archetype only", () => {
+    const { world, chunks } = scan();
+    const [first, second] = chunks();
+    world.spawn(Value({ n: 9 }));
+    const [grown, same] = chunks();
+    expect(grown).not.toBe(first!);
+    expect(same).toBe(second!);
+    expect(grown!.count).toBe(4);
+    expect([...grown!.columns.value.n]).toEqual([0, 1, 2, 9]);
+  });
+
+  it("builds views of the new buffers when an archetype grows", () => {
+    const { world, chunks, arch } = scan();
+    const [first] = chunks();
+    const capacity = arch.capacity;
+    const added = spawnValues(world, capacity);
+    for(const entity of added) world.despawn(entity);
+    // The same count as before, in new buffers.
+    expect(arch.count).toBe(first!.count);
+    const [grown] = chunks();
+    expect(grown).not.toBe(first!);
+    expect(grown!.entities.buffer).toBe(arch.entities.buffer);
+    expect(grown!.columns.value.n.buffer).toBe((arch.columns.get(Value.id)!.n as Float32Array).buffer);
+    expect(grown!.columns.value.label).toBe(arch.columns.get(Value.id)!.label as string[]);
+  });
+
+  it("shows current rows after a swap-remove that keeps the count", () => {
+    const { world, entities, chunks } = scan();
+    const [first] = chunks();
+    world.despawn(entities[0]!);
+    const added = world.spawn(Value({ n: 7 }));
+    const [after] = chunks();
+    expect(after!.count).toBe(3);
+    expect([...after!.entities]).toEqual([entities[2]!, entities[1]!, added]);
+    expect([...after!.columns.value.n]).toEqual([2, 1, 7]);
+    expect(after).toBe(first!);
+  });
+
+  it("skips an emptied archetype and shows the respawned rows", () => {
+    const { world, entities, chunks } = scan();
+    const [first] = chunks();
+    function despawnAll(list: readonly Entity[]) {
+      for(const entity of list) world.despawn(entity);
+    }
+    despawnAll(entities);
+    expect(chunks().map(chunk => chunk.count)).toEqual([2]);
+    // As many rows as before, so the chunk still fits.
+    const respawned = spawnValues(world, 3);
+    const [same] = chunks();
+    expect(same).toBe(first!);
+    expect([...same!.entities]).toEqual(respawned);
+    despawnAll(respawned);
+    const fewer = spawnValues(world, 2);
+    const [smaller] = chunks();
+    expect([...smaller!.entities]).toEqual(fewer);
+    expect(first!.count).toBe(3);
+  });
+
+  it("does not reuse a chunk whose count was overwritten", () => {
+    const { chunks } = scan();
+    const [first] = chunks();
+    (first as { count: number }).count = 0;
+    expect(chunks()[0]!.count).toBe(3);
+  });
+
+  it("keeps each query's chunks to itself", () => {
+    const { world, chunks } = scan();
+    const other = [...world.query(query({ value: Value })).chunks()];
+    expect(chunks()[0]).not.toBe(other[0]!);
   });
 });

@@ -325,8 +325,8 @@ export type QueryChunkColumns<S extends QueryShape = QueryShape> = {
 /**
  * Borrowed SoA view over a single archetype's live rows.
  *
- * - `TypedArray` columns are zero-copy `.subarray(0, count * field.stride)` views
- *   of the archetype's backing buffers, so only live rows are exposed.
+ * - `TypedArray` columns are zero-copy views of the first `count * field.stride`
+ *   elements of the archetype's backing buffers, so only live rows are exposed.
  * - `managed` columns expose the archetype's backing JS array directly (zero-copy;
  *   no subarray allocation). Its `.length` equals the archetype's capacity, so
  *   callers must only index rows `[0, count)`.
@@ -689,6 +689,71 @@ class ColumnFilters {
   }
 }
 
+/** What `chunks()` needs of a struct term, looked up once per query. */
+interface ChunkTerm {
+  readonly key: string,
+  /** Null for a tag, which has no columns. */
+  readonly compId: number | null,
+  readonly fieldNames: readonly string[],
+  readonly strides: readonly number[]
+}
+
+interface ChunkPlan<S extends QueryShape> {
+  readonly terms: readonly ChunkTerm[],
+  /** Components whose live rows are marked changed when a chunk is yielded. */
+  readonly writeIds: readonly number[],
+  /**
+   * The chunk last built for each archetype. The key is `arch.entities`, which the archetype
+   * replaces together with its columns when it grows. Dropping it then frees the chunk, and with
+   * it the outgrown buffers that the chunk views.
+   */
+  readonly cache: WeakMap<Float64Array, QueryChunk<S>>
+}
+
+function createChunkPlan<S extends QueryShape>(parsedTerms: readonly ParsedTerm[]): ChunkPlan<S> {
+  const terms: ChunkTerm[] = [];
+  const writeIds: number[] = [];
+  for(const { key, def, mutable } of parsedTerms) {
+    if(def.__kind !== "struct") {
+      terms.push({ key, compId: null, fieldNames: [], strides: [] });
+      continue;
+    }
+    const strides = def.fieldNames.map(name => def.schema[name]!.stride);
+    terms.push({ key, compId: def.id, fieldNames: def.fieldNames, strides });
+    if(mutable) writeIds.push(def.id);
+  }
+  return { terms, writeIds, cache: new WeakMap() };
+}
+
+// A rebuild of every chunk has to stay cheap. Indexed loops and views constructed over the
+// buffer take markedly less time in QuickJS than iterators and subarray().
+function buildChunk<S extends QueryShape>(arch: Archetype, terms: readonly ChunkTerm[], count: number): QueryChunk<S> {
+  const columns: Record<string, Record<string, ColumnStorage> | undefined> = {};
+  for(let t = 0; t < terms.length; t++) {
+    const { key, compId, fieldNames, strides } = terms[t]!;
+    const rawCols = compId === null ? undefined : arch.columns.get(compId);
+    if(rawCols === undefined) {
+      columns[key] = undefined;
+      continue;
+    }
+    const liveCols: Record<string, ColumnStorage> = {};
+    for(let f = 0; f < fieldNames.length; f++) {
+      const fieldName = fieldNames[f]!;
+      const col = rawCols[fieldName]!;
+      liveCols[fieldName] = Array.isArray(col)
+        ? col
+        : new (col.constructor as Float32ArrayConstructor)(col.buffer, col.byteOffset, count * strides[f]!);
+    }
+    columns[key] = liveCols;
+  }
+  const entities = arch.entities;
+  return {
+    count,
+    entities: new Float64Array(entities.buffer, entities.byteOffset, count) as ChunkEntities,
+    columns: columns as QueryChunkColumns<S>
+  };
+}
+
 function conditionResultError(result: unknown): Error {
   return new Error(`Query condition must return a boolean, got ${result === null ? "null" : typeof result}`);
 }
@@ -757,6 +822,7 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
   private readonly conditionPool: Array<CursorFrame<S>> = [];
   private readonlyTerms?: readonly ParsedTerm[];
   private filterColumns?: FilterColumnTable;
+  private chunkPlan?: ChunkPlan<S>;
   /** The query a `where()` view was made from, otherwise this query. */
   private readonly root: Query<S>;
   private readonly columnFilters: ColumnFilters | undefined;
@@ -1230,9 +1296,9 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
    * Yield borrowed SoA column chunks for each matching non-empty archetype.
    *
    * Live-row slicing:
-   * - `TypedArray` columns are zero-copy `.subarray(0, chunk.count * field.stride)`
-   *   views of the archetype's backing buffers, never exposing uninitialized
-   *   capacity past `chunk.count`.
+   * - `TypedArray` columns are zero-copy views of the first
+   *   `chunk.count * field.stride` elements of the archetype's backing buffers,
+   *   never exposing uninitialized capacity past `chunk.count`.
    * - `managed` columns expose the archetype's backing array directly (zero-copy;
    *   JS arrays lack `.subarray`), so `.length` equals archetype capacity and
    *   callers must only index rows `[0, chunk.count)`.
@@ -1242,6 +1308,11 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
    *   `mut(...)` component column as changed at `world.changeTick`.
    * - Read-only columns are not marked changed.
    * - Unyielded chunks are not marked until yielded.
+   * - Every scan marks, including one that yields a chunk yielded before.
+   *
+   * Reuse:
+   * - Until an archetype's count changes or it grows, later calls yield the same chunk object
+   *   for it. A chunk is never changed after it is yielded, so do not assign to it either.
    *
    * Borrowing lifetime:
    * - Returned views borrow the archetype's live backing storage and remain
@@ -1257,35 +1328,23 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
       throw new Error("Query.chunks() does not support row-level filters such as changed(...). Iterate the Query directly instead.");
     }
     const archetypes = this.getMatchingArchetypes();
-    const parsedTerms = this.descriptor.parsedTerms;
+    const { terms, writeIds, cache } = this.chunkPlan ??= createChunkPlan<S>(this.descriptor.parsedTerms);
     const world = this.world;
     return (function* () {
       for(let a = 0; a < archetypes.length; a++) {
         const arch = archetypes[a]!;
         const count = arch.count;
         if(count === 0) continue;
-        const columns: Record<string, Record<string, ColumnStorage> | undefined> = {};
-        for(const term of parsedTerms) {
-          if(term.def.__kind === "struct" && arch.has(term.def.id)) {
-            // Raw column writes bypass cursor setters. Mark only the live rows we lend out.
-            if(term.mutable) arch.changedTicks.get(term.def.id)!.fill(world.changeTick, 0, count);
-            const rawCols = arch.columns.get(term.def.id)!;
-            const liveCols: Record<string, ColumnStorage> = {};
-            for(const fieldName of term.def.fieldNames) {
-              const field = term.def.schema[fieldName]!;
-              const col = rawCols[fieldName]!;
-              liveCols[fieldName] = Array.isArray(col) ? col : col.subarray(0, count * field.stride);
-            }
-            columns[term.key] = liveCols;
-          } else {
-            columns[term.key] = undefined;
-          }
+        // Raw column writes bypass cursor setters. Mark only the live rows we lend out.
+        for(let i = 0; i < writeIds.length; i++) {
+          arch.changedTicks.get(writeIds[i]!)?.fill(world.changeTick, 0, count);
         }
-        yield {
-          count,
-          entities: arch.entities.subarray(0, count) as ChunkEntities,
-          columns: columns as QueryChunkColumns<S>
-        };
+        let chunk = cache.get(arch.entities);
+        if(chunk === undefined || chunk.count !== count) {
+          chunk = buildChunk<S>(arch, terms, count);
+          cache.set(arch.entities, chunk);
+        }
+        yield chunk;
       }
     })();
   }
