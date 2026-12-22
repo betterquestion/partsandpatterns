@@ -381,6 +381,10 @@ static bool read_column_uint(
 ) {
   JSValue val = JS_GetProperty(ctx, column, atom);
   if (JS_IsException(val)) return false;
+  if (JS_VALUE_GET_TAG(val) == JS_TAG_INT && JS_VALUE_GET_INT(val) >= (int32_t)min_val) {
+    *out = (uint32_t)JS_VALUE_GET_INT(val);
+    return true;
+  }
   if (!JS_IsNumber(val)) {
     JS_FreeValue(ctx, val);
     JS_ThrowTypeError(ctx, "Expected number for %s of column parameter %u", property, param_index);

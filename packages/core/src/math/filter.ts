@@ -147,8 +147,9 @@ class KernelFilter implements FilterDescriptor {
   readonly columns: ColumnRef[] = [];
   private readonly slots: number[] = [];
   private readonly kernel: FilterKernel;
-  // Column positions hold BoundColumns.
+  // Column positions hold the BoundColumns of `bound`.
   private readonly args: any[];
+  private readonly bound: BoundColumn[] = [];
   private running = false;
 
   constructor(kernel: FilterKernel, args: unknown[]) {
@@ -159,7 +160,9 @@ class KernelFilter implements FilterDescriptor {
       if(isColumnRef(arg)) {
         this.columns.push(arg);
         this.slots.push(i);
-        args[i] = { data: UNBOUND, offset: arg.offset, stride: arg.stride, length: 0 } satisfies BoundColumn;
+        const column: BoundColumn = { data: UNBOUND, offset: arg.offset, stride: arg.stride, length: 0 };
+        this.bound.push(column);
+        args[i] = column;
       } else if(typeof arg !== "number" && typeof arg !== "boolean" && typeof arg !== "bigint") {
         throwIfColumnGroup(arg);
         throw new TypeError(`Filter argument ${i + 1} must be a column reference, number, boolean or bigint.`);
@@ -169,20 +172,24 @@ class KernelFilter implements FilterDescriptor {
 
   apply(selected: Uint32Array, count: number, rowCount: number, resolve: ColumnResolver): number {
     // A kernel written in TypeScript may run this filter again, which must not rebind its columns.
+    // If a kernel throws, `running` stays set and later calls copy: slower, but still correct.
     const running = this.running;
     let args = this.args;
+    let bound = this.bound;
     if(running) {
       args = [...args];
-      for(const slot of this.slots) args[slot] = { ...args[slot] };
+      bound = bound.map(column => ({ ...column }));
+      for(let i = 0; i < bound.length; i++) args[this.slots[i]!] = bound[i];
     }
-    for(let i = 0; i < this.slots.length; i++) {
-      const ref = this.columns[i]!;
-      const view = resolve(ref);
-      if(rowCount > 0 && ref.offset + (rowCount - 1) * ref.stride >= view.length) {
-        const rows = Math.max(0, Math.ceil((view.length - ref.offset) / ref.stride));
-        throw new RangeError(`Column "${ref.name}" has ${rows} rows, expected at least ${rowCount}.`);
+    const columns = this.columns;
+    const lastRow = rowCount - 1;
+    for(let i = 0; i < bound.length; i++) {
+      const column = bound[i]!;
+      const view = resolve(columns[i]!);
+      if(column.offset + lastRow * column.stride >= view.length && rowCount > 0) {
+        const rows = Math.max(0, Math.ceil((view.length - column.offset) / column.stride));
+        throw new RangeError(`Column "${columns[i]!.name}" has ${rows} rows, expected at least ${rowCount}.`);
       }
-      const column = args[this.slots[i]!] as BoundColumn;
       column.data = view;
       column.length = rowCount;
     }
@@ -190,19 +197,16 @@ class KernelFilter implements FilterDescriptor {
     const kernel = this.kernel;
     let kept: number;
     this.running = true;
-    try {
-      switch(args.length) {
-        case 1: kept = kernel(selected, count, args[0]); break;
-        case 2: kept = kernel(selected, count, args[0], args[1]); break;
-        case 3: kept = kernel(selected, count, args[0], args[1], args[2]); break;
-        case 4: kept = kernel(selected, count, args[0], args[1], args[2], args[3]); break;
-        case 5: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4]); break;
-        case 6: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5]); break;
-        default: kept = kernel(selected, count, ...args);
-      }
-    } finally {
-      this.running = running;
+    switch(args.length) {
+      case 1: kept = kernel(selected, count, args[0]); break;
+      case 2: kept = kernel(selected, count, args[0], args[1]); break;
+      case 3: kept = kernel(selected, count, args[0], args[1], args[2]); break;
+      case 4: kept = kernel(selected, count, args[0], args[1], args[2], args[3]); break;
+      case 5: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4]); break;
+      case 6: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5]); break;
+      default: kept = kernel(selected, count, ...args);
     }
+    this.running = running;
     if(!(kept >= 0 && kept <= count)) {
       throw new RangeError(`Filter kernel returned ${kept} for ${count} candidate rows.`);
     }
