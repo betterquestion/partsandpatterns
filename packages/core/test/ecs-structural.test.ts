@@ -84,6 +84,19 @@ describe("spawn input resolution", () => {
     expect(layout(world).map(([name]) => name)).toEqual(["", "InValue+InFlag"]);
   });
 
+  it("leaves an entity without components in the empty archetype", () => {
+    const Rel = Component.Relation("InRel");
+    const world = new World();
+    const target = world.spawn();
+    for(let i = 0; i < 3; i++) {
+      const nothing = world.spawn([], [[]]);
+      const related = world.spawn(Rel(target));
+      expect(world.targets(related, Rel)).toEqual([target]);
+      expect(layout(world)[0]![1].slice(-2)).toEqual([nothing, related]);
+    }
+    expect(world.archetypeCount).toBe(1);
+  });
+
   it("writes components in first-occurrence order, explicit before required", () => {
     const calls: string[] = [];
     function logged(name: string) {
@@ -327,6 +340,49 @@ describe("errors midway", () => {
         expect(entityIndex(next)).toBe(entityIndex(probe));
         expect(entityGeneration(next)).toBe(entityGeneration(probe) + 2);
       }
+    }
+  });
+
+  it("rejects an invalid input without affecting later calls", () => {
+    const A = Component.Tag("BadA");
+    const B = Component.Struct("BadB", { v: f32(0) });
+    const C = Component.Tag("BadC");
+    const world = new World();
+    const invalid = undefined as unknown as TagComponentDef;
+    for(let i = 0; i < 2; i++) {
+      const entity = world.spawn(A, B());
+      const count = world.entityCount;
+      expect(() => world.spawn(A, invalid)).toThrow(TypeError);
+      expect(() => world.spawn([B(), [invalid]])).toThrow(TypeError);
+      expect(world.entityCount).toBe(count);
+      expect(() => world.add(entity, C, invalid)).toThrow(TypeError);
+      expect(world.has(entity, C)).toBe(false);
+      expect(() => world.remove(entity, A, invalid)).toThrow(TypeError);
+      expect([world.has(entity, A), world.has(entity, B)]).toEqual([true, true]);
+
+      world.add(entity, C);
+      expect([world.has(entity, A), world.has(entity, B), world.has(entity, C)]).toEqual([true, true, true]);
+      world.remove(entity, B);
+      expect([world.has(entity, A), world.has(entity, B), world.has(entity, C)]).toEqual([true, false, true]);
+
+      // A combination that was resolved before, straight after a call that failed halfway.
+      world.spawn(A, C);
+      expect(() => world.remove(entity, A, invalid)).toThrow(TypeError);
+      const only = world.spawn(C);
+      expect([world.has(only, A), world.has(only, C)]).toEqual([false, true]);
+    }
+  });
+
+  it("leaves the empty archetype as if a failed spawn had passed through it", () => {
+    const Throws = Component.Struct("BadDefault", { v: managed<number>(() => {
+      throw new Error("boom");
+    }) });
+    const world = new World();
+    const bare = world.spawn();
+    for(let i = 1; i <= 2; i++) {
+      expect(() => world.spawn(Throws())).toThrow("boom");
+      expect(layout(world)).toEqual([["", [bare]], ["BadDefault", []]]);
+      expect(Array.from(world._archetypes(), arch => arch.rowRevision)).toEqual([1 + i * 2, i * 2]);
     }
   });
 

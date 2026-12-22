@@ -4,6 +4,25 @@ import { allocateColumn, copyFieldRow, growColumn, writeFieldValue, type ColumnS
 
 const INITIAL_CAPACITY = 16;
 
+/**
+ * A node in the cache of where entities move when components are added or removed. The path from
+ * an archetype's root lists the ids of those components in ascending order.
+ */
+export class Transition {
+  /** Unset until an entity has made this move, so that no archetype is created early. */
+  target: Archetype | undefined = undefined;
+  private next: Map<number, Transition> | undefined = undefined;
+
+  step(componentId: number): Transition {
+    let node = this.next?.get(componentId);
+    if(!node) {
+      node = new Transition();
+      (this.next ??= new Map()).set(componentId, node);
+    }
+    return node;
+  }
+}
+
 interface StructColumns {
   readonly def: StructComponentDef,
   readonly cols: Record<string, ColumnStorage>
@@ -22,6 +41,9 @@ export class Archetype {
 
   readonly columns = new Map<number, Record<string, ColumnStorage>>();
   readonly changedTicks = new Map<number, Uint32Array>();
+
+  readonly added = new Transition();
+  readonly removed = new Transition();
 
   // The entries of the two maps as arrays, which can be walked without allocating an iterator.
   private readonly structColumns: StructColumns[] = [];

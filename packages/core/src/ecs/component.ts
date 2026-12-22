@@ -98,18 +98,6 @@ export type ComponentInput =
 export type Spawnable = ComponentInput | readonly Spawnable[];
 export type ComponentBundle = readonly Spawnable[];
 
-export function flattenSpawnables(items: readonly Spawnable[], out: ComponentInput[] = []): ComponentInput[] {
-  for(let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    if(Array.isArray(item)) {
-      flattenSpawnables(item, out);
-    } else {
-      out.push(item as ComponentInput);
-    }
-  }
-  return out;
-}
-
 export type ViewOf<C> =
   C extends StructComponentDef<infer S>
     ? ComponentView<S> & (C extends { mutableViewMethods: infer M } ? M : unknown)
