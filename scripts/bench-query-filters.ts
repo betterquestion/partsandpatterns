@@ -1,6 +1,7 @@
-// Before/after benchmark for runtime-value filters on resolved queries (issue #148).
+// Benchmark for runtime-value conditions on resolved queries (issue #148): find() and
+// count(condition) against the equivalent loops.
 // Usage: bun scripts/bench-query-filters.ts [--json <path>]
-// Runs with or without Query.where(); the where variants are skipped when it is absent.
+// Runs with or without Query.find(); the find and count(condition) variants are skipped when it is absent.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,8 +18,11 @@ interface VariantResult {
 }
 
 interface ScenarioResult {
-  readonly density: string,
+  readonly operation: "find" | "count",
+  readonly scenario: string,
   readonly archetypes: number,
+  readonly checked: number,
+  readonly callsPerSample: number,
   readonly variants: readonly VariantResult[]
 }
 
@@ -26,7 +30,7 @@ interface BenchOutput {
   readonly entities: number,
   readonly rounds: number,
   readonly warmup: number,
-  readonly hasWhere: boolean,
+  readonly hasFind: boolean,
   readonly scenarios: readonly ScenarioResult[],
   readonly mismatches: readonly string[]
 }
@@ -38,15 +42,24 @@ import { getNativeHostGlobal } from "partsandpatterns/platform";
 
 const ENTITY_COUNT = 25000;
 const WARMUP = 2;
-const ROUNDS = 21;
+const ROUNDS = 13;
 const RADIUS = 50;
 const ARCHETYPE_COUNTS = [1, 32, 256];
-// Independent pass probability of each condition. The match rate is their product.
+// Independent pass probability of each count() condition. The match rate is their product.
 // The empty case rejects everything at the last condition, so all three still run.
 const DENSITIES = [
   { name: "dense", inCircle: 0.966, lowHealth: 0.966, factionLimit: 97 },
   { name: "sparse", inCircle: 0.215, lowHealth: 0.215, factionLimit: 22 },
   { name: "empty", inCircle: 0.5, lowHealth: 0.25, factionLimit: 0 }
+];
+// For find(), every entity is rejected at the last condition except one planted match, so
+// canAttack is called once per entity checked. A search that ends at once is too short to
+// time alone, so it is repeated within each sample.
+const FIND_DATA = { inCircle: 1, lowHealth: 1, factionLimit: 0 };
+const FIND_CASES = [
+  { name: "start", position: 0, repeats: 2000 },
+  { name: "middle", position: ENTITY_COUNT / 2, repeats: 1 },
+  { name: "none", position: -1, repeats: 1 }
 ];
 
 const Position = Component.Struct("Position", { x: f32(0), y: f32(0) });
@@ -75,13 +88,52 @@ let canAttack = canAttackPlain;
 
 let matches = 0;
 let checksum = 0;
-let viewCount = -1;
-let countViews = false;
+let repeats = 1;
 
-const variants = {
+const findVariants = {
   loop(enemies) {
     let count = 0;
     let sum = 0;
+    const radiusSq = RADIUS * RADIUS;
+    for(let n = 0; n < repeats; n++) {
+      for(const row of enemies) {
+        const dx = row.position.x - center.x;
+        const dy = row.position.y - center.y;
+        if(dx * dx + dy * dy > radiusSq) continue;
+        if(!(row.health.value < 25)) continue;
+        if(!canAttack(row.faction.id)) continue;
+        count++;
+        sum += row.$entity;
+        break;
+      }
+    }
+    matches = count / repeats;
+    checksum = sum / repeats;
+  },
+  find(enemies) {
+    let count = 0;
+    let sum = 0;
+    const radiusSq = RADIUS * RADIUS;
+    for(let n = 0; n < repeats; n++) {
+      const target = enemies.find(row => {
+        const dx = row.position.x - center.x;
+        const dy = row.position.y - center.y;
+        return dx * dx + dy * dy <= radiusSq && row.health.value < 25 && canAttack(row.faction.id);
+      });
+      if(target) {
+        count++;
+        sum += target.$entity;
+      }
+    }
+    matches = count / repeats;
+    checksum = sum / repeats;
+  }
+};
+
+// count() has no row to sum, so its checksum is the count itself.
+const countVariants = {
+  loop(enemies) {
+    let count = 0;
     const radiusSq = RADIUS * RADIUS;
     for(const row of enemies) {
       const dx = row.position.x - center.x;
@@ -90,67 +142,25 @@ const variants = {
       if(!(row.health.value < 25)) continue;
       if(!canAttack(row.faction.id)) continue;
       count++;
-      sum += row.$entity;
     }
-    matches = count;
-    checksum = sum;
+    matches = checksum = count;
   },
-  where(enemies) {
-    let count = 0;
-    let sum = 0;
+  count(enemies) {
     const radiusSq = RADIUS * RADIUS;
-    const targets = enemies.where(
-      row => {
-        const dx = row.position.x - center.x;
-        const dy = row.position.y - center.y;
-        return dx * dx + dy * dy <= radiusSq;
-      },
-      row => row.health.value < 25,
-      row => canAttack(row.faction.id)
-    );
-    for(const row of targets) {
-      count++;
-      sum += row.$entity;
-    }
-    matches = count;
-    checksum = sum;
-    if(countViews) {
-      const before = calls;
-      viewCount = targets.count();
-      calls = before;
-    }
-  },
-  where_combined(enemies) {
-    let count = 0;
-    let sum = 0;
-    const radiusSq = RADIUS * RADIUS;
-    const targets = enemies.where(row => {
+    matches = checksum = enemies.count(row => {
       const dx = row.position.x - center.x;
       const dy = row.position.y - center.y;
       return dx * dx + dy * dy <= radiusSq && row.health.value < 25 && canAttack(row.faction.id);
     });
-    for(const row of targets) {
-      count++;
-      sum += row.$entity;
-    }
-    matches = count;
-    checksum = sum;
-    if(countViews) {
-      const before = calls;
-      viewCount = targets.count();
-      calls = before;
-    }
   },
-  chunks_js(enemies) {
+  chunks(enemies) {
     let count = 0;
-    let sum = 0;
     const radiusSq = RADIUS * RADIUS;
     for(const chunk of enemies.chunks()) {
       const x = chunk.columns.position.x;
       const y = chunk.columns.position.y;
       const health = chunk.columns.health.value;
       const faction = chunk.columns.faction.id;
-      const entities = chunk.entities;
       for(let i = 0; i < chunk.count; i++) {
         const dx = x[i] - center.x;
         const dy = y[i] - center.y;
@@ -158,11 +168,9 @@ const variants = {
         if(!(health[i] < 25)) continue;
         if(!canAttack(faction[i])) continue;
         count++;
-        sum += entities[i];
       }
     }
-    matches = count;
-    checksum = sum;
+    matches = checksum = count;
   }
 };
 
@@ -191,10 +199,14 @@ function spawn(world, archetypes) {
   }
 }
 
+function writableQuery(world) {
+  return world.query(query({ position: mut(Position), health: mut(Health), faction: mut(Faction) }));
+}
+
 // Rewrites the column data in place for one density.
 function fill(world, density) {
   const random = createRandom(148);
-  const writable = world.query(query({ position: mut(Position), health: mut(Health), faction: mut(Faction) }));
+  const writable = writableQuery(world);
   for(const chunk of writable.chunks()) {
     const x = chunk.columns.position.x;
     const y = chunk.columns.position.y;
@@ -216,8 +228,17 @@ function fill(world, density) {
   }
 }
 
+// Makes the entity at this position in storage order the only match. Positions below 0 plant nothing.
+function plant(world, position) {
+  let offset = position;
+  for(const chunk of writableQuery(world).chunks()) {
+    if(offset >= 0 && offset < chunk.count) chunk.columns.faction.id[offset] = -1;
+    offset -= chunk.count;
+  }
+}
+
 const mismatches = [];
-let hasWhere = false;
+let hasFind = false;
 
 function createLayout(archetypes) {
   let current = null;
@@ -229,51 +250,42 @@ function createLayout(archetypes) {
   game.addSystem(Update, system({
     enemies: query({ position: Position, health: Health, faction: Faction })
   }, ({ enemies }) => {
-    hasWhere = typeof enemies.where === "function";
+    hasFind = typeof enemies.find === "function";
     if(current === null) return;
-    const run = variants[current];
     const t0 = nowMs();
-    run(enemies);
+    current(enemies);
     elapsed = nowMs() - t0;
     ran = true;
   }));
   game.start();
   game.frame(1 / 60);
 
-  const names = Object.keys(variants).filter(name => hasWhere || !name.startsWith("where"));
-
-  function frame(name) {
-    current = name;
+  function frame(run) {
+    current = run;
     ran = false;
     game.frame(1 / 60);
-    if(!ran) throw new Error(archetypes + " archetypes: variant " + name + " did not complete");
+    if(!ran) throw new Error(archetypes + " archetypes: variant " + run.name + " did not complete");
     return elapsed;
   }
 
-  return { world: game.world, names, frame };
+  return { world: game.world, frame };
 }
 
-function runScenario(layout, density, archetypes) {
-  const { world, names, frame } = layout;
-  factionLimit = density.factionLimit;
-  const label = density.name + "/" + archetypes;
-  fill(world, density);
+// Cross-checks every variant against the loop, then takes interleaved samples.
+function measure(layout, label, variants) {
+  const { frame } = layout;
+  // Without find(), count() also ignores its argument.
+  const names = Object.keys(variants).filter(name => hasFind || (name !== "find" && name !== "count"));
 
   // Verification pass, untimed, with the counting canAttack.
   const verified = {};
   canAttack = canAttackCounting;
-  countViews = true;
   for(const name of names) {
     calls = 0;
-    viewCount = -1;
-    frame(name);
-    verified[name] = { matches, checksum, canAttackCalls: calls };
-    if(name.startsWith("where") && viewCount !== matches) {
-      mismatches.push(label + " " + name + ": count() " + viewCount + " != iterated " + matches);
-    }
+    frame(variants[name]);
+    verified[name] = { matches, checksum, canAttackCalls: calls / repeats };
   }
   canAttack = canAttackPlain;
-  countViews = false;
 
   const expected = verified.loop;
   for(const name of names) {
@@ -290,7 +302,7 @@ function runScenario(layout, density, archetypes) {
     for(let i = 0; i < names.length; i++) {
       // Rotate the order so no variant always follows the same one.
       const name = names[(i + round + WARMUP) % names.length];
-      const elapsed = frame(name);
+      const elapsed = frame(variants[name]);
       if(matches !== expected.matches || checksum !== expected.checksum) {
         mismatches.push(label + " " + name + ": timed round " + round + " disagrees with verification");
       }
@@ -298,38 +310,64 @@ function runScenario(layout, density, archetypes) {
     }
   }
 
-  return {
-    density: density.name,
-    archetypes,
-    variants: names.map(name => {
-      const sorted = [...samples[name]].sort((a, b) => a - b);
-      return {
-        name,
-        minMs: sorted[0],
-        medianMs: sorted[Math.floor(sorted.length / 2)],
-        samplesMs: samples[name],
-        ...verified[name]
-      };
-    })
-  };
+  return names.map(name => {
+    const sorted = [...samples[name]].sort((a, b) => a - b);
+    return {
+      name,
+      minMs: sorted[0],
+      medianMs: sorted[Math.floor(sorted.length / 2)],
+      samplesMs: samples[name],
+      ...verified[name]
+    };
+  });
+}
+
+function runFind(layout, findCase, archetypes) {
+  const { world } = layout;
+  const label = "find " + findCase.name + "/" + archetypes;
+  fill(world, FIND_DATA);
+  plant(world, findCase.position);
+  factionLimit = FIND_DATA.factionLimit;
+  repeats = findCase.repeats;
+
+  const variants = measure(layout, label, findVariants);
+  const checked = findCase.position < 0 ? ENTITY_COUNT : findCase.position + 1;
+  const found = findCase.position < 0 ? 0 : 1;
+  const loop = variants[0];
+  if(loop.matches !== found || loop.canAttackCalls !== checked) {
+    mismatches.push(label + ": expected " + found + " match after " + checked + " checks");
+  }
+  return { operation: "find", scenario: findCase.name, archetypes, checked, callsPerSample: repeats, variants };
+}
+
+function runCount(layout, density, archetypes) {
+  fill(layout.world, density);
+  factionLimit = density.factionLimit;
+  repeats = 1;
+
+  const variants = measure(layout, "count " + density.name + "/" + archetypes, countVariants);
+  return { operation: "count", scenario: density.name, archetypes, checked: ENTITY_COUNT, callsPerSample: 1, variants };
 }
 
 const scenarios = [];
 for(const archetypes of ARCHETYPE_COUNTS) {
   const layout = createLayout(archetypes);
+  for(const findCase of FIND_CASES) {
+    scenarios.push(runFind(layout, findCase, archetypes));
+  }
   for(const density of DENSITIES) {
-    scenarios.push(runScenario(layout, density, archetypes));
+    scenarios.push(runCount(layout, density, archetypes));
   }
 }
-// Report grouped by density.
-const densityOrder = DENSITIES.map(density => density.name);
-scenarios.sort((a, b) => densityOrder.indexOf(a.density) - densityOrder.indexOf(b.density));
+// Report grouped by operation and case.
+const order = [...FIND_CASES.map(c => "find " + c.name), ...DENSITIES.map(d => "count " + d.name)];
+scenarios.sort((a, b) => order.indexOf(a.operation + " " + a.scenario) - order.indexOf(b.operation + " " + b.scenario));
 
 console.log(JSON.stringify({
   entities: ENTITY_COUNT,
   rounds: ROUNDS,
   warmup: WARMUP,
-  hasWhere,
+  hasFind,
   scenarios,
   mismatches
 }));
@@ -364,34 +402,36 @@ try {
   const lines = res.stdout.trim().split("\n");
   const output = JSON.parse(lines[lines.length - 1]!) as BenchOutput;
 
-  console.log("\nQuery Filter Benchmark (Embedded QuickJS):");
+  console.log("\nQuery Condition Benchmark (Embedded QuickJS):");
   console.log(`${output.entities} entities, ${output.rounds} interleaved rounds after ${output.warmup} warmup`);
-  if(!output.hasWhere) console.log("Query.where() is not available: where variants skipped");
+  if(!output.hasFind) console.log("Query.find() is not available: find and count(condition) variants skipped");
+  console.log("ms is per operation; ns/check divides it by the entities the operation checks");
   console.log("Allocation per frame: not reported (the native host exposes no memory counter)");
   const rule = "─".repeat(96);
   console.log(rule);
   console.log(
-    "Scenario".padEnd(14) +
-    "Variant".padEnd(16) +
+    "Scenario".padEnd(20) +
+    "Variant".padEnd(10) +
     "Matches".padStart(9) +
     "canAttack".padStart(11) +
-    "Min ms".padStart(11) +
-    "Med ms".padStart(11) +
-    "ns/entity".padStart(12) +
+    "Min ms".padStart(12) +
+    "Med ms".padStart(12) +
+    "ns/check".padStart(12) +
     "vs loop".padStart(10)
   );
   console.log(rule);
   for(const scenario of output.scenarios) {
     const loop = scenario.variants.find(v => v.name === "loop")!;
     for(const v of scenario.variants) {
+      const medianMs = v.medianMs / scenario.callsPerSample;
       console.log(
-        `${scenario.density}/${scenario.archetypes}`.padEnd(14) +
-        v.name.padEnd(16) +
+        `${scenario.operation} ${scenario.scenario}/${scenario.archetypes}`.padEnd(20) +
+        v.name.padEnd(10) +
         String(v.matches).padStart(9) +
         String(v.canAttackCalls).padStart(11) +
-        v.minMs.toFixed(3).padStart(11) +
-        v.medianMs.toFixed(3).padStart(11) +
-        (v.medianMs * 1e6 / output.entities).toFixed(1).padStart(12) +
+        (v.minMs / scenario.callsPerSample).toFixed(4).padStart(12) +
+        medianMs.toFixed(4).padStart(12) +
+        (medianMs * 1e6 / scenario.checked).toFixed(1).padStart(12) +
         `${(v.medianMs / loop.medianMs).toFixed(2)}x`.padStart(10)
       );
     }
