@@ -12,6 +12,7 @@
     "build:native": "bun --filter @partsandpatterns/native build",
     "build:physics": "bun --filter @partsandpatterns/physics-2d build && bun --filter @partsandpatterns/physics-3d build",
     "pack:linux": "bun scripts/pack-linux.ts",
+    "pack:addon": "bun scripts/pack-addon.ts",
     "codegen:abi": "bun --filter @partsandpatterns/native codegen:abi",
     "example:basic": "bun --cwd examples/basic partsandpatterns",
     "example:solar-system": "bun --cwd examples/solar-system partsandpatterns",
