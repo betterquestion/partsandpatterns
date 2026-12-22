@@ -65,11 +65,16 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
 
     const tmp = mkdtempSync(join(tmpdir(), "partsandpatterns-wgsl-check-"));
     try {
-      const shaders = ["pbr.wgsl", "motion.wgsl", "taa.wgsl", "inspect.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl", "post.wgsl", "easu.wgsl", "rcas.wgsl"];
+      const shaders = ["pbr.wgsl", "sprite.wgsl", "motion.wgsl", "taa.wgsl", "inspect.wgsl", "gizmo.wgsl", "shadow.wgsl", "ui.wgsl", "post.wgsl", "easu.wgsl", "rcas.wgsl"];
       for(const file of shaders) {
         const wgslPath = join(nativeDir, "shaders", file);
-        const fragmentOnly = file === "taa.wgsl" || file === "inspect.wgsl" || file === "easu.wgsl" || file === "rcas.wgsl";
-        for(const entry of fragmentOnly ? ["fs_main"] : ["vs_main", "fs_main"]) {
+        const entries =
+          file === "taa.wgsl" || file === "inspect.wgsl" || file === "easu.wgsl" || file === "rcas.wgsl"
+            ? ["fs_main"]
+            : file === "sprite.wgsl"
+              ? ["vs_main", "fs_main", "vs_hdr", "fs_hdr"]
+              : ["vs_main", "fs_main"];
+        for(const entry of entries) {
           const outPath = join(tmp, `${file}.${entry}.spv`);
           const res = Bun.spawnSync(
             [naga, wgslPath, outPath, "--entry-point", entry, "--keep-coordinate-space"],
@@ -114,5 +119,20 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
     expect(pbr).toContain("textureSample(u_base_tex");
     expect(pbr).toContain("textureSampleCompareLevel(");
     expect(pbr).toContain("uv_min + half_texel");
+
+    const sprite = readFileSync(join(nativeDir, "shaders", "sprite.wgsl"), "utf8");
+    // Swapchain sprite fragment shader must not call pow(); linear-to-sRGB tint happens in vs_main.
+    // Atlas UV mapping and half-texel bounds are hoisted into vs_main / vs_hdr, so neither fragment
+    // shader should query textureDimensions().
+    const spriteFsMain = sprite.slice(sprite.indexOf("fn fs_main("), sprite.indexOf("fn fs_hdr("));
+    const spriteFsHdr = sprite.slice(sprite.indexOf("fn fs_hdr("));
+    expect(spriteFsMain).not.toContain("pow(");
+    expect(spriteFsMain).not.toContain("textureDimensions");
+    expect(spriteFsHdr).not.toContain("textureDimensions");
+    expect(spriteFsMain).not.toContain("mix(");
+    expect(spriteFsHdr).not.toContain("mix(");
+    expect(sprite).toContain("1.0 / 2.2");
+    expect(sprite).toContain("uv_min + half_texel");
+    expect(sprite).toContain("textureSampleLevel(");
   });
 });
