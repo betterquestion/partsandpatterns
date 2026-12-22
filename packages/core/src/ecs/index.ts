@@ -99,6 +99,8 @@ export {
   type ChangedFilter,
   type ChunkComponentColumns,
   type ConditionRow,
+  type FilterBuilder,
+  type FilterColumns,
   type NotFilter,
   type OptionalTerm,
   type OrFilter,
@@ -110,7 +112,9 @@ export {
   type QueryRow,
   type QueryShape,
   type QueryTerm,
-  type ReadonlyChunkComponentColumns
+  type QueryView,
+  type ReadonlyChunkComponentColumns,
+  type UnfilterableField
 } from "./query.ts";
 export { Commands, CommandsParam, type CommandsToken } from "./commands.ts";
 export {

@@ -142,7 +142,72 @@ Every call from JS enters `js_c_module_call` in [js_bindings_c_modules.c](file:/
 
 ---
 
-## 6. TypeScript 7.1 Content Mapper & esbuild Integration
+## 6. Column Filter Kernels
+
+A *filter kernel* is an exported C function that `where()` can run. `defineFilter` turns it into a filter:
+
+```c
+#include <partsandpatterns.h>
+
+/* Hexes within max_distance steps of a center, in axial coordinates. */
+PNP_EXPORT uint32_t within_hex_distance(
+  PnpMutableUint32View selected,
+  uint32_t count,
+  PnpInt32View q,
+  PnpInt32View r,
+  int32_t center_q,
+  int32_t center_r,
+  int32_t max_distance
+) {
+  if (count > selected.length) {
+    count = selected.length;
+  }
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    const uint32_t row = selected.data[i];
+    if (row >= q.length || row >= r.length) {
+      continue;
+    }
+    const int64_t dq = (int64_t)q.data[row] - center_q;
+    const int64_t dr = (int64_t)r.data[row] - center_r;
+    const int64_t ds = -dq - dr;
+    const int64_t distance = ((dq < 0 ? -dq : dq) + (dr < 0 ? -dr : dr) + (ds < 0 ? -ds : ds)) / 2;
+    if (distance <= max_distance) {
+      selected.data[kept++] = row;
+    }
+  }
+  return kept;
+}
+```
+
+```ts
+import { defineFilter } from "partsandpatterns/math";
+import { within_hex_distance } from "./hex-distance.c";
+
+const withinHexDistance = defineFilter(within_hex_distance);
+
+const near = units.where(({ hex }) => withinHexDistance(hex.q, hex.r, 2, -1, 3));
+```
+
+The filter's arguments follow the kernel's parameters after `selected` and `count`: a column reference for each view, and a value for each scalar. `defineFilter` checks these types, including each column's element type.
+
+### The kernel contract
+
+- **Signature:** the first two parameters are `PnpMutableUint32View selected` and `uint32_t count`, and the result is `uint32_t`.
+- **Input:** `selected[0..count)` holds candidate row numbers in ascending order.
+- **Output:** move the rows that pass to the front of `selected`, **in the same order**, and return how many there are. Returning more than `count` throws.
+- **Columns are read-only.** Declare them as const views (`PnpFloat32View`, not `PnpMutableFloat32View`). `defineFilter` rejects mutable views as a type error. Writes would skip change tracking and could change what other filters see.
+- **Columns are whole archetype buffers**, at least as long as the archetype's live row count and usually longer. Only the rows listed in `selected` are live entities. Bounds-check each row against every view you index.
+- **One stride-1 element per row.** Match the field: `f32` is `PnpFloat32View`, `u32` and `handle` are `PnpUint32View`, `i32` is `PnpInt32View`, `entityRef` is `PnpFloat64View`. Composite, `bool` and `managed` fields cannot be passed.
+- **No state between calls.** A kernel runs at most once per archetype per traversal, or with a single row for `get()`. It is skipped when no candidates are left, and for archetypes lacking a filtered component. Do not keep `data` pointers, and do not assume two views are distinct.
+
+The host validates views and scalars on each call as described above. It does not check the ordering or read-only rules.
+
+A function written in TypeScript with the same signature also works, taking `ReadonlyFloat32Array` and the like from `partsandpatterns/ecs`. It needs no host, which helps in tests, but it is interpreted per row and gains little over a loop.
+
+---
+
+## 7. TypeScript 7.1 Content Mapper & esbuild Integration
 
 ### TypeScript 7.1 Content Mapper
 
@@ -190,7 +255,7 @@ Compiler detection checks `options.cc`, then `CC`, then `["clang", "cc", "gcc"]`
 
 ---
 
-## 7. Target Integration, Static Linking & Exercised Toolchains
+## 8. Target Integration, Static Linking & Exercised Toolchains
 
 There is **no runtime C compilation** anywhere in the native host or exported games. All C modules are compiled ahead of time:
 

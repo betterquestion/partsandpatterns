@@ -186,7 +186,10 @@ static void ensure_static_exports_loaded(void) {
   if (g_static_exports_loaded) return;
   g_static_exports_loaded = true;
   uint32_t count = 0;
-  const PnpExportDesc *descs = pnp_get_static_exports(&count);
+  const PnpExportDesc *descs = parts_and_patterns_builtin_filter_exports(&count);
+  (void)append_exports(descs, count, "<builtin>");
+  count = 0;
+  descs = pnp_get_static_exports(&count);
   if (count > 0) {
     (void)append_exports(descs, count, "<static>");
   }
