@@ -163,7 +163,7 @@ function bytesToCArray(name: string, bytes: Uint8Array): string {
 mkdirSync(distShadersDir, { recursive: true });
 mkdirSync(join(nativeDir, "generated"), { recursive: true });
 
-const targets = ["pbr", "motion", "reactive", "taa", "inspect", "gizmo", "shadow", "ui", "post", "easu", "rcas"];
+const targets = ["pbr", "sprite", "motion", "reactive", "taa", "inspect", "gizmo", "shadow", "ui", "post", "easu", "rcas"];
 const sources = [import.meta.path, ...targets.map(name => join(shadersDir, name + ".wgsl"))];
 const digest = new Bun.CryptoHasher("sha256");
 for(const file of sources) digest.update(readFileSync(file));
@@ -188,6 +188,8 @@ for(const name of targets) {
   if(name !== "taa" && name !== "inspect" && name !== "easu" && name !== "rcas" && name !== "reactive") compileStage(name, "vs");
   compileStage(name, "fs");
 }
+compileStage("sprite", "vs", "vs_hdr", "PP_SPRITE_HDR_VS");
+compileStage("sprite", "fs", "fs_hdr", "PP_SPRITE_HDR_FS");
 compileStage("taa", "fs", "fs_composite", "PP_TAA_COMPOSITE_FS");
 compileStage("taa", "fs", "fs_upscale", "PP_TAAU_FS");
 compileStage("taa", "fs", "fs_upscale_composite", "PP_TAAU_COMPOSITE_FS");

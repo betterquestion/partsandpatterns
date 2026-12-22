@@ -78,6 +78,15 @@ typedef struct MockState {
   uint32_t last_draw_prim_first[8];
   int draw_indexed_calls;
   uint32_t instances;
+  int vertex_storage_binds;
+  uint32_t sampler_bind_counts[32];
+  int sampler_bind_count;
+  uint32_t frag_uniform_slots[32];
+  int frag_uniform_count;
+  uint32_t vert_uniform_slots[32];
+  uint32_t vert_uniform_lengths[32];
+  float vert_uniform_first4[32][4];
+  int vert_uniform_count;
   int canceled_cmds;
   int submitted_cmds;
 
@@ -131,8 +140,17 @@ static void reset_frame_counters(void) {
   g_mock.draw_primitives_calls = 0;
   g_mock.draw_indexed_calls = 0;
   g_mock.instances = 0;
+  g_mock.vertex_storage_binds = 0;
+  g_mock.sampler_bind_count = 0;
+  g_mock.frag_uniform_count = 0;
+  g_mock.vert_uniform_count = 0;
   g_mock.canceled_cmds = 0;
   g_mock.submitted_cmds = 0;
+  memset(g_mock.sampler_bind_counts, 0, sizeof(g_mock.sampler_bind_counts));
+  memset(g_mock.frag_uniform_slots, 0, sizeof(g_mock.frag_uniform_slots));
+  memset(g_mock.vert_uniform_slots, 0, sizeof(g_mock.vert_uniform_slots));
+  memset(g_mock.vert_uniform_lengths, 0, sizeof(g_mock.vert_uniform_lengths));
+  memset(g_mock.vert_uniform_first4, 0, sizeof(g_mock.vert_uniform_first4));
   memset(g_mock.pass_load_ops, 0, sizeof(g_mock.pass_load_ops));
   memset(g_mock.bound_pipelines, 0, sizeof(g_mock.bound_pipelines));
   memset(g_mock.last_draw_prim_verts, 0, sizeof(g_mock.last_draw_prim_verts));
@@ -372,22 +390,35 @@ void SDL_BindGPUGraphicsPipeline(SDL_GPURenderPass *render_pass, SDL_GPUGraphics
   }
 }
 void SDL_PushGPUVertexUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length) {
-  (void)slot_index;
   assert(command_buffer != NULL && data != NULL && length > 0);
+  if (g_mock.vert_uniform_count < 32) {
+    int idx = g_mock.vert_uniform_count++;
+    g_mock.vert_uniform_slots[idx] = slot_index;
+    g_mock.vert_uniform_lengths[idx] = length;
+    if (length >= 4 * sizeof(float)) {
+      memcpy(g_mock.vert_uniform_first4[idx], data, 4 * sizeof(float));
+    }
+  }
 }
 void SDL_PushGPUFragmentUniformData(SDL_GPUCommandBuffer *command_buffer, uint32_t slot_index, const void *data, uint32_t length) {
-  (void)slot_index;
   assert(command_buffer != NULL && data != NULL && length > 0);
+  if (g_mock.frag_uniform_count < 32) {
+    g_mock.frag_uniform_slots[g_mock.frag_uniform_count++] = slot_index;
+  }
 }
 void SDL_BindGPUFragmentSamplers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUTextureSamplerBinding *bindings, uint32_t num_bindings) {
   (void)first_slot;
   assert(render_pass != NULL && bindings != NULL && num_bindings > 0);
+  if (g_mock.sampler_bind_count < 32) {
+    g_mock.sampler_bind_counts[g_mock.sampler_bind_count++] = num_bindings;
+  }
   for (uint32_t i = 0; i < num_bindings; i++) {
     assert(bindings[i].texture && bindings[i].sampler);
   }
 }
 void SDL_BindGPUVertexStorageBuffers(SDL_GPURenderPass *pass, uint32_t first, SDL_GPUBuffer *const *buffers, uint32_t count) {
   assert(pass && !first && count == 2 && buffers[0] && buffers[1]);
+  g_mock.vertex_storage_binds++;
 }
 
 void SDL_BindGPUVertexBuffers(SDL_GPURenderPass *render_pass, uint32_t first_slot, const SDL_GPUBufferBinding *bindings, uint32_t num_bindings) {
@@ -1149,6 +1180,134 @@ static void test_reconstruction_plugin_hook(SDL_Window *win) {
   assert(!g_mock.live_textures);
 }
 
+static void test_sprite_pipeline_routing(SDL_Window *win) {
+  memset(&g_mock, 0, sizeof(g_mock));
+  assert(parts_and_patterns_gpu_init(win));
+  for (unsigned t = 0; t < 3; t++) {
+    for (unsigned a = 0; a < 2; a++) {
+      assert(g_gpu.sprite_pipelines[t][a] != NULL);
+    }
+  }
+
+  float verts[24] = { 0 };
+  uint32_t indices[3] = { 0, 1, 2 };
+  uint8_t px[16] = { 255 };
+  assert(parts_and_patterns_gpu_upload_mesh(10, verts, 24, indices, 3));
+  assert(parts_and_patterns_gpu_upload_texture(20, 2, 2, px));
+  assert(parts_and_patterns_gpu_upload_texture(21, 2, 2, px));
+  uint8_t px4x2[4 * 2 * 4] = { 255 };
+  assert(parts_and_patterns_gpu_upload_texture(23, 4, 2, px4x2));
+  assert(parts_and_patterns_gpu_create_render_texture(22, 8, 8));
+
+  const float id[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+  const float cam4[4] = { 0, 0, 5, 1 };
+  float lights[PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS] = { 0 };
+  lights[12] = 1.0f;
+  lights[13] = 1.0f;
+  lights[14] = (float)PARTS_AND_PATTERNS_TONEMAP_ACES;
+
+  // 1. Packed drawSprites: alpha + additive on swapchain bind 1 sampler, 0 storage buffers, 0 material UBO pushes.
+  float packed[48] = { 0 };
+  memcpy(packed, id, sizeof(id));
+  packed[16] = packed[17] = packed[18] = packed[19] = 1.0f;
+  packed[22] = packed[23] = 1.0f;
+  memcpy(packed + 24, id, sizeof(id));
+  packed[40] = packed[41] = packed[42] = packed[43] = 1.0f;
+  packed[46] = packed[47] = 1.0f;
+  const uint32_t spr_flags = PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED | PARTS_AND_PATTERNS_DRAW_FLAG_ALPHA_BLEND;
+  uint32_t meta[4] = { 20, spr_flags, 20, spr_flags | PARTS_AND_PATTERNS_DRAW_FLAG_ADDITIVE };
+
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, id, id, cam4, lights, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_sprites(10, 2, packed, meta);
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_mock.bound_pipeline_count == 2);
+  assert(g_mock.bound_pipelines[0] == g_gpu.sprite_pipelines[0][0]);
+  assert(g_mock.bound_pipelines[1] == g_gpu.sprite_pipelines[0][1]);
+  assert(g_mock.vertex_storage_binds == 0);
+  assert(g_mock.sampler_bind_count == 2 && g_mock.sampler_bind_counts[0] == 1 && g_mock.sampler_bind_counts[1] == 1);
+  // Only the single camera lights push (slot 0); zero material pushes (slot 1).
+  assert(g_mock.frag_uniform_count == 1 && g_mock.frag_uniform_slots[0] == 0);
+  // Camera view_proj pushed once to VS slot 0 (full 144 bytes); half_texel pushed to VS slot 1 per pipeline/tex bind.
+  assert(g_mock.vert_uniform_count == 3);
+  assert(g_mock.vert_uniform_slots[0] == 0 && g_mock.vert_uniform_lengths[0] == sizeof(g_gpu.cameras[0].vs_uniform));
+  assert(g_mock.vert_uniform_slots[1] == 1 && g_mock.vert_uniform_lengths[1] == 16);
+  assert(g_mock.vert_uniform_first4[1][0] == 0.25f && g_mock.vert_uniform_first4[1][1] == 0.25f);
+  assert(g_mock.vert_uniform_slots[2] == 1 && g_mock.vert_uniform_lengths[2] == 16);
+  assert(g_mock.vert_uniform_first4[2][0] == 0.25f && g_mock.vert_uniform_first4[2][1] == 0.25f);
+
+  // 2. HDR (via FXAA) and MSAA route to sprite_pipelines[1][*] and sprite_pipelines[2][*].
+  for (int mode = 0; mode < 2; mode++) {
+    lights[211] = mode ? 1.0f : 0.0f;
+    assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, id, id, cam4, lights, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+    if (!mode) parts_and_patterns_gpu_set_camera_post_fx(0, 1, 1, 1, PARTS_AND_PATTERNS_TONEMAP_ACES, true);
+    parts_and_patterns_gpu_draw_sprites(10, 2, packed, meta);
+    reset_frame_counters();
+    assert(parts_and_patterns_gpu_end_frame());
+    int target = mode ? 2 : 1;
+    assert(g_mock.bound_pipelines[0] == g_gpu.sprite_pipelines[target][0]);
+    assert(g_mock.bound_pipelines[1] == g_gpu.sprite_pipelines[target][1]);
+    assert(g_mock.vertex_storage_binds == 0);
+  }
+  lights[211] = 0.0f;
+
+  // 3. Fallback conditions stay on PBR and transitions sprite -> PBR -> sprite rebind cleanly.
+  float spr_mat[24] = { 1,1,1,1,  0,0,0,0,  1,1,0,1,  0,0,1,1,  0,0,-2,0,  0,0,0,0 };
+  float emissive_mat[24]; memcpy(emissive_mat, spr_mat, sizeof(spr_mat)); emissive_mat[4] = 0.5f;
+  float lit_mat[24]; memcpy(lit_mat, spr_mat, sizeof(spr_mat)); lit_mat[9] = 0.0f;
+  float mask_mat[24]; memcpy(mask_mat, spr_mat, sizeof(spr_mat)); mask_mat[18] = 0.5f;
+  float map_mat[24]; memcpy(map_mat, spr_mat, sizeof(spr_mat));
+  uint32_t map_id = 21;
+  memcpy(map_mat + 20, &map_id, sizeof(map_id));
+
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, id, id, cam4, lights, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, spr_mat, 24, 20, false, spr_flags);       // sprite
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, spr_mat, 24, 22, false, spr_flags);       // depth tex -> PBR (material[11]==3)
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, emissive_mat, 24, 20, false, spr_flags);  // emissive -> PBR
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, lit_mat, 24, 20, false, spr_flags);       // lit -> PBR
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, mask_mat, 24, 20, false, spr_flags);      // mask -> PBR
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, map_mat, 24, 20, false, spr_flags);       // PBR map -> PBR
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, spr_mat, 24, 20, false, spr_flags);       // back to sprite (2x2)
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, spr_mat, 24, 23, false, spr_flags);       // non-square sprite (4x2)
+  parts_and_patterns_gpu_draw_mesh_ex(10, id, spr_mat, 24, 0, false, spr_flags);        // white fallback (1x1)
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_mock.bound_pipeline_count == 3);
+  assert(g_mock.bound_pipelines[0] == g_gpu.sprite_pipelines[0][0]);
+  assert(g_mock.bound_pipelines[1] == g_gpu.pbr_blend_double);
+  assert(g_mock.bound_pipelines[2] == g_gpu.sprite_pipelines[0][0]);
+  assert(g_mock.vertex_storage_binds == 5);
+  assert(g_mock.sampler_bind_counts[0] == 1);
+  assert(g_mock.sampler_bind_counts[1] == 7);
+  assert(g_mock.sampler_bind_counts[g_mock.sampler_bind_count - 1] == 1);
+  // VS slot 0 is pushed once with full cam->vs_uniform; sprite draws only touch VS slot 1 (16 bytes).
+  assert(g_mock.vert_uniform_count == 5);
+  assert(g_mock.vert_uniform_slots[0] == 0 && g_mock.vert_uniform_lengths[0] == sizeof(g_gpu.cameras[0].vs_uniform));
+  assert(g_mock.vert_uniform_slots[1] == 1 && g_mock.vert_uniform_first4[1][0] == 0.25f && g_mock.vert_uniform_first4[1][1] == 0.25f);
+  assert(g_mock.vert_uniform_slots[2] == 1 && g_mock.vert_uniform_first4[2][0] == 0.25f && g_mock.vert_uniform_first4[2][1] == 0.25f);
+  assert(g_mock.vert_uniform_slots[3] == 1 && g_mock.vert_uniform_first4[3][0] == 0.125f && g_mock.vert_uniform_first4[3][1] == 0.25f);
+  assert(g_mock.vert_uniform_slots[4] == 1 && g_mock.vert_uniform_first4[4][0] == 0.5f && g_mock.vert_uniform_first4[4][1] == 0.5f);
+
+  // 4. Skinned draw with sprite flags stays on PBR and must not merge with an unskinned sprite.
+  float influences[24] = { 0 };
+  for (int i = 0; i < 3; i++) influences[i * 8 + 4] = 1;
+  influences[0] = 1;
+  assert(parts_and_patterns_gpu_upload_skinned(11, verts, 24, indices, 3, influences));
+  float pose[32] = { 0 };
+  assert(parts_and_patterns_gpu_begin_frame_lights(0, 0, 0, 1, id, id, cam4, lights, PARTS_AND_PATTERNS_GPU_LIGHTS_FLOATS));
+  parts_and_patterns_gpu_draw_mesh_ex(11, id, spr_mat, 24, 20, false, spr_flags);
+  assert(parts_and_patterns_gpu_draw_skinned(11, id, spr_mat, 24, 20, false, spr_flags, pose, 32));
+  reset_frame_counters();
+  assert(parts_and_patterns_gpu_end_frame());
+  assert(g_mock.bound_pipeline_count == 2);
+  assert(g_mock.bound_pipelines[0] == g_gpu.sprite_pipelines[0][0]);
+  assert(g_mock.bound_pipelines[1] == g_gpu.pbr_blend_double);
+  assert(g_mock.draw_indexed_calls == 2 && g_mock.instances == 2 && g_mock.vertex_storage_binds == 1);
+
+  parts_and_patterns_gpu_shutdown();
+  assert(g_mock.live_pipelines == 0 && g_mock.live_shaders == 0 && g_mock.live_textures == 0 && g_mock.live_buffers == 0);
+}
+
 int main(void) {
   SDL_Window win = { .id = 1 };
   supported = SDL_GPU_SHADERFORMAT_MSL;
@@ -1174,6 +1333,7 @@ int main(void) {
   test_mesh_upload_faults_and_atomic_replacement(&win);
   test_gizmo_append_ui_stride_and_pass_faults(&win);
   test_delete_multicam_pipelines_and_post_fx(&win);
+  test_sprite_pipeline_routing(&win);
   test_reconstruction_plugin_hook(&win);
   printf("ALL GPU RENDERER SAFETY TESTS PASSED\n");
   return 0;
