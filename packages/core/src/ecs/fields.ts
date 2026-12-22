@@ -100,8 +100,6 @@ export class Vec2View {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -122,11 +120,9 @@ export class Vec2View {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get x(): number { return this.buf[this.state.row * 2]!; }
@@ -134,10 +130,8 @@ export class Vec2View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 2] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get y(): number { return this.buf[this.state.row * 2 + 1]!; }
@@ -145,10 +139,8 @@ export class Vec2View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 2 + 1] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   set(x: number, y: number): this {
@@ -157,10 +149,8 @@ export class Vec2View {
     const o = r * 2;
     this.buf[o] = x;
     this.buf[o + 1] = y;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -182,8 +172,6 @@ export class Vec3View {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -204,11 +192,9 @@ export class Vec3View {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get x(): number { return this.buf[this.state.row * 3]!; }
@@ -216,10 +202,8 @@ export class Vec3View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 3] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get y(): number { return this.buf[this.state.row * 3 + 1]!; }
@@ -227,10 +211,8 @@ export class Vec3View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 3 + 1] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get z(): number { return this.buf[this.state.row * 3 + 2]!; }
@@ -238,10 +220,8 @@ export class Vec3View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 3 + 2] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   set(x: number, y: number, z: number): this {
@@ -251,10 +231,8 @@ export class Vec3View {
     this.buf[o] = x;
     this.buf[o + 1] = y;
     this.buf[o + 2] = z;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -265,10 +243,8 @@ export class Vec3View {
     this.buf[o] = this.buf[o]! + dx;
     this.buf[o + 1] = this.buf[o + 1]! + dy;
     this.buf[o + 2] = this.buf[o + 2]! + dz;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -290,8 +266,6 @@ export class Vec4View {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -312,11 +286,9 @@ export class Vec4View {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get x(): number { return this.buf[this.state.row * 4]!; }
@@ -324,10 +296,8 @@ export class Vec4View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get y(): number { return this.buf[this.state.row * 4 + 1]!; }
@@ -335,10 +305,8 @@ export class Vec4View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 1] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get z(): number { return this.buf[this.state.row * 4 + 2]!; }
@@ -346,10 +314,8 @@ export class Vec4View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 2] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get w(): number { return this.buf[this.state.row * 4 + 3]!; }
@@ -357,10 +323,8 @@ export class Vec4View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 3] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   set(x: number, y: number, z: number, w: number): this {
@@ -371,10 +335,8 @@ export class Vec4View {
     this.buf[o + 1] = y;
     this.buf[o + 2] = z;
     this.buf[o + 3] = w;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -393,8 +355,6 @@ export class QuatView {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -415,11 +375,9 @@ export class QuatView {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get x(): number { return this.buf[this.state.row * 4]!; }
@@ -427,10 +385,8 @@ export class QuatView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get y(): number { return this.buf[this.state.row * 4 + 1]!; }
@@ -438,10 +394,8 @@ export class QuatView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 1] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get z(): number { return this.buf[this.state.row * 4 + 2]!; }
@@ -449,10 +403,8 @@ export class QuatView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 2] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get w(): number { return this.buf[this.state.row * 4 + 3]!; }
@@ -460,10 +412,8 @@ export class QuatView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 3] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   set(x: number, y: number, z: number, w: number): this {
@@ -474,10 +424,8 @@ export class QuatView {
     this.buf[o + 1] = y;
     this.buf[o + 2] = z;
     this.buf[o + 3] = w;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -502,10 +450,8 @@ export class QuatView {
     this.buf[o + 1] = aw * by - ax * bz + ay * bw + az * bx;
     this.buf[o + 2] = aw * bz + ax * by - ay * bx + az * bw;
     this.buf[o + 3] = aw * bw - ax * bx - ay * by - az * bz;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -524,8 +470,6 @@ export class Mat4View {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -546,11 +490,9 @@ export class Mat4View {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get data(): Float32Array {
@@ -572,10 +514,8 @@ export class Mat4View {
     }
     const r = this.state.row;
     this.buf[r * 16 + index] = value;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -589,10 +529,8 @@ export class Mat4View {
     for(let i = 0; i < 16; i++) {
       this.buf[o + i] = values[i]!;
     }
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -605,10 +543,8 @@ export class Mat4View {
     this.buf[o + 5] = 1;
     this.buf[o + 10] = 1;
     this.buf[o + 15] = 1;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -616,10 +552,8 @@ export class Mat4View {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf.set(m.data, r * 16);
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 
@@ -634,8 +568,6 @@ export class ColorView {
   private buf!: Float32Array;
   private state: CursorRowRef = { row: 0 };
   private ticks: Uint32Array | null = null;
-  private revs: Uint32Array | null = null;
-  private revSlot = 0;
   private tickSource: ChangeTickSource | null = null;
   private onWrite: WriteHook | null = null;
   private readOnly = false;
@@ -656,11 +588,9 @@ export class ColorView {
     this.readOnly = readOnly;
   }
 
-  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null = null, revSlot = 0): void {
+  _bindArchetype(buf: Float32Array, ticks: Uint32Array | null): void {
     this.buf = buf;
     this.ticks = ticks;
-    this.revs = revs;
-    this.revSlot = revSlot;
   }
 
   get r(): number { return this.buf[this.state.row * 4]!; }
@@ -668,10 +598,8 @@ export class ColorView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get g(): number { return this.buf[this.state.row * 4 + 1]!; }
@@ -679,10 +607,8 @@ export class ColorView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 1] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get b(): number { return this.buf[this.state.row * 4 + 2]!; }
@@ -690,10 +616,8 @@ export class ColorView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 2] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   get a(): number { return this.buf[this.state.row * 4 + 3]!; }
@@ -701,10 +625,8 @@ export class ColorView {
     if(this.readOnly) throwReadOnly();
     const r = this.state.row;
     this.buf[r * 4 + 3] = v;
-    if(this.ticks) {
-      this.ticks[r] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[r] = this.tickSource!._changeTick;
+    else this.onWrite?.();
   }
 
   set(r: number, g: number, b: number, a = 1): this {
@@ -715,10 +637,8 @@ export class ColorView {
     this.buf[o + 1] = g;
     this.buf[o + 2] = b;
     this.buf[o + 3] = a;
-    if(this.ticks) {
-      this.ticks[row] = this.tickSource!._changeTick;
-      if(this.revs) this.revs[this.revSlot] = (this.revs[this.revSlot]! + 1) >>> 0;
-    } else this.onWrite?.();
+    if(this.ticks) this.ticks[row] = this.tickSource!._changeTick;
+    else this.onWrite?.();
     return this;
   }
 

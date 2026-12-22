@@ -403,6 +403,7 @@ interface CursorSlot {
   readonly key: string,
   readonly compId: number,
   readonly mutable: boolean,
+  readonly trackRevision: boolean,
   readonly cursor: BoundCursorView | null
 }
 
@@ -429,10 +430,16 @@ function createCursorFrame<S extends QueryShape>(world: World, terms: readonly P
     if(term.def.__kind === "struct") {
       const cursor = createCursorView(term.def, term.mutable, state, world);
       row[term.key] = cursor.view;
-      slots.push({ key: term.key, compId: term.def.id, mutable: term.mutable, cursor });
+      slots.push({
+        key: term.key,
+        compId: term.def.id,
+        mutable: term.mutable,
+        trackRevision: term.mutable && Boolean(term.def._trackRevision),
+        cursor
+      });
     } else {
       row[term.key] = true;
-      slots.push({ key: term.key, compId: term.def.id, mutable: false, cursor: null });
+      slots.push({ key: term.key, compId: term.def.id, mutable: false, trackRevision: false, cursor: null });
     }
   }
   return { state, row: row as QueryRow<S>, slots, boundArch: null, boundCapacity: -1 };
@@ -458,9 +465,11 @@ function bindArchetypeCursors<S extends QueryShape>(frame: CursorFrame<S>, arch:
     if(slot.cursor) {
       const cols = arch.columns.get(compId)!;
       const ticks = slot.mutable ? arch.changedTicks.get(compId)! : null;
-      const revs = slot.mutable ? arch.componentRevisions : null;
-      const revSlot = slot.mutable ? arch.getComponentSlot(compId) : 0;
-      slot.cursor.bindArchetype(cols, ticks, revs, revSlot);
+      if(slot.trackRevision) {
+        slot.cursor.bindArchetype(cols, ticks, arch.componentRevisions, arch.getComponentSlot(compId));
+      } else {
+        slot.cursor.bindArchetype(cols, ticks);
+      }
       rowObj[slot.key] = slot.cursor.view;
     } else {
       rowObj[slot.key] = true;

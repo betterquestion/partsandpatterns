@@ -1,3 +1,4 @@
+import { enableComponentRevisionTracking } from "../ecs/component.ts";
 import {
   bool,
   color,
@@ -32,6 +33,7 @@ export type VisibilityMode = "inherited" | "visible" | "hidden";
 export const InheritedVisibility = Component.Struct("InheritedVisibility", {
   visible: bool(true)
 });
+enableComponentRevisionTracking(InheritedVisibility);
 
 export const Visibility = Component.Struct(
   "Visibility",
@@ -42,6 +44,7 @@ export const Visibility = Component.Struct(
     requires: [() => InheritedVisibility({ visible: true })]
   }
 );
+enableComponentRevisionTracking(Visibility);
 
 export const RenderLayers = Component.Struct("RenderLayers", {
   mask: u32(1)
