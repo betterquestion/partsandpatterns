@@ -49,6 +49,9 @@ export const Mesh3D = Component.Struct(
 ### Relations
 `Component.Relation("ChildOf", { onTargetDespawn: "cascade" | "remove" })` is a first-class relation component with cycle detection and incoming-edge indexing.
 
+- When a target is despawned, `"cascade"` despawns its sources too, and `"remove"` only removes the relation.
+- `world.onRelationChange(relation, listener)` and `world.onComponentRemove(component, listener)` report changes to entities that stay alive. Despawning an entity, directly or by a cascade, does not report its own relations or components. Code that keeps its own record of entities should check `world.alive(entity)` before using it.
+
 ### Queries, Chunks & Structural Mutations (`Commands`)
 - **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`). Declare these on the descriptor with `query(...).where(...)`.
 - **Conditions on runtime values:** Inside a system, `find()` and `count()` on the resolved query take an ordinary function over the row:

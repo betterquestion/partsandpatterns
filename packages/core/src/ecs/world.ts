@@ -694,6 +694,11 @@ export class World {
     }
   }
 
+  /**
+   * Calls `listener` when a living source gains or loses a target, including when the target is
+   * despawned under `onTargetDespawn: "remove"`. Despawning the source, directly or by a cascade,
+   * does not call it, although its relations are removed.
+   */
   onRelationChange(relation: RelationDef, listener: RelationChangeListener): () => void {
     let listeners = this.relationChangeListeners.get(relation.id);
     if(!listeners) {
@@ -706,6 +711,7 @@ export class World {
     };
   }
 
+  /** Calls `listener` when `remove()` takes the component off an entity. Despawning the entity does not. */
   onComponentRemove(def: AnyComponentDef, listener: ComponentRemoveListener): () => void {
     let listeners = this.componentRemoveListeners.get(def.id);
     if(!listeners) {

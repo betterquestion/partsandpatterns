@@ -520,6 +520,38 @@ describe("relations on spawn and add", () => {
   });
 });
 
+describe("listeners on despawn", () => {
+  it("report changes to entities that stay alive, not to despawned ones", () => {
+    const Owned = Component.Relation("DespawnOwned", { onTargetDespawn: "cascade" });
+    const Aim = Component.Relation("DespawnAim", { onTargetDespawn: "remove" });
+    const Flag = Component.Tag("DespawnFlag");
+    const world = new World();
+    const events: unknown[][] = [];
+    const parent = world.spawn(Flag);
+    const child = world.spawn(Flag, Owned(parent));
+    const grandchild = world.spawn(Flag, Owned(child), Aim(parent));
+    const aiming = world.spawn(Aim(parent));
+    const bystander = world.spawn();
+    const alsoAiming = world.spawn(Aim(bystander), Flag);
+    world.onRelationChange(Owned, (source, target, kind) => events.push(["Owned", source, target, kind]));
+    world.onRelationChange(Aim, (source, target, kind) => events.push(["Aim", source, target, kind]));
+    world.onComponentRemove(Flag, entity => events.push(["Flag", entity]));
+
+    world.despawn(alsoAiming);
+    expect(events).toEqual([]);
+    expect(world.sources(bystander, Aim)).toEqual([]);
+
+    world.despawn(child);
+    expect(world.alive(grandchild)).toBe(false);
+    expect(events).toEqual([]);
+    expect(world.sources(parent, Owned)).toEqual([]);
+
+    world.despawn(parent);
+    expect(events).toEqual([["Aim", aiming, parent, "remove"]]);
+    expect(world.targets(aiming, Aim)).toEqual([]);
+  });
+});
+
 describe("change ticks and storage", () => {
   const A = Component.Struct("TickA", { v: f32(0) });
   const B = Component.Tag("TickB");
