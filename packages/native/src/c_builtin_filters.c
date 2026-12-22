@@ -14,6 +14,11 @@
 #define FILTER_LOOP static inline
 #endif
 
+/*
+ * The loops store each candidate and then advance past it only if it passes. kept never exceeds i,
+ * so no unread candidate is overwritten, and the cost does not depend on how predictable matches are.
+ */
+
 /* Compared in double, like the same condition written in TypeScript. */
 FILTER_LOOP uint32_t less_than_loop(
   uint32_t *selected,
@@ -26,7 +31,9 @@ FILTER_LOOP uint32_t less_than_loop(
   uint32_t kept = 0;
   for (uint32_t i = 0; i < count; i++) {
     const uint32_t row = selected[i];
-    if (row < length && (double)values[row * stride] < limit) selected[kept++] = row;
+    if (row >= length) continue;
+    selected[kept] = row;
+    kept += (double)values[row * stride] < limit;
   }
   return kept;
 }
@@ -56,7 +63,8 @@ FILTER_LOOP uint32_t within_circle_loop(
     if (row >= x.length || row >= y.length) continue;
     const double dx = (double)x.data[row * x_stride] - center_x;
     const double dy = (double)y.data[row * y_stride] - center_y;
-    if (dx * dx + dy * dy <= radius_squared) selected[kept++] = row;
+    selected[kept] = row;
+    kept += dx * dx + dy * dy <= radius_squared;
   }
   return kept;
 }
