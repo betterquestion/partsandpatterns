@@ -157,80 +157,216 @@ console.log("RESULT:" + JSON.stringify({
 }));
 `;
 
+const VIEW_SCRIPT = `
+import { Component, f32, i32, mut, optional, query, World } from "partsandpatterns/ecs";
+import { defineFilter, lessThan, withinCircle } from "partsandpatterns/math";
+import { within_hex_distance } from "./hex-distance.c";
+
+const withinHexDistance = defineFilter(within_hex_distance);
+const Position = Component.Struct("Position", { x: f32(0), y: f32(0) });
+const Health = Component.Struct("Health", { value: f32(0) });
+const Hex = Component.Struct("Hex", { q: i32(0), r: i32(0) });
+const Tags = [Component.Tag("A"), Component.Tag("B"), Component.Tag("C")];
+
+let seed = 148;
+function random() {
+  seed = (seed * 48271) % 2147483647;
+  return seed / 2147483647;
+}
+// 0.7 and 0.1 are inexact in f32, one rounding below and one above.
+const specials = [NaN, Infinity, -Infinity, -0, 0.7, 0.1];
+
+const world = new World();
+for(let i = 0; i < 3000; i++) {
+  const health = random() < 0.1 ? specials[Math.floor(random() * specials.length)] : random() * 100;
+  const components = [
+    Position({ x: random() * 200 - 100, y: random() * 200 - 100 }),
+    Hex({ q: Math.floor(random() * 21) - 10, r: Math.floor(random() * 21) - 10 })
+  ];
+  // Half of the 16 archetypes lack the optional Health.
+  if(i & 8) components.push(Health({ value: health }));
+  for(let bit = 0; bit < 3; bit++) {
+    if(i & (1 << bit)) components.push(Tags[bit]);
+  }
+  world.spawn(...components);
+}
+
+const source = world.query(query({ position: Position, health: optional(Health), hex: Hex }));
+const center = { x: 10, y: -5 };
+const inCircle = ({ position }) => (position.x - 10) ** 2 + (position.y + 5) ** 2 <= 60 * 60;
+const low = ({ health }) => health !== undefined && health.value < 40;
+const inHex = ({ hex }) => (Math.abs(hex.q - 2) + Math.abs(hex.r + 1) + Math.abs(hex.q - 2 + hex.r + 1)) / 2 <= 6;
+const picked = row => row.$entity % 7 === 3;
+
+function idsOf(rows, passes) {
+  const ids = [];
+  for(const row of rows) {
+    if(passes(row)) ids.push(row.$entity);
+  }
+  return ids;
+}
+
+function compare(view, passes) {
+  const expected = idsOf(source, passes);
+  return {
+    expected,
+    rows: idsOf(view, () => true),
+    entities: view.entities(),
+    count: view.count(),
+    found: view.find(picked)?.$entity ?? null,
+    expectedFound: source.find(row => passes(row) && picked(row))?.$entity ?? null,
+    first: view.first()?.$entity ?? null,
+    got: source.entities().filter(entity => view.get(entity) !== undefined)
+  };
+}
+
+const circle = ({ position }) => withinCircle(position.x, position.y, center, 60);
+const cases = {
+  inexact: compare(
+    source.where(({ health }) => lessThan(health.value, 0.7)),
+    ({ health }) => health !== undefined && health.value < 0.7
+  ),
+  low: compare(source.where(({ health }) => lessThan(health.value, 40)), low),
+  circle: compare(source.where(circle), inCircle),
+  hex: compare(source.where(({ hex }) => withinHexDistance(hex.q, hex.r, 2, -1, 6)), inHex),
+  circleAndLow: compare(
+    source.where(({ position, health }) => [circle({ position }), lessThan(health.value, 40)]),
+    row => inCircle(row) && low(row)
+  ),
+  chained: compare(
+    source
+      .where(({ health }) => lessThan(health.value, 40))
+      .where(({ hex }) => withinHexDistance(hex.q, hex.r, 2, -1, 6))
+      .where(circle),
+    row => low(row) && inHex(row) && inCircle(row)
+  )
+};
+
+// Writing through the view's rows, then traversing it again.
+const writable = world.query(query({ health: mut(Health) }));
+const weak = writable.where(({ health }) => lessThan(health.value, 40));
+for(const { health } of weak) {
+  if(health.value > 20) health.value += 30;
+}
+const rewritten = { rows: weak.entities(), expected: idsOf(writable, ({ health }) => health.value < 40) };
+
+let archetypes = 0;
+for(const _ of source.chunks()) archetypes++;
+
+console.log("RESULT:" + JSON.stringify({ archetypes, cases, rewritten }));
+`;
+
 interface Compared {
   readonly rows: number[],
   readonly expected: number[]
 }
 
+interface ViewResult extends Compared {
+  readonly entities: number[],
+  readonly count: number,
+  readonly found: number | null,
+  readonly expectedFound: number | null,
+  readonly first: number | null,
+  readonly got: number[]
+}
+
+/** Bundle `script` beside the hex filter, run it in the host and parse its RESULT line. */
+async function runInHost(script: string): Promise<unknown> {
+  const dir = mkdtempSync(join(tmpdir(), "pnp-filters-native-"));
+  try {
+    const entry = join(dir, "main.ts");
+    const bundle = join(dir, "bundle.js");
+    const library = join(dir, `filters${nativeSharedLibExtension()}`);
+    copyFileSync(HEX_SOURCE, join(dir, "hex-distance.c"));
+    writeFileSync(entry, script, "utf8");
+
+    const modules: CompiledCModule[] = [];
+    await esbuild({
+      entryPoints: [entry],
+      bundle: true,
+      platform: "browser",
+      format: "iife",
+      target: "es2022",
+      outfile: bundle,
+      absWorkingDir: dir,
+      alias: {
+        "partsandpatterns/ecs": join(CORE_SRC, "ecs", "index.ts"),
+        "partsandpatterns/math": join(CORE_SRC, "math", "index.ts"),
+        "partsandpatterns/platform": join(CORE_SRC, "platform", "index.ts")
+      },
+      plugins: [createCModulesPlugin({ rootDir: dir, onModule: mod => { modules.push(mod); } })]
+    });
+    compileCModulesShared(modules, library);
+
+    const run = spawnSync(assertNativeHostBuilt(), ["--c-module", library, "--run", bundle], {
+      encoding: "utf8",
+      timeout: 20000
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    const line = run.stdout.split("\n").find(l => l.startsWith("RESULT:"))!;
+    return JSON.parse(line.slice("RESULT:".length));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("filter kernels in the embedded host", () => {
   test("match the same conditions written in TypeScript", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pnp-filters-native-"));
-    try {
-      const entry = join(dir, "main.ts");
-      const bundle = join(dir, "bundle.js");
-      const library = join(dir, `filters${nativeSharedLibExtension()}`);
-      copyFileSync(HEX_SOURCE, join(dir, "hex-distance.c"));
-      writeFileSync(entry, SCRIPT, "utf8");
+    const data = await runInHost(SCRIPT) as {
+      limits: Compared[],
+      inexact: Compared[],
+      circles: Compared[],
+      random: Compared[],
+      all: number,
+      none: number,
+      empty: number,
+      contract: Record<string, unknown>,
+      errors: Record<string, string>
+    };
 
-      const modules: CompiledCModule[] = [];
-      await esbuild({
-        entryPoints: [entry],
-        bundle: true,
-        platform: "browser",
-        format: "iife",
-        target: "es2022",
-        outfile: bundle,
-        absWorkingDir: dir,
-        alias: {
-          "partsandpatterns/math": join(CORE_SRC, "math", "index.ts"),
-          "partsandpatterns/platform": join(CORE_SRC, "platform", "index.ts")
-        },
-        plugins: [createCModulesPlugin({ rootDir: dir, onModule: mod => { modules.push(mod); } })]
-      });
-      compileCModulesShared(modules, library);
-
-      const run = spawnSync(assertNativeHostBuilt(), ["--c-module", library, "--run", bundle], {
-        encoding: "utf8",
-        timeout: 20000
-      });
-      expect(run.stderr).toBe("");
-      expect(run.status).toBe(0);
-      const line = run.stdout.split("\n").find(l => l.startsWith("RESULT:"))!;
-      const data = JSON.parse(line.slice("RESULT:".length)) as {
-        limits: Compared[],
-        inexact: Compared[],
-        circles: Compared[],
-        random: Compared[],
-        all: number,
-        none: number,
-        empty: number,
-        contract: Record<string, unknown>,
-        errors: Record<string, string>
-      };
-
-      for(const { rows, expected } of [...data.limits, ...data.inexact, ...data.circles, ...data.random]) {
-        expect(rows).toEqual(expected);
-      }
-      expect(data.limits.map(c => c.rows)).toEqual([[0, 3, 6, 7], [3], [], [0, 1, 2, 3, 6, 7], []]);
-      expect(data.inexact.map(c => c.rows)).toEqual([[0], []]);
-      expect(data.circles.map(c => c.rows)).toEqual([[0, 1, 3, 8], [3], [], [], [0, 1, 2, 3, 6, 7, 8], []]);
-      for(const { rows } of data.random) {
-        expect(rows.length).toBeGreaterThan(0);
-        expect(rows.length).toBeLessThan(4001);
-      }
-      expect([data.all, data.none, data.empty]).toEqual([100, 0, 0]);
-      expect(data.contract).toEqual({
-        partial: [2, [3, 5], 7],
-        outOfView: [2, [0, 1]],
-        countPastList: 1,
-        emptyViews: [0, 0, 0]
-      });
-      expect(data.errors.wrongElement).toBe("TypeError: lessThan() only supports f32 columns, and \"hex.q\" is i32.");
-      expect(data.errors.strided).toContain("strided columns");
-      expect(data.errors.wrongView).toContain("Expected Float32Array");
-      expect(data.errors.wrongScalar).toContain("argument 2 must be a column reference, number, boolean or bigint");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    for(const { rows, expected } of [...data.limits, ...data.inexact, ...data.circles, ...data.random]) {
+      expect(rows).toEqual(expected);
     }
+    expect(data.limits.map(c => c.rows)).toEqual([[0, 3, 6, 7], [3], [], [0, 1, 2, 3, 6, 7], []]);
+    expect(data.inexact.map(c => c.rows)).toEqual([[0], []]);
+    expect(data.circles.map(c => c.rows)).toEqual([[0, 1, 3, 8], [3], [], [], [0, 1, 2, 3, 6, 7, 8], []]);
+    for(const { rows } of data.random) {
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.length).toBeLessThan(4001);
+    }
+    expect([data.all, data.none, data.empty]).toEqual([100, 0, 0]);
+    expect(data.contract).toEqual({
+      partial: [2, [3, 5], 7],
+      outOfView: [2, [0, 1]],
+      countPastList: 1,
+      emptyViews: [0, 0, 0]
+    });
+    expect(data.errors.wrongElement).toBe("TypeError: lessThan() only supports f32 columns, and \"hex.q\" is i32.");
+    expect(data.errors.strided).toContain("strided columns");
+    expect(data.errors.wrongView).toContain("Expected Float32Array");
+    expect(data.errors.wrongScalar).toContain("argument 2 must be a column reference, number, boolean or bigint");
+  }, 30000);
+
+  test("filter query where() views like a condition on each row", async () => {
+    const data = await runInHost(VIEW_SCRIPT) as {
+      archetypes: number,
+      cases: Record<string, ViewResult>,
+      rewritten: Compared
+    };
+
+    expect(data.archetypes).toBe(16);
+    expect(Object.keys(data.cases)).toEqual(["inexact", "low", "circle", "hex", "circleAndLow", "chained"]);
+    for(const [name, result] of Object.entries(data.cases)) {
+      expect(result.expected.length, name).toBeGreaterThan(0);
+      expect(result.rows, name).toEqual(result.expected);
+      expect(result.entities, name).toEqual(result.expected);
+      expect(result.count, name).toBe(result.expected.length);
+      expect(result.found, name).toEqual(result.expectedFound);
+      expect(result.first, name).toBe(result.expected[0]!);
+      expect(result.got, name).toEqual(result.expected);
+    }
+    expect(data.rewritten.rows.length).toBeGreaterThan(0);
+    expect(data.rewritten.rows).toEqual(data.rewritten.expected);
   }, 30000);
 });

@@ -29,12 +29,23 @@ export interface ColumnRef<E extends ColumnElement = ColumnElement, S extends nu
   readonly name: string
 }
 
+// `health.value < 25` inside a filter callback would otherwise be silently false.
+function columnToPrimitive(this: ColumnRef, hint: string): string {
+  if(hint === "string") return `column ${this.name}`;
+  throw new TypeError(
+    `"${this.name}" is a whole column, not a row value, so it cannot be compared or used in arithmetic. ` +
+    "Return a filter such as lessThan(), or for a condition on row values use an if in a for...of loop, " +
+    "find(condition) or count(condition)."
+  );
+}
+
 export function columnRef<E extends ColumnElement, S extends number = 1>(
   element: E,
   name: string,
   stride: S = 1 as S
 ): ColumnRef<E, S> {
-  return { [COLUMN_REF]: true, element, stride, name };
+  const ref = { [COLUMN_REF]: true as const, [Symbol.toPrimitive]: columnToPrimitive, element, stride, name };
+  return ref;
 }
 
 export function isColumnRef(value: unknown): value is ColumnRef {
@@ -202,4 +213,23 @@ export function evaluateFilters(
   }
   selection.count = count;
   return count;
+}
+
+/** Whether `row`, one of `rowCount` rows, passes every filter on its own. */
+export function testRow(
+  filters: readonly FilterDescriptor[],
+  row: number,
+  rowCount: number,
+  resolve: ColumnResolver,
+  selection: RowSelection
+): boolean {
+  if(selection.rows.length === 0) selection.rows = new Uint32Array(1);
+  const rows = selection.rows;
+  rows[0] = row;
+  let count = 1;
+  for(let i = 0; i < filters.length && count > 0; i++) {
+    count = filters[i]!.apply(rows, count, rowCount, resolve);
+  }
+  selection.count = count;
+  return count > 0;
 }
