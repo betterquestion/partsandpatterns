@@ -117,7 +117,7 @@
     },
     "packages/physics-3d": {
       "name": "@partsandpatterns/physics-3d",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "devDependencies": {
         "partsandpatterns": "workspace:*",
       },
