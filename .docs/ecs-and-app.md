@@ -49,23 +49,24 @@ export const Mesh3D = Component.Struct(
 
 ### Queries, Chunks & Structural Mutations (`Commands`)
 - **Combinators:** Structural filters compose with `and(...)`, `or(...)`, `not(...)`, `optional(...)`, and `changed(Component)` (evaluated once per archetype and cached by `World`). Declare these on the descriptor with `query(...).where(...)`.
-- **Row predicates:** Inside a system, `where()` on the resolved query takes ordinary functions over runtime values and returns a lazy filtered view:
+- **Conditions on runtime values:** Inside a system, `find()` and `count()` on the resolved query take an ordinary function over the row:
 
   ```ts
-  const injured = enemies.where(row => row.health.value < 25);
-  for(const row of injured) attack(row.$entity);
+  const target = enemies.find(({ health }) => health.value < 25);   // QueryRow | undefined
+  const wounded = enemies.count(({ health }) => health.value < 25); // number
+  enemies.count();                                                  // every matching entity
   ```
 
-  - `where(a, b)` and `where(a).where(b)` are equivalent: predicates run in declaration order and stop at the first `false`. They only see entities that pass the descriptor's filters, including `changed()`.
-  - A view supports iteration, `get`, `first`, `single`, `count`, `exists`, `entities`, `pairs` and `where`, with the same order and borrowing rules as its query. It has no `chunks()`. The source query and other views are unaffected.
-  - The predicate row is read-only, even for `mut(...)` terms, and only valid during the call. Iterating the view still yields mutable rows, and only writes mark components changed.
-  - Predicates run as a traversal reaches each entity, so writes made earlier in a loop are visible to later calls. `pairs()` selects its entities once, when the loop starts.
-  - A predicate must return a boolean. Anything else is a type error and throws.
+  - These are conveniences that call a function for each entity checked. A full scan over many entities every frame should use a `for...of` loop with `if`, or `chunks()`.
+  - `find()` returns *a* match, the first in storage order, not the nearest or the oldest. It stops there and returns a borrowed row with the same lifetime and mutability as `first()`, or `undefined`.
+  - Only entities that pass the descriptor's filters, including `changed()`, reach the condition.
+  - The condition row is read-only, even for `mut(...)` terms, and only valid during the call. Scanning marks nothing changed; writing through the row `find()` returns does.
+  - A condition must return a boolean. Anything else is a type error and throws.
 - **Iteration modes:**
   - Row cursor iteration (`for (const row of movers)` with lazy readonly `row.$entity` and component fields like `row.pose`, `row.vel`) for ergonomic gameplay loops with zero per-row heap allocation. Each borrowed row is valid for the current iteration step only; nested iteration on the same `Query` acquires an independent cursor frame.
-  - `movers.get(entity)`, `movers.first()`, and `movers.single()` borrow a matching `QueryRow` (including `row.$entity`) until the next lookup (`get`/`first`/`single`) or structural change, independent of active `for..of` iteration. `movers.pairs()` yields borrowed `[rowA, rowB]` pairs valid for the current step only.
+  - `movers.get(entity)`, `movers.first()`, `movers.find(condition)`, and `movers.single()` borrow a matching `QueryRow` (including `row.$entity`) until the next lookup (`get`/`first`/`find`/`single`) or structural change, independent of active `for..of` iteration. `movers.pairs()` yields borrowed `[rowA, rowB]` pairs valid for the current step only.
   - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff. Each `chunk.entities[i]` is an `Entity`. Yielding a chunk marks every live row of each present `mut(...)` column changed because raw writes bypass setters. Use read-only terms for inspection. See [Native C Modules](./native-c-modules.md) for passing chunk columns directly to imported `.c` functions.
-  - Convenience helpers: `first()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
+  - Convenience helpers: `first()`, `find()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
 - **Deferred structural edits (`Commands`):** Spawning, despawning, adding, or removing components during query iteration is queued through `Commands` (`commands.spawn(...)`, `commands.despawn(entity)`, `commands.add(...)`, `commands.remove(...)`) and flushed automatically between systems—never mutating archetype tables mid-iteration.
 
 ---
