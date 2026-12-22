@@ -44,6 +44,8 @@ export interface StructComponentDef<S extends ComponentSchema = ComponentSchema>
   readonly schema: S,
   readonly mutableViewMethods?: object,
   readonly fieldNames: readonly string[],
+  /** The `managed` ones among `fieldNames`. */
+  readonly managedFieldNames: readonly string[],
   readonly requires: ReadonlyArray<() => ComponentInput>
 }
 
@@ -137,6 +139,7 @@ function defineStruct<S extends ComponentSchema>(
     id,
     schema,
     fieldNames,
+    managedFieldNames: fieldNames.filter(field => schema[field]!.kind === "managed"),
     requires
   }) as StructComponentDef<S>;
 

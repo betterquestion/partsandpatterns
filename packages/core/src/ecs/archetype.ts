@@ -115,12 +115,12 @@ export class Archetype {
     return row;
   }
 
+  /** Writes the given values, and defaults for the rest except `managed` fields, which are left undefined. */
   writeComponent(def: StructComponentDef, row: number, init: Record<string, unknown> | undefined, tick: number): void {
     const cols = this.columns.get(def.id)!;
     const fieldNames = def.fieldNames;
     for(let i = 0; i < fieldNames.length; i++) {
       const fieldName = fieldNames[i]!;
-      // The column is read for each field, since a default factory may grow this archetype.
       writeFieldValue(def.schema[fieldName]!, cols[fieldName]!, row, init ? init[fieldName] : undefined);
     }
     this.changedTicks.get(def.id)![row] = tick;

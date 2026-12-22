@@ -951,8 +951,8 @@ export function writeFieldValue(field: FieldDescriptor, col: ColumnStorage, row:
       break;
     }
     case "managed": {
-      const arr = col as unknown[];
-      arr[offset] = value !== undefined ? value : (field.defaultValue as () => unknown)();
+      // Defaults are made by World.writeManagedDefaults(), because their factories are user code.
+      (col as unknown[])[offset] = value;
       break;
     }
   }
