@@ -1,6 +1,6 @@
 {
   "name": "@partsandpatterns/upscaling",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.9",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,15 @@
       }
     }
   },
-  "dependencies": {
+  "peerDependencies": {
+    "partsandpatterns": "^0.1.0-alpha.9"
+  },
+  "peerDependenciesMeta": {
+    "partsandpatterns": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
     "partsandpatterns": "workspace:*"
   },
   "scripts": {
