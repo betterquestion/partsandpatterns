@@ -29,6 +29,7 @@ import {
   type ReadonlyFloat64Array,
   type ReadonlyInt32Array,
   type ReadonlyUint32Array,
+  type ConditionRow,
   type ReadonlyUint8Array
 } from "../src/ecs/index.ts";
 import { createGame, system, Update } from "../src/app/index.ts";
@@ -1033,152 +1034,94 @@ describe("partsandpatterns/ecs", () => {
   });
 });
 
-describe("query row predicates", () => {
-  const Health = Component.Struct("PredicateHealth", { value: f32(100) });
-  const Body = Component.Struct("PredicateBody", {
+describe("query find() and count() with a condition", () => {
+  const Health = Component.Struct("ConditionHealth", { value: f32(100) });
+  const Body = Component.Struct("ConditionBody", {
     position: vec3(0, 0, 0),
     active: bool(true),
     label: managed(() => "none")
   });
-  const Enemy = Component.Tag("PredicateEnemy");
-  const Dead = Component.Tag("PredicateDead");
-  const Elite = Component.Tag("PredicateElite");
+  const Enemy = Component.Tag("ConditionEnemy");
+  const Dead = Component.Tag("ConditionDead");
+  const Elite = Component.Tag("ConditionElite");
 
-  it("filters across archetypes with every lookup and leaves the source query unchanged", () => {
+  it("searches matching entities of every archetype in storage order", () => {
     const world = new World();
-    const enemies = world.query(query({ health: Health, elite: optional(Elite) }).where(Enemy, not(Dead)));
-    let calls = 0;
-    const injured = enemies.where(row => {
-      calls++;
-      return row.health.value < 25;
-    });
-    const a = world.spawn(Health({ value: 10 }), Enemy);
-    const b = world.spawn(Health({ value: 90 }), Enemy);
-    expect(calls).toBe(0);
-    expect(injured.entities()).toEqual([a]);
-
-    // A view created earlier sees archetypes added later
+    const enemies = world.query(query({ health: Health, elite: optional(Elite), enemy: Enemy }).where(not(Dead)));
+    const a = world.spawn(Health({ value: 90 }), Enemy);
+    const b = world.spawn(Health({ value: 10 }), Enemy);
     const c = world.spawn(Health({ value: 20 }), Enemy, Elite);
-    const dead = world.spawn(Health({ value: 5 }), Enemy, Dead);
-    const friend = world.spawn(Health({ value: 1 }));
+    world.spawn(Health({ value: 5 }), Enemy, Dead);
+    world.spawn(Health({ value: 1 }));
 
-    expect(Array.from(injured, row => [row.$entity, row.health.value, row.elite])).toEqual([[a, 10, undefined], [c, 20, true]]);
-    expect(injured.entities()).toEqual([a, c]);
-    expect(injured.count()).toBe(2);
-    expect(injured.exists()).toBe(true);
-    expect(injured.first()!.$entity).toBe(a);
-    expect(injured.get(c)!.health.value).toBe(20);
-    expect(injured.get(b)).toBeUndefined();
-    expect(injured.get(dead)).toBeUndefined();
-    expect(injured.get(friend)).toBeUndefined();
-    expect(Array.from(injured.pairs(), ([x, y]) => [x.$entity, y.$entity])).toEqual([[a, c]]);
-    expect(() => injured.single()).toThrow(/found more than 1/);
-    expect(enemies.where(row => row.health.value > 50).single().$entity).toBe(b);
-    expect(enemies.where(row => row.elite === true).single().$entity).toBe(c);
+    expect(enemies.find(({ health }) => health.value < 25)!.$entity).toBe(b);
+    expect(enemies.find(({ elite }) => elite === true)!.$entity).toBe(c);
+    expect(enemies.find(({ elite, enemy }) => elite === undefined && enemy)!.$entity).toBe(a);
+    expect(enemies.find(row => row.$entity === c)!.health.value).toBe(20);
+    expect(enemies.count(({ health }) => health.value < 25)).toBe(2);
+    expect(enemies.count(({ elite }) => elite === undefined)).toBe(2);
+    expect(enemies.count()).toBe(3);
 
-    expect(enemies.entities()).toEqual([a, b, c]);
-    expect(Array.from(enemies, row => row.$entity)).toEqual([a, b, c]);
-    expect(Array.from(enemies.where(), row => row.$entity)).toEqual([a, b, c]);
-    expect(injured.where().entities()).toEqual([a, c]);
-    expect("chunks" in injured).toBe(false);
-    expect(enemies.chunks().next().value!.count).toBe(2);
+    // Archetypes added later are searched too
+    const Late = Component.Tag("ConditionLate");
+    const d = world.spawn(Health({ value: 0 }), Enemy, Late);
+    expect(enemies.find(({ health }) => health.value === 0)!.$entity).toBe(d);
+    expect(enemies.count(({ health }) => health.value < 25)).toBe(3);
   });
 
-  it("handles empty results without calling predicates for excluded entities", () => {
+  it("stops find() at the first match and runs count() on every entity", () => {
+    const world = new World();
+    world.spawn(Health({ value: 1 }));
+    world.spawn(Health({ value: 2 }));
+    world.spawn(Health({ value: 3 }), Elite);
+    world.spawn(Health({ value: 4 }), Elite);
+    const source = world.query(query({ health: Health }));
+    const log: number[] = [];
+    function is(...values: number[]) {
+      return ({ health }: { readonly health: { readonly value: number } }) => {
+        log.push(health.value);
+        return values.includes(health.value);
+      };
+    }
+
+    expect(source.find(is(2, 3))!.health.value).toBe(2);
+    expect(log).toEqual([1, 2]);
+
+    log.length = 0;
+    expect(source.find(is(3))!.health.value).toBe(3);
+    expect(log).toEqual([1, 2, 3]);
+
+    log.length = 0;
+    expect(source.find(is())).toBeUndefined();
+    expect(log).toEqual([1, 2, 3, 4]);
+
+    log.length = 0;
+    expect(source.count(is(2, 3))).toBe(2);
+    expect(log).toEqual([1, 2, 3, 4]);
+  });
+
+  it("handles empty queries without calling the condition", () => {
     const world = new World();
     const source = world.query(query({ health: Health }));
     let calls = 0;
-    const none = source.where(() => {
+    function any(): boolean {
       calls++;
-      return false;
-    });
-
-    function expectEmpty(): void {
-      expect([...none]).toEqual([]);
-      expect([...none.pairs()]).toEqual([]);
-      expect(none.first()).toBeUndefined();
-      expect(none.exists()).toBe(false);
-      expect(none.count()).toBe(0);
-      expect(none.entities()).toEqual([]);
-      expect(() => none.single()).toThrow(/found 0/);
+      return true;
     }
 
-    expectEmpty();
-    expect(calls).toBe(0);
-    const e = world.spawn(Health());
-    expectEmpty();
-    expect(calls).toBeGreaterThan(0);
-    expect(none.get(e)).toBeUndefined();
-    world.despawn(e);
-    calls = 0;
-    expectEmpty();
-    expect(none.get(e)).toBeUndefined();
+    expect(source.find(any)).toBeUndefined();
+    expect(source.count(any)).toBe(0);
+    world.despawn(world.spawn(Health()));
+    expect(source.find(any)).toBeUndefined();
+    expect(source.count(any)).toBe(0);
     expect(calls).toBe(0);
   });
 
-  it("short-circuits in declaration order, identically for one call or a chain", () => {
+  it("only calls the condition for entities passing changed() filters", () => {
     const world = new World();
-    const a = world.spawn(Health({ value: 1 }), Enemy);
-    const b = world.spawn(Health({ value: 2 }), Enemy);
-    const c = world.spawn(Health({ value: 3 }), Enemy, Elite);
-    const d = world.spawn(Health({ value: 4 }), Enemy, Elite);
-    world.spawn(Health({ value: 5 }), Enemy, Dead);
-    const source = world.query(query({ health: Health }).where(Enemy, not(Dead)));
-    const log: string[] = [];
-    function step(name: string, accept: (value: number) => boolean) {
-      return (row: { readonly health: { readonly value: number } }) => {
-        log.push(name + row.health.value);
-        return accept(row.health.value);
-      };
-    }
-    const first = step("a", value => value !== 2);
-    const second = step("b", value => value !== 3);
-    const together = source.where(first, second);
-    const chained = source.where(first).where(second);
-
-    for(const view of [together, chained]) {
-      log.length = 0;
-      expect(view.entities()).toEqual([a, d]);
-      expect(log).toEqual(["a1", "b1", "a2", "a3", "b3", "a4", "b4"]);
-
-      log.length = 0;
-      expect(Array.from(view, row => row.$entity)).toEqual([a, d]);
-      expect(log).toEqual(["a1", "b1", "a2", "a3", "b3", "a4", "b4"]);
-
-      log.length = 0;
-      expect(view.exists()).toBe(true);
-      expect(view.first()!.$entity).toBe(a);
-      expect(log).toEqual(["a1", "b1", "a1", "b1"]);
-
-      log.length = 0;
-      expect(view.get(b)).toBeUndefined();
-      expect(view.get(c)).toBeUndefined();
-      expect(log).toEqual(["a2", "a3", "b3"]);
-    }
-
-    log.length = 0;
-    expect(() => source.where(step("s", value => value !== 1)).single()).toThrow(/found more than 1/);
-    expect(log).toEqual(["s1", "s2", "s3"]);
-
-    // Iteration only evaluates as far as it has advanced
-    log.length = 0;
-    for(const row of source.where(first)) {
-      expect(row.$entity).toBe(a);
-      break;
-    }
-    expect(log).toEqual(["a1"]);
-
-    // pairs() selects its entities once
-    log.length = 0;
-    expect([...source.where(first).pairs()].length).toBe(3);
-    expect(log).toEqual(["a1", "a2", "a3", "a4"]);
-  });
-
-  it("never calls predicates for entities excluded by changed() filters", () => {
-    const world = new World();
-    const a = world.spawn(Health({ value: 1 }));
+    world.spawn(Health({ value: 1 }));
     const b = world.spawn(Health({ value: 2 }));
-    const c = world.spawn(Health({ value: 3 }), Elite);
+    world.spawn(Health({ value: 3 }), Elite);
     const single = world.query(query({ health: Health }).where(changed(Health)));
     const compound = world.query(query({ health: Health }).where(or(changed(Health), Dead)));
     single._setLastRunTick(world.changeTick);
@@ -1188,83 +1131,20 @@ describe("query row predicates", () => {
 
     for(const source of [single, compound]) {
       const seen: number[] = [];
-      const view = source.where(row => {
-        seen.push(row.health.value);
+      function record({ health }: { readonly health: { readonly value: number } }): boolean {
+        seen.push(health.value);
         return true;
-      });
-      expect(Array.from(view, row => row.$entity)).toEqual([b]);
-      expect(view.entities()).toEqual([b]);
-      expect(view.count()).toBe(1);
-      expect(view.exists()).toBe(true);
-      expect(view.first()!.$entity).toBe(b);
-      expect(view.single().$entity).toBe(b);
-      expect(view.get(a)).toBeUndefined();
-      expect(view.get(c)).toBeUndefined();
-      expect([...view.pairs()]).toEqual([]);
-      expect(seen).toEqual(Array(7).fill(20));
+      }
+      expect(source.find(record)!.$entity).toBe(b);
+      expect(source.count(record)).toBe(1);
+      expect(seen).toEqual([20, 20]);
     }
   });
 
-  it("keeps sibling and chained views independent", () => {
+  it("marks components changed only through writes to the found row", () => {
     const world = new World();
-    const a = world.spawn(Health({ value: 1 }));
-    const b = world.spawn(Health({ value: 2 }));
-    const c = world.spawn(Health({ value: 3 }));
-    const source = world.query(query({ health: Health }));
-    const low = source.where(row => row.health.value < 3);
-    const high = source.where(row => row.health.value > 1);
-    const middle = low.where(row => row.health.value > 1);
-
-    expect(middle.entities()).toEqual([b]);
-    expect(low.entities()).toEqual([a, b]);
-    expect(high.entities()).toEqual([b, c]);
-    expect(low.entities()).toEqual([a, b]);
-    expect(source.entities()).toEqual([a, b, c]);
-  });
-
-  it("passes read-only predicate rows that never mark components changed", () => {
-    const world = new World();
-    const a = world.spawn(Health({ value: 10 }), Body({ position: [1, 2, 3], label: "first" }), Enemy);
-    const b = world.spawn(Health({ value: 90 }), Enemy);
-    const changedHealth = world.query(query({ health: Health }).where(changed(Health)));
-    const changedBody = world.query(query({ body: Body }).where(changed(Body)));
-    changedHealth._setLastRunTick(world.changeTick);
-    changedBody._setLastRunTick(world.changeTick);
-    world.advanceTick();
-
-    const source = world.query(query({ health: mut(Health), body: optional(mut(Body)), enemy: Enemy }));
-    const seen: unknown[] = [];
-    const view = source.where(row => {
-      expect(() => { (row.health as { value: number }).value = 0; }).toThrow(/read-only/);
-      expect(() => { (row as { $entity: number }).$entity = 0; }).toThrow(TypeError);
-      const body = row.body;
-      if(body) {
-        const writable = body as unknown as { position: { x: number, set(x: number, y: number, z: number): void, add(x: number, y: number, z: number): void }, active: boolean, label: string };
-        expect(() => { writable.position.x = 9; }).toThrow(/read-only/);
-        expect(() => writable.position.set(9, 9, 9)).toThrow(/read-only/);
-        expect(() => writable.position.add(9, 9, 9)).toThrow(/read-only/);
-        expect(() => { writable.active = false; }).toThrow(/read-only/);
-        expect(() => { writable.label = "changed"; }).toThrow(/read-only/);
-      }
-      seen.push([row.$entity, row.enemy, body && [body.position.x, body.position.y, body.position.z, body.active, body.label]]);
-      return true;
-    });
-
-    expect(view.count()).toBe(2);
-    expect(seen).toEqual([[a, true, [1, 2, 3, true, "first"]], [b, true, undefined]]);
-    expect(view.get(a)).toBeDefined();
-    expect(view.first()).toBeDefined();
-    expect([...view.pairs()].length).toBe(1);
-    expect(changedHealth.count()).toBe(0);
-    expect(changedBody.count()).toBe(0);
-    expect(world.get(a, Body)!.position.x).toBe(1);
-  });
-
-  it("yields mutable rows, marks only writes, and sees earlier writes", () => {
-    const world = new World();
-    const a = world.spawn(Health({ value: 1 }), Body());
-    const b = world.spawn(Health({ value: 2 }), Body());
-    const c = world.spawn(Health({ value: 3 }));
+    const a = world.spawn(Health({ value: 10 }), Body());
+    const b = world.spawn(Health({ value: 90 }), Body());
     const changedHealth = world.query(query({ health: Health }).where(changed(Health)));
     const changedBody = world.query(query({ body: Body }).where(changed(Body)));
     changedHealth._setLastRunTick(world.changeTick);
@@ -1272,197 +1152,190 @@ describe("query row predicates", () => {
     world.advanceTick();
 
     const source = world.query(query({ health: mut(Health), body: optional(mut(Body)) }));
-    const bodies = source.where(row => row.body !== undefined);
-    for(const row of bodies) row.body!.position.x += 1;
-    expect(changedBody.entities()).toEqual([a, b]);
+    const found = source.find(({ health }) => health.value > 50)!;
+    expect(found.health.value).toBe(90);
+    expect(source.count(({ body }) => body?.active === true)).toBe(2);
+    expect(source.find(() => false)).toBeUndefined();
     expect(changedHealth.count()).toBe(0);
-    bodies.first()!.health.value = 1;
-    expect(changedHealth.entities()).toEqual([a]);
+    expect(changedBody.count()).toBe(0);
 
-    const low = source.where(row => row.health.value < 10);
-    const visited: number[] = [];
-    for(const row of low) {
-      visited.push(row.$entity);
-      source.get(b)!.health.value = 50;
-      source.get(c)!.health.value = 4;
-    }
-    expect(visited).toEqual([a, c]);
+    found.health.value = 80;
+    expect(changedHealth.entities()).toEqual([b]);
+    expect(changedBody.count()).toBe(0);
+    source.find(({ $entity }) => $entity === a)!.body!.position.x = 1;
+    expect(changedBody.entities()).toEqual([a]);
+
+    const readOnly = world.query(query({ health: Health })).find(() => true)!;
+    expect(() => { (readOnly.health as { value: number }).value = 0; }).toThrow(/read-only/);
   });
 
-  it("supports nested traversal of the same view, sibling views and the source query", () => {
+  it("passes a read-only row to the condition, even for mut() terms", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 10 }), Body({ position: [1, 2, 3], label: "first" }));
+    const source = world.query(query({ health: mut(Health), body: mut(Body) }));
+    let calls = 0;
+    function condition(row: ConditionRow<typeof source.descriptor.shape>): boolean {
+      calls++;
+      expect(() => { (row.health as { value: number }).value = 0; }).toThrow(/read-only/);
+      expect(() => { (row as { $entity: number }).$entity = 0; }).toThrow(TypeError);
+      const body = row.body as unknown as { position: { x: number, set(x: number, y: number, z: number): void }, active: boolean, label: string };
+      expect(() => { body.position.x = 9; }).toThrow(/read-only/);
+      expect(() => body.position.set(9, 9, 9)).toThrow(/read-only/);
+      expect(() => { body.active = false; }).toThrow(/read-only/);
+      expect(() => { body.label = "changed"; }).toThrow(/read-only/);
+      return row.$entity === a && row.body.label === "first" && row.body.position.z === 3;
+    }
+
+    expect(source.count(condition)).toBe(1);
+    expect(source.find(condition)!.$entity).toBe(a);
+    expect(calls).toBe(2);
+  });
+
+  it("returns a row borrowed like first()", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 1 }));
+    const b = world.spawn(Health({ value: 2 }), Elite);
+    const source = world.query(query({ health: Health }));
+
+    const first = source.first()!;
+    const found = source.find(({ health }) => health.value === 2)!;
+    expect(found).toBe(first);
+    expect(first.$entity).toBe(b);
+    // Scanning and failed searches leave the borrowed row where it is
+    expect(source.count(() => true)).toBe(2);
+    expect(source.find(() => false)).toBeUndefined();
+    expect(found.$entity).toBe(b);
+    source.get(a);
+    expect(found.$entity).toBe(a);
+  });
+
+  it("supports nested calls from loop bodies and conditions", () => {
     const world = new World();
     const a = world.spawn(Health({ value: 1 }));
     const b = world.spawn(Health({ value: 2 }), Elite);
     const c = world.spawn(Health({ value: 3 }), Dead);
     const source = world.query(query({ health: Health }));
-    const all = source.where(row => row.health.value > 0);
-    const high = source.where(row => row.health.value > 1);
+    const elites = world.query(query({ health: Health }).where(Elite));
 
-    const seen: number[][] = [];
-    for(const outer of all) {
-      for(const inner of all) {
-        for(const other of high) {
-          expect(outer.health).not.toBe(inner.health);
-          seen.push([outer.health.value, inner.health.value, other.health.value]);
-        }
-      }
+    const seen: number[] = [];
+    for(const row of source) {
+      expect(source.find(({ health }) => health.value === 3)!.$entity).toBe(c);
+      expect(source.count(({ health }) => health.value > row.health.value)).toBe(3 - row.health.value);
+      expect(source.first()!.$entity).toBe(a);
+      expect(elites.find(() => true)!.$entity).toBe(b);
+      seen.push(row.health.value);
     }
-    expect(seen.length).toBe(3 * 3 * 2);
-    expect(seen.slice(0, 3)).toEqual([[1, 1, 2], [1, 1, 3], [1, 2, 2]]);
-    expect(seen.at(-1)).toEqual([3, 3, 3]);
+    expect(seen).toEqual([1, 2, 3]);
 
-    // The predicate traverses and looks up the source while its own row stays put
     let loopRow: unknown;
-    const reentrant = source.where(row => {
-      const value = row.health.value;
-      expect(row).not.toBe(loopRow);
-      for(const other of source) expect(other).not.toBe(row);
-      expect(source.get(c)!.health.value).toBe(3);
-      expect(source.first()!.health.value).toBe(1);
-      expect(high.count()).toBe(2);
-      expect(row.health.value).toBe(value);
-      return value !== 2;
-    });
-    const values: number[] = [];
-    for(const row of reentrant) {
-      loopRow = row;
-      values.push(row.health.value);
+    function reentrant({ health }: { readonly health: { readonly value: number } }): boolean {
+      const value = health.value;
+      expect(source.count(({ health }) => health.value > 1)).toBe(2);
+      expect(source.find(({ health }) => health.value === 3)!.$entity).toBe(c);
+      expect(source.first()!.$entity).toBe(a);
+      expect(elites.count(() => true)).toBe(1);
+      for(const other of source) expect(other).not.toBe(loopRow);
+      expect(health.value).toBe(value);
+      return value !== 1;
     }
-    expect(values).toEqual([1, 3]);
-    expect(reentrant.get(a)!.$entity).toBe(a);
-    expect(reentrant.get(b)).toBeUndefined();
-    expect(reentrant.first()!.$entity).toBe(a);
-    expect(reentrant.entities()).toEqual([a, c]);
-    expect([...reentrant.pairs()].length).toBe(1);
-
-    const recursive = source.where(row => row.health.value === 1 || all.where(inner => inner.health.value === 1).count() === 1);
-    expect(Array.from(recursive, row => row.$entity)).toEqual([a, b, c]);
+    for(const row of source) {
+      loopRow = row;
+      const value = row.health.value;
+      expect(source.count(reentrant)).toBe(2);
+      expect(row.health.value).toBe(value);
+    }
+    // The loop has ended, so its row object may be reused
+    loopRow = undefined;
+    expect(source.find(reentrant)!.$entity).toBe(b);
   });
 
-  it("rejects non-boolean results and non-predicate arguments", () => {
+  it("throws on non-boolean results and on find() without a condition", () => {
     const world = new World();
-    const e = world.spawn(Health());
+    world.spawn(Health());
     const source = world.query(query({ health: Health }));
 
     for(const value of [1, 0, "", undefined, null, {}]) {
-      const view = source.where(() => value as boolean);
-      expect(() => [...view]).toThrow(/must return a boolean/);
-      expect(() => view.get(e)).toThrow(/must return a boolean/);
-      expect(() => view.first()).toThrow(/must return a boolean/);
-      expect(() => view.single()).toThrow(/must return a boolean/);
-      expect(() => view.count()).toThrow(/must return a boolean/);
-      expect(() => view.exists()).toThrow(/must return a boolean/);
-      expect(() => view.entities()).toThrow(/must return a boolean/);
-      expect(() => [...view.pairs()]).toThrow(/must return a boolean/);
+      expect(() => source.find(() => value as boolean)).toThrow(/must return a boolean/);
+      expect(() => source.count(() => value as boolean)).toThrow(/must return a boolean/);
     }
-
-    const Link = Component.Relation("PredicateLink");
-    const view = source.where(() => true);
-    for(const argument of [Health, Enemy, Link, changed(Health), not(Enemy), undefined]) {
-      expect(() => source.where(argument as never)).toThrow(/query\(\.\.\.\)\.where\(\)/);
-      expect(() => view.where(argument as never)).toThrow(/query\(\.\.\.\)\.where\(\)/);
+    for(const argument of [undefined, null, true]) {
+      expect(() => source.find(argument as never)).toThrow(/requires a condition/);
     }
   });
 
-  it("propagates predicate exceptions and returns every frame to its pool", () => {
+  it("propagates condition exceptions and returns the frame to its pool", () => {
     const world = new World();
     const a = world.spawn(Health({ value: 1 }));
-    const b = world.spawn(Health({ value: 2 }));
+    world.spawn(Health({ value: 2 }));
     const source = world.query(query({ health: mut(Health) }));
-    const pools = source as unknown as { cursorPool: unknown[], predicatePool: unknown[] };
-    let fail = true;
-    const view = source.where(row => {
-      if(fail && row.health.value === 2) throw new Error("predicate failed");
-      return true;
-    });
-
-    const iterator = view[Symbol.iterator]();
-    expect(iterator.next().done).toBe(false);
-    expect(() => iterator.next()).toThrow("predicate failed");
-    expect(iterator.next().done).toBe(true);
-    iterator.return!();
-    expect(() => [...view]).toThrow("predicate failed");
-    expect(() => view.get(b)).toThrow("predicate failed");
-    expect(() => view.count()).toThrow("predicate failed");
-    expect(() => [...view.pairs()]).toThrow("predicate failed");
-    expect([pools.cursorPool.length, pools.predicatePool.length]).toEqual([1, 1]);
-
-    fail = false;
-    for(const _outer of view) {
-      for(const _inner of view) break;
+    const pool = (source as unknown as { conditionPool: unknown[] }).conditionPool;
+    function fail(): boolean {
+      throw new Error("condition failed");
     }
-    expect(() => {
-      for(const _row of view) throw new Error("body failed");
-    }).toThrow("body failed");
-    expect([pools.cursorPool.length, pools.predicatePool.length]).toEqual([2, 2]);
-    expect(view.entities()).toEqual([a, b]);
-    expect(source.entities()).toEqual([a, b]);
+
+    expect(() => source.find(fail)).toThrow("condition failed");
+    expect(() => source.count(fail)).toThrow("condition failed");
+    expect(() => source.count(() => source.find(fail) !== undefined)).toThrow("condition failed");
+    expect(pool.length).toBe(2);
+    expect(source.find(() => true)!.$entity).toBe(a);
+    expect(source.count(() => true)).toBe(2);
+    expect(pool.length).toBe(2);
   });
 
-  it("follows the source query's change-detection baseline inside systems", () => {
-    const seen: number[][] = [];
-    const calls: number[] = [];
-    let frame = 0;
-    let stored: Iterable<{ readonly $entity: number }> | undefined;
+  it("follows the change-detection baseline inside systems", () => {
+    const seen: Array<[number | undefined, number]> = [];
     const game = createGame({ mode: "test" })
-      .addSystem(Update, system({ q: query({ health: mut(Health) }) }, ({ q }) => {
-        if(frame !== 2) return;
-        for(const row of q.where(row => row.health.value < 25)) row.health.value += 1;
-      }))
       .addSystem(Update, system({ q: query({ health: Health }).where(changed(Health)) }, ({ q }) => {
-        // Created once, so later runs prove the view reads the live baseline
-        stored ??= q.where(row => {
-          calls.push(row.health.value);
-          return row.health.value < 25;
-        });
-        seen.push(Array.from(stored, row => row.$entity));
+        const low = q.find(({ health }) => health.value < 25);
+        seen.push([low?.$entity, q.count(({ health }) => health.value < 25)]);
       }))
       .start();
     const low = game.world.spawn(Health({ value: 10 }));
     game.world.spawn(Health({ value: 90 }));
 
-    for(frame = 0; frame < 4; frame++) game.frame(0.01);
+    game.frame(0.01);
+    game.frame(0.01);
 
-    expect(seen).toEqual([[low], [], [low], []]);
-    expect(calls).toEqual([10, 90, 11]);
+    expect(seen).toEqual([[low, 1], [undefined, 0]]);
   });
 
-  it("types predicate rows as read-only and restricted to the declared shape", () => {
+  it("types the condition row as read-only and restricted to the declared shape", () => {
     const world = new World();
     world.spawn(Health(), Body());
     const source = world.query(query({ health: mut(Health), body: optional(mut(Body)) }));
-    const view = source.where(row => row.health.value < 200 && row.body?.position.x === 0);
-    for(const row of view) {
-      row.health.value = 1;
-      row.body?.position.set(1, 1, 1);
-    }
+    const readOnly = world.query(query({ health: Health }));
+    const found = source.find(({ health, body }) => health.value < 200 && body?.position.x === 0)!;
+    found.health.value = 1;
+    found.body?.position.set(1, 1, 1);
+    const total: number = source.count(({ $entity }) => $entity > 0);
+    expect(total).toBe(1);
 
     // Compile-time rejections (typechecked, never executed at runtime)
     function _typeChecks(): void {
-      // @ts-expect-error undeclared component
-      source.where(row => row.velocity !== undefined);
+      // @ts-expect-error undeclared field
+      source.find(row => row.velocity !== undefined);
+      // @ts-expect-error undeclared field
+      source.count(({ velocity }) => velocity !== undefined);
       // @ts-expect-error scalar writes are rejected on mut() terms
-      source.where(row => { row.health.value = 1; return true; });
+      source.find(row => { row.health.value = 1; return true; });
       // @ts-expect-error composite writes are rejected on mut() terms
-      source.where(row => { row.body?.position.set(1, 1, 1); return true; });
+      source.count(row => { row.body?.position.set(1, 1, 1); return true; });
       // @ts-expect-error row slots are read-only
-      source.where(row => { row.body = undefined; return true; });
+      source.find(row => { row.body = undefined; return true; });
+      // @ts-expect-error $entity is read-only
+      source.count(row => { row.$entity = found.$entity; return true; });
       // @ts-expect-error optional terms must be narrowed
-      source.where(row => row.body.active);
-      // @ts-expect-error predicates must return a boolean
-      source.where(row => row.health.value);
+      source.find(row => row.body.active);
+      // @ts-expect-error conditions must return a boolean
+      source.find(row => row.health.value);
       // @ts-expect-error no truthiness coercion of optional booleans
-      source.where(row => row.body?.active);
-      // @ts-expect-error chained predicates are checked too
-      view.where(row => row.health);
-      // @ts-expect-error component filters belong on the descriptor
-      source.where(Health);
-      // @ts-expect-error tag filters belong on the descriptor
-      source.where(Enemy);
-      // @ts-expect-error changed() belongs on the descriptor
-      view.where(changed(Health));
-      // @ts-expect-error views have no chunks()
-      view.chunks();
+      source.count(row => row.body?.active);
+      // @ts-expect-error find() requires a condition
+      source.find();
+      // @ts-expect-error components are not conditions
+      source.count(Health);
+      // @ts-expect-error found rows keep the query's mutability
+      readOnly.find(() => true)!.health.value = 1;
     }
     expect(typeof _typeChecks).toBe("function");
   });
