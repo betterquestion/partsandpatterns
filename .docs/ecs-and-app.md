@@ -57,7 +57,7 @@ export const Mesh3D = Component.Struct(
   enemies.count();                                                  // every matching entity
   ```
 
-  - These are conveniences that call a function for each entity checked. A full scan over many entities every frame should use a `for...of` loop with `if`, or `chunks()`.
+  - These are conveniences that call a function for each entity checked. A full scan over many entities every frame should use a `for...of` loop with `if`, [`where()`](#column-filters-where), or `chunks()`.
   - `find()` returns *a* match, the first in storage order, not the nearest or the oldest. It stops there and returns a borrowed row with the same lifetime and mutability as `first()`, or `undefined`.
   - Only entities that pass the descriptor's filters, including `changed()`, reach the condition.
   - The condition row is read-only, even for `mut(...)` terms, and only valid during the call. Scanning marks nothing changed; writing through the row `find()` returns does.
@@ -67,7 +67,67 @@ export const Mesh3D = Component.Struct(
   - `movers.get(entity)`, `movers.first()`, `movers.find(condition)`, and `movers.single()` borrow a matching `QueryRow` (including `row.$entity`) until the next lookup (`get`/`first`/`find`/`single`) or structural change, independent of active `for..of` iteration. `movers.pairs()` yields borrowed `[rowA, rowB]` pairs valid for the current step only.
   - Raw SoA column chunks (`movers.chunks()`) exposing contiguous `TypedArray` slices and `count` for hot numeric loops and zero-copy native handoff. Each `chunk.entities[i]` is an `Entity`. Yielding a chunk marks every live row of each present `mut(...)` column changed because raw writes bypass setters. Use read-only terms for inspection. See [Native C Modules](./native-c-modules.md) for passing chunk columns directly to imported `.c` functions.
   - Convenience helpers: `first()`, `find()`, `single()`, `count()`, `exists()`, `entities()`, `pairs()`.
+  - [`where()`](#column-filters-where) narrows a resolved query by column filters.
 - **Deferred structural edits (`Commands`):** Spawning, despawning, adding, or removing components during query iteration is queued through `Commands` (`commands.spawn(...)`, `commands.despawn(entity)`, `commands.add(...)`, `commands.remove(...)`) and flushed automatically between systems—never mutating archetype tables mid-iteration.
+
+### Column Filters (`where()`)
+
+`where()` on a resolved query returns a view of the rows that pass filters run by compiled code over whole columns. It is separate from `query(...).where(...)` on a descriptor, which takes component filters.
+
+```ts
+import { lessThan, withinCircle } from "partsandpatterns/math";
+
+const weak = enemies.where(({ health }) => lessThan(health.value, 25));
+for (const { health } of weak) {
+  // ...
+}
+
+// An array, or a chain of where() calls, keeps rows that pass every filter.
+// Here `position` is a component with f32 fields `x` and `y`.
+enemies.where(({ position, health }) => [
+  withinCircle(position.x, position.y, center, 10),
+  lessThan(health.value, 25)
+]);
+
+enemies.where(({ health }) => lessThan(health.value, 25)).find(row => canAttack(row.faction.id));
+```
+
+**The callback describes a filter; it is not a condition on a row.** It runs once, when `where()` is called, and receives a reference to each column of the query's fields. It returns one filter or a non-empty array of filters, applied in order. `health.value < 25` is a type error and throws. Write that as an `if` in a loop, `find(condition)` or `count(condition)`.
+
+- Other arguments, such as `center`, `radius` and a limit, are read when `where()` is called. Call it where those values are current, usually inside the system.
+- Each filter only tests the rows the previous ones kept, so put the most selective or cheapest first.
+- `lessThan(column, limit)` and `withinCircle(x, y, center, radius)` are built in and take `f32` columns. They agree with `value < limit` and `dx * dx + dy * dy <= radius * radius` in TypeScript, so NaN never matches. A negative radius throws. Both need the native host.
+- For anything else, [write a filter in C](./native-c-modules.md#6-column-filter-kernels).
+
+**Only scalar numeric fields can be filtered:** `f32`, `u32`, `i32`, `handle` and `entityRef`. `vec2`, `vec3`, `vec4`, `quat`, `color`, `mat4`, `bool` and `managed` fields cannot, and referring to one is a type error that also throws. This includes the built-in `Transform`, whose `position` is a `vec3`. To filter on positions, keep them in scalar fields, or test them in a loop.
+
+**The view** is independent of the query it came from, which stays usable. It supports `for...of`, `first()`, `find(condition)`, `single()`, `count(condition?)`, `exists()`, `entities()`, `get()`, `pairs()` and `where()`, but not `chunks()`.
+
+- Rows, mutability, change marking, borrowed-row lifetimes and storage order are those of the query. `get()`, `first()`, `find()` and `single()` share the query's lookup row.
+- Filtering marks nothing changed. Only writes through rows do.
+- Filters on the descriptor, including `changed()`, still apply.
+- An entity lacking an `optional()` component never matches a filter on its fields.
+- A filter must use the references passed to its callback. References from another query are rejected.
+- Filters run lazily, one archetype at a time, when a traversal reaches it, and again on every traversal. Writing a filtered field of a **later row in the same archetype** from a loop body therefore does not filter that row again: it is still visited, or still skipped, according to its old value. Rows of archetypes not yet reached see the new value.
+
+```ts
+for (const row of enemies.where(({ health }) => lessThan(health.value, 25))) {
+  // Another enemy that passed may have been healed by an earlier iteration
+  if (row.health.value >= 25) continue;
+}
+```
+
+#### Choosing how to query
+
+| You want | Use |
+| :--- | :--- |
+| Rows passing numeric comparisons that filters can express, or how many there are | `where()` |
+| The first entity passing an arbitrary condition | `find(condition)` |
+| How many pass an arbitrary condition, now and then | `count(condition)` |
+| Arbitrary logic over every entity | `for...of` with `if` |
+| Bulk arithmetic over columns, or handing columns to C | `chunks()` |
+
+`where()` saves the most when few rows pass, and `count()` on a view without a condition never visits rows (unless the descriptor has `changed()`). Visiting a passing row costs what it does in any loop, so when nearly every row passes, a loop with `if` is as good. Filtering also costs something per archetype, which matters when entities are spread over many small ones. `scripts/bench-native-filters.ts` measures these cases.
 
 ---
 
