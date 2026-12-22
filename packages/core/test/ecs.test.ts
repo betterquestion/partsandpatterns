@@ -34,6 +34,8 @@ import {
 } from "../src/ecs/index.ts";
 import { createGame, system, Update } from "../src/app/index.ts";
 import { Color, Mat4, Quat } from "../src/math/index.ts";
+import { enableComponentRevisionTracking } from "../src/ecs/component.ts";
+import { InheritedVisibility, Visibility } from "../src/render/components.ts";
 import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
 
 describe("partsandpatterns/ecs", () => {
@@ -1338,5 +1340,65 @@ describe("query find() and count() with a condition", () => {
       readOnly.find(() => true)!.health.value = 1;
     }
     expect(typeof _typeChecks).toBe("function");
+  });
+
+  it("tracks component revisions on cursor writes only when opted in", () => {
+    const world = new World();
+    const Untracked = Component.Struct("UntrackedRev", {
+      n: f32(0),
+      flag: bool(false),
+      label: managed<string>(() => "a"),
+      pos: vec3(0, 0, 0)
+    });
+    const entity = world.spawn(Untracked(), Visibility({ mode: "visible" }));
+    const loc = { arch: undefined as import("../src/ecs/archetype.ts").Archetype | undefined, row: -1 };
+    world._locateEntity(entity, loc);
+    const arch = loc.arch!;
+
+    const untrackedBefore = arch.getComponentRevision(Untracked.id);
+    const visBefore = arch.getComponentRevision(Visibility.id);
+    const ivBefore = arch.getComponentRevision(InheritedVisibility.id);
+
+    const untrackedQ = world.query(query({ u: mut(Untracked) }));
+    for(const row of untrackedQ) {
+      row.u.n = 42;
+      row.u.flag = true;
+      row.u.label = "b";
+      row.u.pos.x = 5;
+      row.u.pos.set(1, 2, 3);
+    }
+    expect(arch.getComponentRevision(Untracked.id)).toBe(untrackedBefore);
+
+    const visQ = world.query(query({ v: mut(Visibility), iv: mut(InheritedVisibility) }));
+    for(const row of visQ) {
+      row.v.mode = "hidden";
+      row.iv.visible = false;
+    }
+    expect(arch.getComponentRevision(Visibility.id)).toBe(visBefore + 1);
+    expect(arch.getComponentRevision(InheritedVisibility.id)).toBe(ivBefore + 1);
+
+    const packedComponents = [
+      Component.Struct("PackedVec2", { v: vec2(0, 0) }),
+      Component.Struct("PackedVec3", { v: vec3(0, 0, 0) }),
+      Component.Struct("PackedVec4", { v: vec4(0, 0, 0, 0) }),
+      Component.Struct("PackedQuat", { q: quat(0, 0, 0, 1) }),
+      Component.Struct("PackedMat4", { m: mat4() }),
+      Component.Struct("PackedColor", { c: color(1, 1, 1, 1) })
+    ];
+    for(const def of packedComponents) {
+      expect(() => enableComponentRevisionTracking(def)).toThrow(/packed view kind/);
+    }
+
+    const OptedIn = Component.Struct("OptedInRev", { n: f32(0) });
+    enableComponentRevisionTracking(OptedIn);
+    const optedEntity = world.spawn(OptedIn());
+    const optedLoc = { arch: undefined as import("../src/ecs/archetype.ts").Archetype | undefined, row: -1 };
+    world._locateEntity(optedEntity, optedLoc);
+    const optedArch = optedLoc.arch!;
+    const optedBefore = optedArch.getComponentRevision(OptedIn.id);
+    for(const row of world.query(query({ o: mut(OptedIn) }))) {
+      row.o.n = 7;
+    }
+    expect(optedArch.getComponentRevision(OptedIn.id)).toBe(optedBefore + 1);
   });
 });

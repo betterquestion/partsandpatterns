@@ -46,7 +46,9 @@ export interface StructComponentDef<S extends ComponentSchema = ComponentSchema>
   readonly fieldNames: readonly string[],
   /** The `managed` ones among `fieldNames`. */
   readonly managedFieldNames: readonly string[],
-  readonly requires: ReadonlyArray<() => ComponentInput>
+  readonly requires: ReadonlyArray<() => ComponentInput>,
+  /** @internal */
+  _trackRevision?: boolean
 }
 
 export interface StructComponentInstance<S extends ComponentSchema = ComponentSchema> {
@@ -202,6 +204,24 @@ export const Component = {
   Relation: defineRelation
 } as const;
 
+const PACKED_FIELD_KINDS = new Set(["vec2", "vec3", "vec4", "quat", "mat4", "color"]);
+
+/**
+ * Enables per-archetype revision bumping on mutable cursor-row writes for a component.
+ * @internal
+ */
+export function enableComponentRevisionTracking(def: StructComponentDef<any>): void {
+  for(const fieldName of def.fieldNames) {
+    const kind = def.schema[fieldName]!.kind;
+    if(PACKED_FIELD_KINDS.has(kind)) {
+      throw new Error(
+        `Cannot enable revision tracking on component "${def.name}": field "${fieldName}" has packed view kind "${kind}" which does not track revisions.`
+      );
+    }
+  }
+  def._trackRevision = true;
+}
+
 export interface BoundCursorView {
   readonly view: Record<string, unknown>,
   bindArchetype(
@@ -225,11 +245,9 @@ function attachPackedAccessors(
   state: CursorRowRef,
   tickSource: ChangeTickSource,
   throwReadOnly: () => never
-): (buf: Float32Array, ticks: Uint32Array | null, revs: Uint32Array | null, revSlot: number) => void {
+): (buf: Float32Array, ticks: Uint32Array | null) => void {
   let buf!: Float32Array;
   let ticks: Uint32Array | null = null;
-  let revs: Uint32Array | null = null;
-  let revSlot = 0;
 
   for(let lane = 0; lane < props.length; lane++) {
     const prop = props[lane]!;
@@ -244,7 +262,6 @@ function attachPackedAccessors(
             const r = state.row;
             buf[r * stride] = val;
             ticks![r] = tickSource._changeTick;
-            if(revs) revs[revSlot] = (revs[revSlot]! + 1) >>> 0;
           }
           : throwReadOnly
       });
@@ -260,18 +277,15 @@ function attachPackedAccessors(
             const r = state.row;
             buf[r * stride + offset] = val;
             ticks![r] = tickSource._changeTick;
-            if(revs) revs[revSlot] = (revs[revSlot]! + 1) >>> 0;
           }
           : throwReadOnly
       });
     }
   }
 
-  return (nextBuf, nextTicks, nextRevs, nextRevSlot) => {
+  return (nextBuf, nextTicks) => {
     buf = nextBuf;
     ticks = nextTicks;
-    revs = nextRevs;
-    revSlot = nextRevSlot;
   };
 }
 
@@ -289,13 +303,14 @@ export function createCursorView(
   let ticks: Uint32Array | null = null;
   let revs: Uint32Array | null = null;
   let revSlot = 0;
+  const trackRevision = mutable && Boolean(def._trackRevision);
   const readOnly = !mutable;
   function throwReadOnly(): never {
     throw new Error(`Cannot mutate read-only component "${def.name}". Wrap it in mut(${def.name}) in your query.`);
   }
 
   const view: Record<string, unknown> = mutable && def.mutableViewMethods ? Object.create(def.mutableViewMethods) : {};
-  const fieldBinders: Array<(columns: Record<string, ColumnStorage>, changedTicks: Uint32Array | null, revs: Uint32Array | null, revSlot: number) => void> = [];
+  const fieldBinders: Array<(columns: Record<string, ColumnStorage>, changedTicks: Uint32Array | null) => void> = [];
 
   for(const fieldName of def.fieldNames) {
     const field = def.schema[fieldName]!;
@@ -305,10 +320,10 @@ export function createCursorView(
         v._attachCursor(state, tickSource, readOnly);
         const bindPacked = attachPackedAccessors(v, 2, VEC2_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
+        fieldBinders.push((cols, changedTicks) => {
           const buf = cols[fieldName] as Float32Array;
-          v._bindArchetype(buf, changedTicks, nextRevs, nextRevSlot);
-          bindPacked(buf, changedTicks, nextRevs, nextRevSlot);
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
@@ -317,10 +332,10 @@ export function createCursorView(
         v._attachCursor(state, tickSource, readOnly);
         const bindPacked = attachPackedAccessors(v, 3, VEC3_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
+        fieldBinders.push((cols, changedTicks) => {
           const buf = cols[fieldName] as Float32Array;
-          v._bindArchetype(buf, changedTicks, nextRevs, nextRevSlot);
-          bindPacked(buf, changedTicks, nextRevs, nextRevSlot);
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
@@ -329,10 +344,10 @@ export function createCursorView(
         v._attachCursor(state, tickSource, readOnly);
         const bindPacked = attachPackedAccessors(v, 4, VEC4_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
+        fieldBinders.push((cols, changedTicks) => {
           const buf = cols[fieldName] as Float32Array;
-          v._bindArchetype(buf, changedTicks, nextRevs, nextRevSlot);
-          bindPacked(buf, changedTicks, nextRevs, nextRevSlot);
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
@@ -341,10 +356,10 @@ export function createCursorView(
         v._attachCursor(state, tickSource, readOnly);
         const bindPacked = attachPackedAccessors(v, 4, VEC4_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
+        fieldBinders.push((cols, changedTicks) => {
           const buf = cols[fieldName] as Float32Array;
-          v._bindArchetype(buf, changedTicks, nextRevs, nextRevSlot);
-          bindPacked(buf, changedTicks, nextRevs, nextRevSlot);
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
@@ -352,8 +367,8 @@ export function createCursorView(
         const v = new Mat4View();
         v._attachCursor(state, tickSource, readOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
-          v._bindArchetype(cols[fieldName] as Float32Array, changedTicks, nextRevs, nextRevSlot);
+        fieldBinders.push((cols, changedTicks) => {
+          v._bindArchetype(cols[fieldName] as Float32Array, changedTicks);
         });
         break;
       }
@@ -362,10 +377,10 @@ export function createCursorView(
         v._attachCursor(state, tickSource, readOnly);
         const bindPacked = attachPackedAccessors(v, 4, COLOR_PROPS, mutable, state, tickSource, throwReadOnly);
         view[fieldName] = v;
-        fieldBinders.push((cols, changedTicks, nextRevs, nextRevSlot) => {
+        fieldBinders.push((cols, changedTicks) => {
           const buf = cols[fieldName] as Float32Array;
-          v._bindArchetype(buf, changedTicks, nextRevs, nextRevSlot);
-          bindPacked(buf, changedTicks, nextRevs, nextRevSlot);
+          v._bindArchetype(buf, changedTicks);
+          bindPacked(buf, changedTicks);
         });
         break;
       }
@@ -380,12 +395,18 @@ export function createCursorView(
             return col[state.row] !== 0;
           },
           set: mutable
-            ? (val: boolean) => {
-              const r = state.row;
-              col[r] = val ? 1 : 0;
-              ticks![r] = tickSource._changeTick;
-              if(revs) revs[revSlot] = (revs[revSlot]! + 1) >>> 0;
-            }
+            ? trackRevision
+              ? (val: boolean) => {
+                const r = state.row;
+                col[r] = val ? 1 : 0;
+                ticks![r] = tickSource._changeTick;
+                revs![revSlot] = (revs![revSlot]! + 1) >>> 0;
+              }
+              : (val: boolean) => {
+                const r = state.row;
+                col[r] = val ? 1 : 0;
+                ticks![r] = tickSource._changeTick;
+              }
             : throwReadOnly
         });
         break;
@@ -401,12 +422,18 @@ export function createCursorView(
             return col[state.row];
           },
           set: mutable
-            ? (val: unknown) => {
-              const r = state.row;
-              col[r] = val;
-              ticks![r] = tickSource._changeTick;
-              if(revs) revs[revSlot] = (revs[revSlot]! + 1) >>> 0;
-            }
+            ? trackRevision
+              ? (val: unknown) => {
+                const r = state.row;
+                col[r] = val;
+                ticks![r] = tickSource._changeTick;
+                revs![revSlot] = (revs![revSlot]! + 1) >>> 0;
+              }
+              : (val: unknown) => {
+                const r = state.row;
+                col[r] = val;
+                ticks![r] = tickSource._changeTick;
+              }
             : throwReadOnly
         });
         break;
@@ -422,12 +449,18 @@ export function createCursorView(
             return col[state.row];
           },
           set: mutable
-            ? (val: number) => {
-              const r = state.row;
-              col[r] = val;
-              ticks![r] = tickSource._changeTick;
-              if(revs) revs[revSlot] = (revs[revSlot]! + 1) >>> 0;
-            }
+            ? trackRevision
+              ? (val: number) => {
+                const r = state.row;
+                col[r] = val;
+                ticks![r] = tickSource._changeTick;
+                revs![revSlot] = (revs![revSlot]! + 1) >>> 0;
+              }
+              : (val: number) => {
+                const r = state.row;
+                col[r] = val;
+                ticks![r] = tickSource._changeTick;
+              }
             : throwReadOnly
         });
         break;
@@ -439,10 +472,12 @@ export function createCursorView(
     view,
     bindArchetype(columns, changedTicks, nextRevs = null, nextRevSlot = 0) {
       ticks = changedTicks;
-      revs = nextRevs;
-      revSlot = nextRevSlot;
+      if(trackRevision) {
+        revs = nextRevs;
+        revSlot = nextRevSlot;
+      }
       for(let i = 0; i < fieldBinders.length; i++) {
-        fieldBinders[i]!(columns, changedTicks, nextRevs, nextRevSlot);
+        fieldBinders[i]!(columns, changedTicks);
       }
     }
   };
