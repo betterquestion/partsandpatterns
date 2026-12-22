@@ -4,27 +4,24 @@
 export interface ColumnViews {
   f32: Float32Array,
   f64: Float64Array,
-  i8: Int8Array,
-  u8: Uint8Array,
-  i16: Int16Array,
-  u16: Uint16Array,
   i32: Int32Array,
-  u32: Uint32Array,
-  i64: BigInt64Array,
-  u64: BigUint64Array
+  u32: Uint32Array
 }
 
 export type ColumnElement = keyof ColumnViews;
 export type ColumnView = ColumnViews[ColumnElement];
 
 const COLUMN_REF = Symbol("partsandpatterns.columnRef");
+const COLUMN_GROUP = Symbol("partsandpatterns.columnGroup");
 
 /** Stands for a whole column inside a filter callback. It is not a row value. */
-export interface ColumnRef<E extends ColumnElement = ColumnElement, S extends number = number> {
+export interface ColumnRef<E extends ColumnElement = ColumnElement> {
   readonly [COLUMN_REF]: true,
   readonly element: E,
-  /** Elements per row. */
-  readonly stride: S,
+  /** Element of row 0 within the column's typed array. */
+  readonly offset: number,
+  /** Elements from one row to the next. */
+  readonly stride: number,
   /** Used in error messages, such as `health.value`. */
   readonly name: string
 }
@@ -39,12 +36,8 @@ function columnToPrimitive(this: ColumnRef, hint: string): string {
   );
 }
 
-export function columnRef<E extends ColumnElement, S extends number = 1>(
-  element: E,
-  name: string,
-  stride: S = 1 as S
-): ColumnRef<E, S> {
-  const ref = { [COLUMN_REF]: true as const, [Symbol.toPrimitive]: columnToPrimitive, element, stride, name };
+export function columnRef<E extends ColumnElement>(element: E, name: string, stride = 1, offset = 0): ColumnRef<E> {
+  const ref = { [COLUMN_REF]: true as const, [Symbol.toPrimitive]: columnToPrimitive, element, offset, stride, name };
   return ref;
 }
 
@@ -52,45 +45,84 @@ export function isColumnRef(value: unknown): value is ColumnRef {
   return typeof value === "object" && value !== null && COLUMN_REF in value;
 }
 
+interface ColumnGroup {
+  readonly [COLUMN_GROUP]: { readonly name: string, readonly example: string }
+}
+
+function columnGroupError(value: ColumnGroup): TypeError {
+  const { name, example } = value[COLUMN_GROUP];
+  return new TypeError(`"${name}" is a group of columns, not a column. Use one of them, such as ${example}.`);
+}
+
+function columnGroupToPrimitive(this: ColumnGroup, hint: string): string {
+  if(hint === "string") return `columns ${this[COLUMN_GROUP].name}`;
+  throw columnGroupError(this);
+}
+
+/**
+ * Mark `parts`, the columns of a composite field such as `transform.position`, so that using the
+ * whole where one column belongs fails with a message naming `example`.
+ */
+export function columnGroup<T extends object>(parts: T, name: string, example: string): T {
+  return Object.defineProperties(parts, {
+    [COLUMN_GROUP]: { value: { name, example } },
+    [Symbol.toPrimitive]: { value: columnGroupToPrimitive }
+  });
+}
+
+/** Explain a value that is not a column reference, if it is a group of them. */
+export function throwIfColumnGroup(value: unknown): void {
+  if(typeof value === "object" && value !== null && COLUMN_GROUP in value) {
+    throw columnGroupError(value as ColumnGroup);
+  }
+}
+
 /**
  * Keeps the rows of `selected[0..count)` that pass, compacted in place in the same order, and
  * returns how many it kept. It must not write to any column, so `defineFilter` only accepts
- * read-only column parameters: a `const` view in C, a `Readonly*Array` in TypeScript.
+ * columns, which are read-only: `PnpFloat32Column` and the like in C, `Float32Column` and the
+ * like from `partsandpatterns/ecs` in TypeScript.
  */
 export type FilterKernel<P extends unknown[] = any[]> = (selected: Uint32Array, count: number, ...args: P) => number;
 
 interface ElementByTag {
   Float32Array: "f32",
   Float64Array: "f64",
-  Int8Array: "i8",
-  Uint8Array: "u8",
-  Int16Array: "i16",
-  Uint16Array: "u16",
   Int32Array: "i32",
-  Uint32Array: "u32",
-  BigInt64Array: "i64",
-  BigUint64Array: "u64"
+  Uint32Array: "u32"
 }
 
-/** What a filter accepts for one kernel parameter: a column for a view, otherwise the scalar. */
+/** The shape of `Float32Column` and the like, which `math` may not import from `ecs`. */
+interface ColumnShape<TData> {
+  readonly data: TData,
+  readonly offset: number,
+  readonly stride: number,
+  readonly length: number
+}
+
+/** What a filter accepts for one kernel parameter: a column reference for a column, otherwise the scalar. */
 export type FilterArg<T> =
   T extends number | boolean | bigint
     ? T
-    : T extends { readonly [Symbol.toStringTag]: infer Tag extends keyof ElementByTag }
-      ? ColumnRef<ElementByTag[Tag], 1>
+    : T extends ColumnShape<{ readonly [Symbol.toStringTag]: infer Tag extends keyof ElementByTag }>
+      ? ColumnRef<ElementByTag[Tag]>
       : never;
 
 export type FilterArgs<P extends unknown[]> = { [K in keyof P]: FilterArg<P[K]> };
 
-// Only writable typed arrays have `set`. `any` is left alone.
-type IsWritableColumn<T> =
+// Scalars and columns over data without `set`, which only writable typed arrays have. `any` is left alone.
+type IsKernelArg<T> =
   0 extends 1 & T
-    ? false
-    : T extends { set(...args: never[]): unknown } ? true : false;
+    ? true
+    : T extends number | boolean | bigint
+      ? true
+      : T extends ColumnShape<infer TData>
+        ? TData extends { set(...args: never[]): unknown } ? false : true
+        : false;
 
 type ReadonlyColumnsOnly<P extends unknown[]> =
-  true extends { [K in keyof P]: IsWritableColumn<P[K]> }[number]
-    ? { readonly "filter kernels must take read-only column views": never }
+  false extends { [K in keyof P]: IsKernelArg<P[K]> }[number]
+    ? { readonly "filter kernels must take read-only columns, such as Float32Column, not views": never }
     : unknown;
 
 export type ColumnResolver = (ref: ColumnRef) => ColumnView;
@@ -101,12 +133,23 @@ export interface FilterDescriptor {
   apply(selected: Uint32Array, count: number, rowCount: number, resolve: ColumnResolver): number
 }
 
+/** What a kernel receives for a column. One object per argument, rebound for each archetype. */
+interface BoundColumn {
+  data: ColumnView,
+  readonly offset: number,
+  readonly stride: number,
+  length: number
+}
+
+const UNBOUND = new Float32Array(0);
+
 class KernelFilter implements FilterDescriptor {
   readonly columns: ColumnRef[] = [];
   private readonly slots: number[] = [];
   private readonly kernel: FilterKernel;
-  // Column positions are overwritten with each archetype's views before the kernel runs.
+  // Column positions hold BoundColumns.
   private readonly args: any[];
+  private running = false;
 
   constructor(kernel: FilterKernel, args: unknown[]) {
     this.kernel = kernel;
@@ -114,38 +157,51 @@ class KernelFilter implements FilterDescriptor {
     for(let i = 0; i < args.length; i++) {
       const arg = args[i];
       if(isColumnRef(arg)) {
-        if(arg.stride !== 1) {
-          throw new TypeError(`Column "${arg.name}" is strided (stride ${arg.stride}). Filters only read tightly packed columns.`);
-        }
         this.columns.push(arg);
         this.slots.push(i);
+        args[i] = { data: UNBOUND, offset: arg.offset, stride: arg.stride, length: 0 } satisfies BoundColumn;
       } else if(typeof arg !== "number" && typeof arg !== "boolean" && typeof arg !== "bigint") {
+        throwIfColumnGroup(arg);
         throw new TypeError(`Filter argument ${i + 1} must be a column reference, number, boolean or bigint.`);
       }
     }
   }
 
   apply(selected: Uint32Array, count: number, rowCount: number, resolve: ColumnResolver): number {
-    const args = this.args;
+    // A kernel written in TypeScript may run this filter again, which must not rebind its columns.
+    const running = this.running;
+    let args = this.args;
+    if(running) {
+      args = [...args];
+      for(const slot of this.slots) args[slot] = { ...args[slot] };
+    }
     for(let i = 0; i < this.slots.length; i++) {
       const ref = this.columns[i]!;
       const view = resolve(ref);
-      if(view.length < rowCount) {
-        throw new RangeError(`Column "${ref.name}" has ${view.length} rows, expected at least ${rowCount}.`);
+      if(rowCount > 0 && ref.offset + (rowCount - 1) * ref.stride >= view.length) {
+        const rows = Math.max(0, Math.ceil((view.length - ref.offset) / ref.stride));
+        throw new RangeError(`Column "${ref.name}" has ${rows} rows, expected at least ${rowCount}.`);
       }
-      args[this.slots[i]!] = view;
+      const column = args[this.slots[i]!] as BoundColumn;
+      column.data = view;
+      column.length = rowCount;
     }
     // Spreading allocates in QuickJS, so the common arities are spelled out.
     const kernel = this.kernel;
     let kept: number;
-    switch(args.length) {
-      case 1: kept = kernel(selected, count, args[0]); break;
-      case 2: kept = kernel(selected, count, args[0], args[1]); break;
-      case 3: kept = kernel(selected, count, args[0], args[1], args[2]); break;
-      case 4: kept = kernel(selected, count, args[0], args[1], args[2], args[3]); break;
-      case 5: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4]); break;
-      case 6: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5]); break;
-      default: kept = kernel(selected, count, ...args);
+    this.running = true;
+    try {
+      switch(args.length) {
+        case 1: kept = kernel(selected, count, args[0]); break;
+        case 2: kept = kernel(selected, count, args[0], args[1]); break;
+        case 3: kept = kernel(selected, count, args[0], args[1], args[2]); break;
+        case 4: kept = kernel(selected, count, args[0], args[1], args[2], args[3]); break;
+        case 5: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4]); break;
+        case 6: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5]); break;
+        default: kept = kernel(selected, count, ...args);
+      }
+    } finally {
+      this.running = running;
     }
     if(!(kept >= 0 && kept <= count)) {
       throw new RangeError(`Filter kernel returned ${kept} for ${count} candidate rows.`);
@@ -156,8 +212,8 @@ class KernelFilter implements FilterDescriptor {
 
 /**
  * Turn a kernel, usually a function imported from a `.c` file, into a filter. The filter takes
- * a column reference for each view parameter after `selected` and `count`, and a value for each
- * scalar parameter.
+ * a column reference for each column parameter after `selected` and `count`, and a value for
+ * each scalar parameter.
  */
 export function defineFilter<P extends unknown[]>(
   kernel: FilterKernel<P> & ReadonlyColumnsOnly<P>

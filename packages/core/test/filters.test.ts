@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   acquireSelection,
+  columnGroup,
   columnRef,
   evaluateFilters,
   releaseSelection,
@@ -15,7 +16,13 @@ import {
   type ColumnView
 } from "../src/math/filter.ts";
 import { defineFilter, lessThan, withinCircle, type FilterDescriptor } from "../src/math/index.ts";
-import type { ReadonlyFloat32Array, ReadonlyInt32Array, ReadonlyUint8Array } from "../src/ecs/index.ts";
+import type {
+  Float32Column,
+  Int32Column,
+  ReadonlyFloat32Array,
+  ReadonlyInt32Array,
+  Uint32Column
+} from "../src/ecs/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const CORE_PKG_DIR = resolve(REPO_ROOT, "packages", "core");
@@ -25,20 +32,20 @@ const health = columnRef("f32", "health.value");
 const armor = columnRef("i32", "armor.value");
 
 // TypeScript stand-ins for kernels, following the same contract.
-const below = defineFilter((selected: Uint32Array, count: number, values: ReadonlyFloat32Array, limit: number) => {
+const below = defineFilter((selected: Uint32Array, count: number, values: Float32Column, limit: number) => {
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
-    if(values[row]! < limit) selected[kept++] = row;
+    if(values.data[values.offset + row * values.stride]! < limit) selected[kept++] = row;
   }
   return kept;
 });
 
-const equals = defineFilter((selected: Uint32Array, count: number, values: ReadonlyInt32Array, wanted: number) => {
+const equals = defineFilter((selected: Uint32Array, count: number, values: Int32Column, wanted: number) => {
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
-    if(values[row] === wanted) selected[kept++] = row;
+    if(values.data[values.offset + row * values.stride] === wanted) selected[kept++] = row;
   }
   return kept;
 });
@@ -134,12 +141,50 @@ describe("filter evaluator", () => {
     }
   });
 
+  test("binds interleaved columns to one object, rebound for each set of rows", () => {
+    const seen: Array<{ column: Float32Column, data: unknown, offset: number, stride: number, length: number }> = [];
+    const spy = defineFilter((_selected: Uint32Array, count: number, column: Float32Column) => {
+      seen.push({ column, data: column.data, offset: column.offset, stride: column.stride, length: column.length });
+      return count;
+    });
+    const filter = spy(columnRef("f32", "position.z", 3, 2));
+    const first = new Float32Array(9);
+    const second = new Float32Array(6);
+    run([filter], 3, () => first);
+    run([filter], 2, () => second);
+    expect(seen.map(({ data, offset, stride, length }) => [data, offset, stride, length]))
+      .toEqual([[first, 2, 3, 3], [second, 2, 3, 2]]);
+    expect(seen[1]!.column).toBe(seen[0]!.column);
+  });
+
+  test("keeps the outer columns when a kernel runs its own filter again", () => {
+    const outer = new Float32Array([1, 2, 3]);
+    const inner = new Float32Array([4, 5]);
+    let nested: FilterDescriptor | undefined;
+    const lengths: number[] = [];
+    const filter = defineFilter((_selected: Uint32Array, count: number, column: Float32Column) => {
+      if(column.data === outer) {
+        run([nested!], 2, () => inner);
+        expect(column.data).toBe(outer);
+      }
+      lengths.push(column.length);
+      return count;
+    });
+    nested = filter(health);
+    run([nested], 3, () => outer);
+    expect(lengths).toEqual([2, 3]);
+  });
+
   test("rejects columns and arguments a kernel could not read correctly", () => {
-    const position = columnRef("f32", "position.value", 2);
     const untyped = below as (values: unknown, limit: number) => FilterDescriptor;
-    expect(() => untyped(position, 1)).toThrow(/"position\.value" is strided \(stride 2\)/);
+    const position = columnGroup({ x: columnRef("f32", "position.x", 2) }, "position", "position.x");
+    expect(() => untyped(position, 1)).toThrow(/"position" is a group of columns.*such as position\.x\./);
     expect(() => untyped({ x: 1 }, 1)).toThrow(/argument 1 must be a column reference/);
     expect(() => run([below(health, 25)], 6, resolver)).toThrow(/"health\.value" has 5 rows, expected at least 6/);
+    // Five elements hold two whole rows of stride 3 from offset 1
+    const z = columnRef("f32", "position.z", 3, 1);
+    expect(run([below(z, 100)], 2, () => new Float32Array(5))).toEqual([0, 1]);
+    expect(() => run([below(z, 100)], 3, () => new Float32Array(5))).toThrow(/"position\.z" has 2 rows, expected at least 3/);
     const broken = defineFilter((_selected: Uint32Array, count: number) => count + 1);
     expect(() => run([broken()], 5, resolver)).toThrow(/returned 6 for 5/);
   });
@@ -149,8 +194,9 @@ describe("built-in filters without a host", () => {
   test("reject unsupported columns by name", () => {
     const untyped = lessThan as (values: unknown, limit: number) => FilterDescriptor;
     expect(() => untyped(armor, 1)).toThrow(/lessThan\(\) only supports f32 columns, and "armor\.value" is i32/);
-    expect(() => untyped(columnRef("f32", "position.value", 2), 1)).toThrow(/strided columns.*stride 2/);
     expect(() => untyped(12, 1)).toThrow(/expects a column reference/);
+    const position = columnGroup({ x: columnRef("f32", "position.x", 2) }, "position", "position.x");
+    expect(() => untyped(position, 1)).toThrow(/such as position\.x\./);
     const untypedCircle = withinCircle as (x: unknown, y: unknown, center: [number, number], radius: number) => FilterDescriptor;
     expect(() => untypedCircle(health, armor, [0, 0], 1)).toThrow(/withinCircle\(\) only supports f32 columns/);
   });
@@ -184,20 +230,19 @@ describe("built-in filters without a host", () => {
 export function filterTypeTests(): void {
   const f32 = columnRef("f32", "a");
   const i32 = columnRef("i32", "b");
-  const bytes = columnRef("u8", "c");
-  const strided = columnRef("f32", "d", 2);
+  const u32 = columnRef("u32", "c");
+  const strided = columnRef("f32", "d", 3, 2);
 
   const ok: FilterDescriptor[] = [
     lessThan(f32, 25),
-    withinCircle(f32, f32, { x: 0, y: 0 }, 10),
+    lessThan(strided, 25),
+    withinCircle(f32, strided, { x: 0, y: 0 }, 10),
     withinCircle(f32, f32, [0, 0], 10)
   ];
   // @ts-expect-error a plain number is not a column
   lessThan(25, 25);
   // @ts-expect-error only f32 columns
   lessThan(i32, 25);
-  // @ts-expect-error strided columns are not tightly packed
-  lessThan(strided, 25);
   // @ts-expect-error a column is not a scalar
   lessThan(f32, f32);
   // @ts-expect-error both coordinates must be f32 columns
@@ -207,28 +252,32 @@ export function filterTypeTests(): void {
   const kernel = null as unknown as (
     selected: Uint32Array,
     count: number,
-    q: { readonly [Symbol.toStringTag]: "Int32Array" },
-    mask: ReadonlyUint8Array,
+    q: Int32Column,
+    mask: Uint32Column,
     limit: number,
     exact: boolean
   ) => number;
   const filter = defineFilter(kernel);
-  ok.push(filter(i32, bytes, 3, true));
+  ok.push(filter(i32, u32, 3, true));
   // @ts-expect-error wrong element type
-  filter(f32, bytes, 3, true);
+  filter(f32, u32, 3, true);
   // @ts-expect-error a plain number is not a column
-  filter(1, bytes, 3, true);
+  filter(1, u32, 3, true);
   // @ts-expect-error a boolean is not a column
   filter(i32, true, 3, true);
   // @ts-expect-error boolean scalars need a boolean
-  filter(i32, bytes, 3, 1);
+  filter(i32, u32, 3, 1);
   // @ts-expect-error every parameter is required
-  filter(i32, bytes, 3);
+  filter(i32, u32, 3);
 
+  // @ts-expect-error kernels take columns, not views
+  defineFilter((_selected: Uint32Array, count: number, _values: ReadonlyFloat32Array) => count);
   // @ts-expect-error a kernel must not be able to write a column
   defineFilter((_selected: Uint32Array, count: number, _values: Float32Array) => count);
-  // @ts-expect-error one writable column is enough to reject it
-  defineFilter((_selected: Uint32Array, count: number, _q: ReadonlyInt32Array, _out: Int32Array, _limit: number) => count);
+  // @ts-expect-error one view is enough to reject it
+  defineFilter((_selected: Uint32Array, count: number, _q: Int32Column, _out: ReadonlyInt32Array, _limit: number) => count);
+  // @ts-expect-error column data must be read-only
+  defineFilter((_selected: Uint32Array, count: number, _v: { data: Float32Array, offset: number, stride: number, length: number }) => count);
 
   // @ts-expect-error a kernel takes the Uint32Array of rows first
   defineFilter((selected: Float32Array, count: number) => count + selected.length);
@@ -249,9 +298,11 @@ describe("filters over imported C functions", () => {
     const dir = mkdtempSync(join(tmpdir(), "pnp-filter-tsc-"));
     try {
       copyFileSync(HEX_SOURCE, join(dir, "hex-distance.c"));
-      writeFileSync(join(dir, "writes-column.c"), [
+      writeFileSync(join(dir, "views.c"), [
         "#include <partsandpatterns.h>",
-        "PNP_EXPORT uint32_t writes_column(PnpMutableUint32View selected, uint32_t count, PnpMutableFloat32View values);"
+        "PNP_EXPORT uint32_t writes_column(PnpMutableUint32View selected, uint32_t count, PnpMutableFloat32View values);",
+        "PNP_EXPORT uint32_t reads_view(PnpMutableUint32View selected, uint32_t count, PnpFloat32View values);",
+        "PNP_EXPORT uint32_t reads_wide(PnpMutableUint32View selected, uint32_t count, PnpFloat64Column a, PnpUint32Column b);"
       ].join("\n"));
       writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
         compilerOptions: {
@@ -272,8 +323,8 @@ describe("filters over imported C functions", () => {
       writeFileSync(join(dir, "main.ts"), [
         "import { defineFilter, type ColumnRef, type FilterDescriptor } from \"partsandpatterns/math\";",
         "import { within_hex_distance } from \"./hex-distance.c\";",
-        "declare const q: ColumnRef<\"i32\", 1>;",
-        "declare const f: ColumnRef<\"f32\", 1>;",
+        "declare const q: ColumnRef<\"i32\">;",
+        "declare const f: ColumnRef<\"f32\">;",
         "const withinHexDistance = defineFilter(within_hex_distance);",
         "export const ok: FilterDescriptor = withinHexDistance(q, q, 0, 0, 3);",
         "// @ts-expect-error a plain number is not a column",
@@ -284,9 +335,17 @@ describe("filters over imported C functions", () => {
         "withinHexDistance(q, q, q, 0, 3);",
         "// @ts-expect-error every parameter is required",
         "withinHexDistance(q, q, 0, 0);",
-        "import { writes_column } from \"./writes-column.c\";",
-        "// @ts-expect-error a mutable column view would let the kernel write",
-        "defineFilter(writes_column);"
+        "import { reads_view, reads_wide, writes_column } from \"./views.c\";",
+        "// @ts-expect-error a mutable view would let the kernel write",
+        "defineFilter(writes_column);",
+        "// @ts-expect-error kernels take columns, not views",
+        "defineFilter(reads_view);",
+        "declare const d: ColumnRef<\"f64\">;",
+        "declare const u: ColumnRef<\"u32\">;",
+        "const wide = defineFilter(reads_wide);",
+        "export const ok2: FilterDescriptor = wide(d, u);",
+        "// @ts-expect-error wrong element types",
+        "wide(f, u);"
       ].join("\n"));
 
       const result = spawnSync("bun", ["x", "tsc", "-p", join(dir, "tsconfig.json"), "--noEmit", "--runExternalCode"], {

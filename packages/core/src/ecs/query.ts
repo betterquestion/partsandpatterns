@@ -1,5 +1,6 @@
 import {
   acquireSelection,
+  columnGroup,
   columnRef,
   evaluateFilters,
   releaseSelection,
@@ -78,7 +79,7 @@ export type ConditionRow<S extends QueryShape> = {
 
 export type QueryCondition<S extends QueryShape> = (row: ConditionRow<S>) => boolean;
 
-/** A field that `where()` cannot filter on: only scalar numeric fields can be. */
+/** A field that `where()` cannot filter on, such as a `bool` or `managed` one. */
 export interface UnfilterableField<K extends FieldKind = FieldKind> {
   readonly unfilterable: K
 }
@@ -91,12 +92,31 @@ interface FilterElementByKind {
   entityRef: "f64"
 }
 
+/** The components of a composite field, each a column of its own, such as `position.x`. */
+export type FilterColumnGroup<N extends string> = {
+  readonly [C in N]: ColumnRef<"f32">
+};
+
+interface FilterComponentsByKind {
+  vec2: "x" | "y",
+  vec3: "x" | "y" | "z",
+  vec4: "x" | "y" | "z" | "w",
+  quat: "x" | "y" | "z" | "w",
+  color: "r" | "g" | "b" | "a"
+}
+
 type FilterColumnOfKind<K extends FieldKind> =
-  K extends keyof FilterElementByKind ? ColumnRef<FilterElementByKind[K], 1> : UnfilterableField<K>;
+  K extends keyof FilterElementByKind
+    ? ColumnRef<FilterElementByKind[K]>
+    : K extends keyof FilterComponentsByKind
+      ? FilterColumnGroup<FilterComponentsByKind[K]>
+      : K extends "mat4"
+        ? { readonly translation: FilterColumnGroup<"x" | "y" | "z"> }
+        : UnfilterableField<K>;
 
 type FilterColumn<F> =
   F extends FieldDescriptor<any, any, infer K>
-    ? FieldKind extends K ? ColumnRef<ColumnElement, 1> : FilterColumnOfKind<K>
+    ? FieldKind extends K ? ColumnRef<ColumnElement> : FilterColumnOfKind<K>
     : never;
 
 type TermFilterColumns<T> =
@@ -536,35 +556,65 @@ const FILTER_ELEMENTS: Partial<Record<FieldKind, ColumnElement>> = {
   entityRef: "f64"
 };
 
+/** Components of the composite fields, in storage order. */
+const FILTER_COMPONENTS: Partial<Record<FieldKind, readonly string[]>> = {
+  vec2: ["x", "y"],
+  vec3: ["x", "y", "z"],
+  vec4: ["x", "y", "z", "w"],
+  quat: ["x", "y", "z", "w"],
+  color: ["r", "g", "b", "a"]
+};
+
+/** Matrices are column-major, so the translation is elements 12, 13 and 14. */
+const MAT4_TRANSLATION_OFFSET = 12;
+
 interface QueryColumnRef extends ColumnRef {
   readonly compId: number,
   readonly field: string
 }
 
 interface FilterColumnTable {
-  readonly columns: Record<string, Record<string, ColumnRef>>,
+  readonly columns: Record<string, Record<string, unknown>>,
   /** The references belonging to this query. */
   readonly refs: ReadonlySet<ColumnRef>,
   readonly optionalIds: ReadonlySet<number>
 }
 
 function createFilterColumns(terms: readonly ParsedTerm[]): FilterColumnTable {
-  const columns: Record<string, Record<string, ColumnRef>> = {};
+  const columns: Record<string, Record<string, unknown>> = {};
   const refs = new Set<ColumnRef>();
   const optionalIds = new Set<number>();
   for(const term of terms) {
     const def = term.def;
     if(def.__kind !== "struct") continue;
     if(term.optional) optionalIds.add(def.id);
-    const fields: Record<string, ColumnRef> = {};
+    const fields: Record<string, unknown> = {};
     for(const field of def.fieldNames) {
       const kind = def.schema[field]!.kind as FieldKind;
-      const element = FILTER_ELEMENTS[kind];
+      const stride = def.schema[field]!.stride;
       const name = `${term.key}.${field}`;
-      if(element) {
-        const ref = Object.assign(columnRef(element, name), { compId: def.id, field });
+      function createRef(element: ColumnElement, refName: string, offset: number): ColumnRef {
+        const ref = Object.assign(columnRef(element, refName, stride, offset), { compId: def.id, field });
         refs.add(ref);
-        fields[field] = ref;
+        return ref;
+      }
+      function createGroup(groupName: string, components: readonly string[], offset: number): object {
+        const group: Record<string, ColumnRef> = {};
+        for(let i = 0; i < components.length; i++) {
+          const component = components[i]!;
+          group[component] = createRef("f32", `${groupName}.${component}`, offset + i);
+        }
+        return columnGroup(group, groupName, `${groupName}.${components[0]}`);
+      }
+      const element = FILTER_ELEMENTS[kind];
+      const components = FILTER_COMPONENTS[kind];
+      if(element) {
+        fields[field] = createRef(element, name, 0);
+      } else if(components) {
+        fields[field] = createGroup(name, components, 0);
+      } else if(kind === "mat4") {
+        const translation = createGroup(`${name}.translation`, ["x", "y", "z"], MAT4_TRANSLATION_OFFSET);
+        fields[field] = columnGroup({ translation }, name, `${name}.translation.x`);
       } else {
         Object.defineProperty(fields, field, {
           get(): never {
@@ -1134,8 +1184,9 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
   /**
    * Narrow this query by column filters, such as `({ health }) => lessThan(health.value, 25)`.
    * The callback runs once, now, over references to whole columns, and returns one filter or a
-   * non-empty array of filters that must all pass. Only scalar numeric fields can be filtered,
-   * and an entity lacking an optional component never matches a filter on its fields.
+   * non-empty array of filters that must all pass. Numeric fields can be filtered, composite ones
+   * by component, such as `position.x`, and matrices by `matrix.translation.x`. An entity lacking
+   * an optional component never matches a filter on its fields.
    */
   where(build: FilterBuilder<S>): QueryView<S> {
     if(typeof build !== "function" || "__kind" in build) {

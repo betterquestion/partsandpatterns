@@ -104,6 +104,7 @@ export {
   type ChunkComponentColumns,
   type ConditionRow,
   type FilterBuilder,
+  type FilterColumnGroup,
   type FilterColumns,
   type NotFilter,
   type OptionalTerm,
