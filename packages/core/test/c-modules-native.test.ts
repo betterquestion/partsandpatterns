@@ -614,7 +614,12 @@ describe("native QuickJS C module integration", () => {
         exports: Array<{ moduleId: string, name: string }>
       }>(res.stdout);
       expect(data.position).toEqual([1, 12, 23]);
-      expect(data.exports).toEqual([{ moduleId: "src/sim", name: "integrate" }]);
+      // The host's own filter kernels are registered ahead of the game's modules.
+      expect(data.exports).toEqual([
+        { moduleId: "partsandpatterns:filters", name: "less_than" },
+        { moduleId: "partsandpatterns:filters", name: "within_circle" },
+        { moduleId: "src/sim", name: "integrate" }
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

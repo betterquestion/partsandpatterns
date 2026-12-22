@@ -239,11 +239,19 @@ set(PP_HOST_RUNTIME_SOURCES
   src/js_bindings_audio.c
   src/js_bindings_addons.c
   src/js_bindings_c_modules.c
+  src/c_builtin_filters.c
   src/js_bindings_window.c
   src/js_host.c
   src/js_bindings_transforms.c
   src/event_loop.c
 )
+
+# Filter kernels are hot loops, so optimise them in debug hosts too, as game C modules are.
+# Contraction stays off so that results do not depend on whether the target has FMA.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(src/c_builtin_filters.c PROPERTIES
+    COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>;-ffp-contract=off")
+endif()
 
 add_library(partsandpatterns-host-static STATIC ${PP_HOST_RUNTIME_SOURCES})
 
