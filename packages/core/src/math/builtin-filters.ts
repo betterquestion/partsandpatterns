@@ -11,8 +11,13 @@ interface FilterHostGlobal {
   }
 }
 
-type LessThanKernel = FilterKernel<[values: Float32Array, limit: number]>;
-type WithinCircleKernel = FilterKernel<[x: Float32Array, y: Float32Array, centerX: number, centerY: number, radius: number]>;
+// `ReadonlyFloat32Array`, which `math` may not import from `ecs`.
+type Float32Column = Pick<Float32Array, "length" | typeof Symbol.toStringTag> & { readonly [index: number]: number };
+
+type LessThanParams = [values: Float32Column, limit: number];
+type WithinCircleParams = [x: Float32Column, y: Float32Column, centerX: number, centerY: number, radius: number];
+type LessThanKernel = FilterKernel<LessThanParams>;
+type WithinCircleKernel = FilterKernel<WithinCircleParams>;
 
 function bindKernel(name: string): unknown {
   const cModules = (globalThis as FilterHostGlobal).__partsAndPatternsHost?.cModules;
@@ -26,17 +31,15 @@ function bindKernel(name: string): unknown {
 let boundLessThan: LessThanKernel | undefined;
 let boundWithinCircle: WithinCircleKernel | undefined;
 
-const lessThanFilter = defineFilter<[values: Float32Array, limit: number]>((selected, count, values, limit) => {
+const lessThanFilter = defineFilter<LessThanParams>((selected, count, values, limit) => {
   boundLessThan ??= bindKernel("less_than") as LessThanKernel;
   return boundLessThan(selected, count, values, limit);
 });
 
-const withinCircleFilter = defineFilter<[x: Float32Array, y: Float32Array, centerX: number, centerY: number, radius: number]>(
-  (selected, count, x, y, centerX, centerY, radius) => {
-    boundWithinCircle ??= bindKernel("within_circle") as WithinCircleKernel;
-    return boundWithinCircle(selected, count, x, y, centerX, centerY, radius);
-  }
-);
+const withinCircleFilter = defineFilter<WithinCircleParams>((selected, count, x, y, centerX, centerY, radius) => {
+  boundWithinCircle ??= bindKernel("within_circle") as WithinCircleKernel;
+  return boundWithinCircle(selected, count, x, y, centerX, centerY, radius);
+});
 
 function requireFloat32Column(filter: string, ref: ColumnRef): void {
   if(!isColumnRef(ref)) {

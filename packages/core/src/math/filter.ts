@@ -43,7 +43,8 @@ export function isColumnRef(value: unknown): value is ColumnRef {
 
 /**
  * Keeps the rows of `selected[0..count)` that pass, compacted in place in the same order, and
- * returns how many it kept. It must not write to any column.
+ * returns how many it kept. It must not write to any column, so `defineFilter` only accepts
+ * read-only column parameters: a `const` view in C, a `Readonly*Array` in TypeScript.
  */
 export type FilterKernel<P extends unknown[] = any[]> = (selected: Uint32Array, count: number, ...args: P) => number;
 
@@ -69,6 +70,17 @@ export type FilterArg<T> =
       : never;
 
 export type FilterArgs<P extends unknown[]> = { [K in keyof P]: FilterArg<P[K]> };
+
+// Only writable typed arrays have `set`. `any` is left alone.
+type IsWritableColumn<T> =
+  0 extends 1 & T
+    ? false
+    : T extends { set(...args: never[]): unknown } ? true : false;
+
+type ReadonlyColumnsOnly<P extends unknown[]> =
+  true extends { [K in keyof P]: IsWritableColumn<P[K]> }[number]
+    ? { readonly "filter kernels must take read-only column views": never }
+    : unknown;
 
 export type ColumnResolver = (ref: ColumnRef) => ColumnView;
 
@@ -136,7 +148,9 @@ class KernelFilter implements FilterDescriptor {
  * a column reference for each view parameter after `selected` and `count`, and a value for each
  * scalar parameter.
  */
-export function defineFilter<P extends unknown[]>(kernel: FilterKernel<P>): (...args: FilterArgs<P>) => FilterDescriptor {
+export function defineFilter<P extends unknown[]>(
+  kernel: FilterKernel<P> & ReadonlyColumnsOnly<P>
+): (...args: FilterArgs<P>) => FilterDescriptor {
   return function filter(...args) {
     return new KernelFilter(kernel as unknown as FilterKernel, args as unknown[]);
   };

@@ -15,6 +15,7 @@ import {
   type ColumnView
 } from "../src/math/filter.ts";
 import { defineFilter, lessThan, withinCircle, type FilterDescriptor } from "../src/math/index.ts";
+import type { ReadonlyFloat32Array, ReadonlyInt32Array, ReadonlyUint8Array } from "../src/ecs/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const CORE_PKG_DIR = resolve(REPO_ROOT, "packages", "core");
@@ -24,7 +25,7 @@ const health = columnRef("f32", "health.value");
 const armor = columnRef("i32", "armor.value");
 
 // TypeScript stand-ins for kernels, following the same contract.
-const below = defineFilter((selected: Uint32Array, count: number, values: Float32Array, limit: number) => {
+const below = defineFilter((selected: Uint32Array, count: number, values: ReadonlyFloat32Array, limit: number) => {
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
@@ -33,7 +34,7 @@ const below = defineFilter((selected: Uint32Array, count: number, values: Float3
   return kept;
 });
 
-const equals = defineFilter((selected: Uint32Array, count: number, values: Int32Array, wanted: number) => {
+const equals = defineFilter((selected: Uint32Array, count: number, values: ReadonlyInt32Array, wanted: number) => {
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
@@ -207,7 +208,7 @@ export function filterTypeTests(): void {
     selected: Uint32Array,
     count: number,
     q: { readonly [Symbol.toStringTag]: "Int32Array" },
-    mask: Uint8Array,
+    mask: ReadonlyUint8Array,
     limit: number,
     exact: boolean
   ) => number;
@@ -223,6 +224,11 @@ export function filterTypeTests(): void {
   filter(i32, bytes, 3, 1);
   // @ts-expect-error every parameter is required
   filter(i32, bytes, 3);
+
+  // @ts-expect-error a kernel must not be able to write a column
+  defineFilter((_selected: Uint32Array, count: number, _values: Float32Array) => count);
+  // @ts-expect-error one writable column is enough to reject it
+  defineFilter((_selected: Uint32Array, count: number, _q: ReadonlyInt32Array, _out: Int32Array, _limit: number) => count);
 
   // @ts-expect-error a kernel takes the Uint32Array of rows first
   defineFilter((selected: Float32Array, count: number) => count + selected.length);
@@ -243,6 +249,10 @@ describe("filters over imported C functions", () => {
     const dir = mkdtempSync(join(tmpdir(), "pnp-filter-tsc-"));
     try {
       copyFileSync(HEX_SOURCE, join(dir, "hex-distance.c"));
+      writeFileSync(join(dir, "writes-column.c"), [
+        "#include <partsandpatterns.h>",
+        "PNP_EXPORT uint32_t writes_column(PnpMutableUint32View selected, uint32_t count, PnpMutableFloat32View values);"
+      ].join("\n"));
       writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
         compilerOptions: {
           noEmit: true,
@@ -273,7 +283,10 @@ describe("filters over imported C functions", () => {
         "// @ts-expect-error a column is not a scalar",
         "withinHexDistance(q, q, q, 0, 3);",
         "// @ts-expect-error every parameter is required",
-        "withinHexDistance(q, q, 0, 0);"
+        "withinHexDistance(q, q, 0, 0);",
+        "import { writes_column } from \"./writes-column.c\";",
+        "// @ts-expect-error a mutable column view would let the kernel write",
+        "defineFilter(writes_column);"
       ].join("\n"));
 
       const result = spawnSync("bun", ["x", "tsc", "-p", join(dir, "tsconfig.json"), "--noEmit", "--runExternalCode"], {
