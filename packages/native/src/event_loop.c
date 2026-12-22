@@ -73,6 +73,7 @@ int run_script_mode(const char *code, size_t len, const char *filename) {
   }
 
   free_pending_fs_promises(ctx);
+  release_c_modules_bindings(ctx);
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
   parts_and_patterns_font_shutdown();
@@ -368,6 +369,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
   JS_FreeValue(ctx, global);
 
   free_pending_fs_promises(ctx);
+  release_c_modules_bindings(ctx);
   JS_FreeContext(ctx);
   JS_FreeRuntime(rt);
 

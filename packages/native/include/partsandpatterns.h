@@ -125,6 +125,34 @@ typedef struct PnpMutableUint64View {
   uint32_t length;
 } PnpMutableUint64View;
 
+/*
+ * Read-only columns that may be interleaved with others, for column filter kernels. length
+ * counts rows, and row i is data[i * stride].
+ */
+typedef struct PnpFloat32Column {
+  const float *data;
+  uint32_t length;
+  uint32_t stride;
+} PnpFloat32Column;
+
+typedef struct PnpFloat64Column {
+  const double *data;
+  uint32_t length;
+  uint32_t stride;
+} PnpFloat64Column;
+
+typedef struct PnpInt32Column {
+  const int32_t *data;
+  uint32_t length;
+  uint32_t stride;
+} PnpInt32Column;
+
+typedef struct PnpUint32Column {
+  const uint32_t *data;
+  uint32_t length;
+  uint32_t stride;
+} PnpUint32Column;
+
 #ifdef __cplusplus
 }
 #endif

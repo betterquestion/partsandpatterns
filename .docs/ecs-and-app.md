@@ -83,9 +83,9 @@ for (const { health } of weak) {
 }
 
 // An array, or a chain of where() calls, keeps rows that pass every filter.
-// Here `position` is a component with f32 fields `x` and `y`.
-enemies.where(({ position, health }) => [
-  withinCircle(position.x, position.y, center, 10),
+// `transform` is the built-in Transform, whose position is a vec3.
+enemies.where(({ transform, health }) => [
+  withinCircle(transform.position.x, transform.position.z, center, 10),
   lessThan(health.value, 25)
 ]);
 
@@ -96,10 +96,37 @@ enemies.where(({ health }) => lessThan(health.value, 25)).find(row => canAttack(
 
 - Other arguments, such as `center`, `radius` and a limit, are read when `where()` is called. Call it where those values are current, usually inside the system.
 - Each filter only tests the rows the previous ones kept, so put the most selective or cheapest first.
-- `lessThan(column, limit)` and `withinCircle(x, y, center, radius)` are built in and take `f32` columns. They agree with `value < limit` and `dx * dx + dy * dy <= radius * radius` in TypeScript, so NaN never matches. A negative radius throws. Both need the native host.
+- `lessThan(column, limit)` and `withinCircle(x, y, center, radius)` are built in and take `f32` columns, including the components of composite fields. They agree with `value < limit` and `dx * dx + dy * dy <= radius * radius` in TypeScript, so NaN never matches. A negative radius throws. Both need the native host.
 - For anything else, [write a filter in C](./native-c-modules.md#6-column-filter-kernels).
 
-**Only scalar numeric fields can be filtered:** `f32`, `u32`, `i32`, `handle` and `entityRef`. `vec2`, `vec3`, `vec4`, `quat`, `color`, `mat4`, `bool` and `managed` fields cannot, and referring to one is a type error that also throws. This includes the built-in `Transform`, whose `position` is a `vec3`. To filter on positions, keep them in scalar fields, or test them in a loop.
+**Which fields can be filtered.** A filter reads one number per row, so it is given one column of numbers:
+
+| Field type | Columns in the callback |
+| :--- | :--- |
+| `f32`, `u32`, `i32`, `handle`, `entityRef` | `health.value` |
+| `vec2` | `body.velocity.x`, `.y` |
+| `vec3` | `transform.position.x`, `.y`, `.z` |
+| `vec4`, `quat` | `transform.rotation.x`, `.y`, `.z`, `.w` |
+| `color` | `sprite.tint.r`, `.g`, `.b`, `.a` |
+| `mat4` | the translation only: `global.matrix.translation.x`, `.y`, `.z` |
+| `bool`, `managed` | none; referring to one is a type error that also throws |
+
+A composite field such as `transform.position` is a group of columns, not a column. Passing it to a filter is a type error and throws, naming a component to use. `matrix.translation` exists only in filter callbacks: on a row, read elements 12, 13 and 14 with `matrix.at()`.
+
+#### Filtering on positions
+
+The built-in transform components answer different questions:
+
+- **`Transform.position` is relative to the parent** (the `ChildOf` target). For an entity without a parent it is the world position, and it is current: a filter sees what was last written.
+- **`GlobalTransform` holds world positions as of the last transform propagation**, which `TransformFeature` runs in `PostUpdate`. Use it when entities may have parents. A system running earlier in the frame, such as one in `Update`, sees the previous frame's propagation; one that must see this frame's movement should run after `TransformPropagateSet`.
+
+```ts
+// Positions relative to the parent, or world positions of parentless entities
+enemies.where(({ transform }) => withinCircle(transform.position.x, transform.position.z, center, 10));
+
+// World positions, for a query over { global: GlobalTransform }
+targets.where(({ global }) => withinCircle(global.matrix.translation.x, global.matrix.translation.z, center, 10));
+```
 
 **The view** is independent of the query it came from, which stays usable. It supports `for...of`, `first()`, `find(condition)`, `single()`, `count(condition?)`, `exists()`, `entities()`, `get()`, `pairs()` and `where()`, but not `chunks()`.
 
@@ -127,7 +154,7 @@ for (const row of enemies.where(({ health }) => lessThan(health.value, 25))) {
 | Arbitrary logic over every entity | `for...of` with `if` |
 | Bulk arithmetic over columns, or handing columns to C | `chunks()` |
 
-`where()` saves the most when few rows pass, and `count()` on a view without a condition never visits rows (unless the descriptor has `changed()`). Visiting a passing row costs what it does in any loop, so when nearly every row passes, a loop with `if` is as good. Filtering also costs something per archetype, which matters when entities are spread over many small ones. `scripts/bench-native-filters.ts` measures these cases.
+`where()` saves the most when few rows pass, and `count()` on a view without a condition never visits rows (unless the descriptor has `changed()`). Visiting a passing row costs what it does in any loop, so when nearly every row passes, a loop with `if` is as good. Filtering also costs something per archetype, which matters when entities are spread over many small ones. `scripts/bench-native-filters.ts` measures these cases, and `scripts/bench-vector-filters.ts` measures them on transform components.
 
 ---
 

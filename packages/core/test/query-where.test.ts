@@ -5,43 +5,54 @@ import { createGame, system, Update } from "../src/app/index.ts";
 import {
   bool,
   changed,
+  color,
   Component,
   entityRef,
   f32,
   handle,
   i32,
   managed,
+  mat4,
   mut,
   not,
   optional,
+  quat,
   query,
   u32,
+  vec2,
   vec3,
+  vec4,
   World,
-  type QueryView,
-  type ReadonlyFloat32Array
+  type Float32Column,
+  type Float64Column,
+  type Int32Column,
+  type QueryView
 } from "../src/ecs/index.ts";
 import { acquireSelection, columnRef, releaseSelection, type RowSelection } from "../src/math/filter.ts";
 import { defineFilter, lessThan, withinCircle, type ColumnRef, type FilterDescriptor } from "../src/math/index.ts";
 
+function valueAt(column: Float32Column, row: number): number {
+  return column.data[column.offset + row * column.stride]!;
+}
+
 /** Row counts of the archetypes each kernel call saw. */
 const calls: number[] = [];
 
-const below = defineFilter((selected: Uint32Array, count: number, values: ReadonlyFloat32Array, limit: number) => {
+const below = defineFilter((selected: Uint32Array, count: number, values: Float32Column, limit: number) => {
   calls.push(count);
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
-    if(values[row]! < limit) selected[kept++] = row;
+    if(valueAt(values, row) < limit) selected[kept++] = row;
   }
   return kept;
 });
 
-const above = defineFilter((selected: Uint32Array, count: number, values: ReadonlyFloat32Array, limit: number) => {
+const above = defineFilter((selected: Uint32Array, count: number, values: Float32Column, limit: number) => {
   let kept = 0;
   for(let i = 0; i < count; i++) {
     const row = selected[i]!;
-    if(values[row]! > limit) selected[kept++] = row;
+    if(valueAt(values, row) > limit) selected[kept++] = row;
   }
   return kept;
 });
@@ -236,7 +247,7 @@ describe("query where() views", () => {
   it("never matches an entity lacking a filtered optional component", () => {
     const { enemies, e } = createEnemies();
     let kernelCalls = 0;
-    const spy = defineFilter((_selected: Uint32Array, count: number, values: ReadonlyFloat32Array) => {
+    const spy = defineFilter((_selected: Uint32Array, count: number, values: Float32Column) => {
       kernelCalls++;
       expect(values).toBeDefined();
       return count;
@@ -389,8 +400,8 @@ describe("query where() views", () => {
 
     // A kernel that fails on the second archetype, part way through a loop
     let fail = false;
-    const flaky = defineFilter((_selected: Uint32Array, count: number, values: ReadonlyFloat32Array) => {
-      if(fail && values[0] === 50) throw new Error("kernel");
+    const flaky = defineFilter((_selected: Uint32Array, count: number, values: Float32Column) => {
+      if(fail && valueAt(values, 0) === 50) throw new Error("kernel");
       return count;
     });
     const view = enemies.where(({ health }) => flaky(health.value));
@@ -429,14 +440,14 @@ describe("query where() views", () => {
     const match = world.spawn(Stats({ team: 2, score: -5, owner }));
     world.spawn(Stats({ team: 1, score: 5 }));
     const seen: string[] = [];
-    const inspect = defineFilter((_selected: Uint32Array, count: number, values: { readonly length: number, readonly [Symbol.toStringTag]: "Float64Array" }) => {
-      seen.push(values[Symbol.toStringTag]);
+    const inspect = defineFilter((_selected: Uint32Array, count: number, values: Float64Column) => {
+      seen.push(values.data[Symbol.toStringTag]);
       return count;
     });
-    const isValue = defineFilter((selected: Uint32Array, count: number, values: { readonly [index: number]: number, readonly [Symbol.toStringTag]: "Int32Array" }, wanted: number) => {
+    const isValue = defineFilter((selected: Uint32Array, count: number, values: Int32Column, wanted: number) => {
       let kept = 0;
       for(let i = 0; i < count; i++) {
-        if(values[selected[i]!] === wanted) selected[kept++] = selected[i]!;
+        if(values.data[selected[i]!] === wanted) selected[kept++] = selected[i]!;
       }
       return kept;
     });
@@ -465,6 +476,123 @@ describe("query where() views", () => {
     game.frame(0.01);
 
     expect(seen).toEqual([[low], []]);
+  });
+});
+
+describe("query where() composite columns", () => {
+  const Shapes = Component.Struct("WhereShapes", {
+    pad: f32(0),
+    two: vec2(),
+    three: vec3(),
+    four: vec4(),
+    turn: quat(),
+    tint: color(),
+    matrix: mat4()
+  });
+
+  type Read = (row: any) => number;
+  type Pick_ = (columns: any) => ColumnRef<"f32">;
+
+  /** Every filterable component: how to pick it, how a row reads it, and where it is stored. */
+  const lanes: Array<[name: string, pick: Pick_, read: Read, offset: number, stride: number]> = [];
+  for(const [field, components] of [["two", "xy"], ["three", "xyz"], ["four", "xyzw"], ["turn", "xyzw"], ["tint", "rgba"]] as const) {
+    [...components].forEach((c, offset) => {
+      lanes.push([`shapes.${field}.${c}`, shapes => shapes[field][c], row => row.shapes[field][c], offset, components.length]);
+    });
+  }
+  [..."xyz"].forEach((c, i) => {
+    lanes.push([
+      `shapes.matrix.translation.${c}`,
+      shapes => shapes.matrix.translation[c],
+      row => row.shapes.matrix.at(12 + i),
+      12 + i,
+      16
+    ]);
+  });
+
+  /** Three archetypes, each component holding a value no other component of any row has. */
+  function createShapes() {
+    const world = new World();
+    let next = 0;
+    function value(): number {
+      return next = (next + 37) % 101;
+    }
+    for(let i = 0; i < 9; i++) {
+      const extra = [[], [Enemy], [Enemy, Elite]][i % 3]!;
+      world.spawn(Shapes(), ...extra);
+    }
+    const source = world.query(query({ shapes: mut(Shapes) }));
+    for(const { shapes } of source) {
+      shapes.pad = value();
+      shapes.two.set(value(), value());
+      shapes.three.set(value(), value(), value());
+      shapes.four.set(value(), value(), value(), value());
+      shapes.turn.set(value(), value(), value(), value());
+      shapes.tint.set(value(), value(), value(), value());
+      for(let e = 0; e < 16; e++) shapes.matrix.set(e, value());
+    }
+    return { world, source };
+  }
+
+  it("describes each component by offset and stride", () => {
+    const { source } = createShapes();
+    source.where(({ shapes }) => {
+      for(const [name, pick, , offset, stride] of lanes) {
+        const ref = pick(shapes);
+        expect([ref.name, ref.element, ref.offset, ref.stride]).toEqual([name, "f32", offset, stride]);
+      }
+      expect(Object.keys(shapes.matrix)).toEqual(["translation"]);
+      expect(Object.keys(shapes.matrix.translation)).toEqual(["x", "y", "z"]);
+      return below(shapes.pad, 0);
+    });
+  });
+
+  it("filters each component like a condition on the row", () => {
+    const { source } = createShapes();
+    for(const [name, pick, read] of lanes) {
+      const view = source.where(({ shapes }) => below(pick(shapes), 50));
+      const expected: number[] = [];
+      for(const row of source) {
+        if(read(row) < 50) expected.push(row.$entity);
+      }
+      expect(expected.length, name).toBeGreaterThan(0);
+      expect(expected.length, name).toBeLessThan(9);
+      expect(ids(view), name).toEqual(expected);
+      expect(view.count(), name).toBe(expected.length);
+      for(const entity of source.entities()) {
+        expect(view.get(entity) !== undefined, name).toBe(expected.includes(entity));
+      }
+    }
+  });
+
+  it("combines components with scalars, and skips entities lacking an optional composite", () => {
+    const { world, source } = createShapes();
+    const bare = world.spawn(Enemy);
+    const loose = world.query(query({ shapes: optional(Shapes), enemy: optional(Enemy) }));
+    const view = loose
+      .where(({ shapes }) => [below(shapes.three.z, 60), above(shapes.pad, 20)])
+      .where(({ shapes }) => above(shapes.matrix.translation.y, 30));
+    const expected: number[] = [];
+    for(const row of source) {
+      const { shapes } = row;
+      if(shapes.three.z < 60 && shapes.pad > 20 && shapes.matrix.at(13) > 30) expected.push(row.$entity);
+    }
+    expect(expected.length).toBeGreaterThan(0);
+    expect(ids(view)).toEqual(expected);
+    expect(view.get(bare)).toBeUndefined();
+  });
+
+  it("marks changed only what is written through the rows", () => {
+    const { world, source } = createShapes();
+    const changedShapes = world.query(query({ shapes: Shapes }).where(changed(Shapes)));
+    changedShapes._setLastRunTick(world.changeTick);
+    world.advanceTick();
+    const view = source.where(({ shapes }) => below(shapes.two.y, 50));
+    expect(view.count()).toBeGreaterThan(0);
+    for(const _ of view);
+    expect(changedShapes.count()).toBe(0);
+    view.first()!.shapes.two.x = 1;
+    expect(changedShapes.count()).toBe(1);
   });
 });
 
@@ -519,7 +647,7 @@ describe("query where() errors", () => {
   it("rejects references from another query", () => {
     const { world, source } = setup();
     const other = world.query(query({ health: Health }));
-    let foreign!: ColumnRef<"f32", 1>;
+    let foreign!: ColumnRef<"f32">;
     let filter!: FilterDescriptor;
     other.where(({ health }) => {
       foreign = health.value;
@@ -539,8 +667,6 @@ describe("query where() errors", () => {
   it("names fields that cannot be filtered", () => {
     const { source } = setup();
     const access: Array<[(body: any) => unknown, RegExp]> = [
-      [body => body.position, /"body\.position": vec3 fields are not scalar numeric columns/],
-      [body => body.position.x, /"body\.position": vec3 fields/],
       [body => body.active, /"body\.active": bool fields/],
       [body => body.label, /"body\.label": managed fields/]
     ];
@@ -549,6 +675,26 @@ describe("query where() errors", () => {
     }
     // Reading the other fields of the same component is fine
     expect(source.where(({ body }) => below(body.speed, 1)).count()).toBe(1);
+  });
+
+  it("explains that a composite field is a group of columns", () => {
+    const { source } = setup();
+    for(const build of [
+      (body: any) => lessThan(body.position, 1),
+      (body: any) => below(body.position, 1),
+      (body: any) => body.position < 5,
+      (body: any) => body.position + 1
+    ]) {
+      expect(() => source.where(({ body }) => build(body) as never))
+        .toThrow(/"body\.position" is a group of columns, not a column\. Use one of them, such as body\.position\.x\./);
+    }
+    expect(() => source.where(({ body }) => ((body.position.x as any) < 5) as never))
+      .toThrow(/"body\.position\.x" is a whole column, not a row value/);
+    source.where(({ health, body }) => {
+      expect(String(body.position)).toBe("columns body.position");
+      expect(String(body.position.x)).toBe("column body.position.x");
+      return below(health.value, 1);
+    });
   });
 
   it("has no chunks() on a view", () => {
@@ -597,10 +743,11 @@ export function whereTypeTests(world: World): void {
   source.where(({ enemy }) => lessThan(enemy, 1));
   // @ts-expect-error undeclared field
   source.where(({ velocity }) => lessThan(velocity.x, 1));
-  // @ts-expect-error composite fields have no component columns
-  source.where(({ body }) => lessThan(body.position.x, 1));
-  // @ts-expect-error composite fields cannot be filtered
+  source.where(({ body }) => lessThan(body.position.z, 1));
+  // @ts-expect-error a composite is a group of columns, not a column
   source.where(({ body }) => lessThan(body.position, 1));
+  // @ts-expect-error a vec3 has no w
+  source.where(({ body }) => lessThan(body.position.w, 1));
   // @ts-expect-error bool fields cannot be filtered
   source.where(({ body }) => lessThan(body.active, 1));
   // @ts-expect-error managed fields cannot be filtered

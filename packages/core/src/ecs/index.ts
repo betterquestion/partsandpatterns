@@ -25,7 +25,10 @@ export {
   type ColumnStorage,
   type FieldColumnStorage,
   type FieldDescriptor,
+  type Float32Column,
+  type Float64Column,
   type Handle,
+  type Int32Column,
   type ReadonlyBigInt64Array,
   type ReadonlyBigUint64Array,
   type ReadonlyColorView,
@@ -46,7 +49,8 @@ export {
   type ReadonlyVec2View,
   type ReadonlyVec3View,
   type ReadonlyVec4View,
-  type TypedArray
+  type TypedArray,
+  type Uint32Column
 } from "./fields.ts";
 export {
   Component,
@@ -100,6 +104,7 @@ export {
   type ChunkComponentColumns,
   type ConditionRow,
   type FilterBuilder,
+  type FilterColumnGroup,
   type FilterColumns,
   type NotFilter,
   type OptionalTerm,

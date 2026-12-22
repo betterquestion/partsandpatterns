@@ -30,7 +30,11 @@ export type CValueKind =
   | "mut_i32_view"
   | "mut_u32_view"
   | "mut_i64_view"
-  | "mut_u64_view";
+  | "mut_u64_view"
+  | "f32_column"
+  | "f64_column"
+  | "i32_column"
+  | "u32_column";
 
 export type SpanMapSegmentTuple = [
   virtualStart: number,
@@ -104,7 +108,9 @@ interface CTypeSpec {
   readonly tsImport?: string,
   readonly isView: boolean,
   readonly isMutableView: boolean,
-  readonly argField?: "b" | "f32" | "f64" | "i32" | "u32" | "i64" | "u64" | "view",
+  /** A read-only strided column, passed from TypeScript as `{ data, offset, stride, length }`. */
+  readonly isColumn?: boolean,
+  readonly argField?: "b" | "f32" | "f64" | "i32" | "u32" | "i64" | "u64" | "view" | "column",
   readonly viewElemCType?: string
 }
 
@@ -434,6 +440,54 @@ const TYPE_SPECS: Record<string, CTypeSpec> = {
     isMutableView: true,
     argField: "view",
     viewElemCType: "uint64_t"
+  },
+  PnpFloat32Column: {
+    kind: "f32_column",
+    cType: "PnpFloat32Column",
+    abiEnum: "PNP_TYPE_F32_COLUMN",
+    tsType: "Float32Column",
+    tsImport: "Float32Column",
+    isView: false,
+    isMutableView: false,
+    isColumn: true,
+    argField: "column",
+    viewElemCType: "float"
+  },
+  PnpFloat64Column: {
+    kind: "f64_column",
+    cType: "PnpFloat64Column",
+    abiEnum: "PNP_TYPE_F64_COLUMN",
+    tsType: "Float64Column",
+    tsImport: "Float64Column",
+    isView: false,
+    isMutableView: false,
+    isColumn: true,
+    argField: "column",
+    viewElemCType: "double"
+  },
+  PnpInt32Column: {
+    kind: "i32_column",
+    cType: "PnpInt32Column",
+    abiEnum: "PNP_TYPE_I32_COLUMN",
+    tsType: "Int32Column",
+    tsImport: "Int32Column",
+    isView: false,
+    isMutableView: false,
+    isColumn: true,
+    argField: "column",
+    viewElemCType: "int32_t"
+  },
+  PnpUint32Column: {
+    kind: "u32_column",
+    cType: "PnpUint32Column",
+    abiEnum: "PNP_TYPE_U32_COLUMN",
+    tsType: "Uint32Column",
+    tsImport: "Uint32Column",
+    isView: false,
+    isMutableView: false,
+    isColumn: true,
+    argField: "column",
+    viewElemCType: "uint32_t"
   }
 };
 
@@ -652,7 +706,7 @@ function resolveTypeTokens(
   if(starTok) {
     diagnostics.push({
       code: "PNP_RAW_POINTER",
-      message: `Raw pointer type "${typeTokens.map(t => t.text).join(" ")}" is not allowed in PNP_EXPORT declarations; use a typed Pnp*View struct instead.`,
+      message: `Raw pointer type "${typeTokens.map(t => t.text).join(" ")}" is not allowed in PNP_EXPORT declarations; use a typed Pnp*View or Pnp*Column struct instead.`,
       start: fullSpan.start,
       length: fullSpan.length
     });
@@ -681,7 +735,7 @@ function resolveTypeTokens(
     const rendered = typeTokens.map(t => t.text).join(" ");
     diagnostics.push({
       code: "PNP_UNSUPPORTED_TYPE",
-      message: `Unsupported ${context} type "${rendered}"; use fixed-width scalar types (bool, float, double, int8_t..uint64_t) or Pnp*View structs.`,
+      message: `Unsupported ${context} type "${rendered}"; use fixed-width scalar types (bool, float, double, int8_t..uint64_t) or Pnp*View and Pnp*Column structs.`,
       start: fullSpan.start,
       length: fullSpan.length
     });
@@ -693,17 +747,17 @@ function resolveTypeTokens(
   if(!spec) {
     diagnostics.push({
       code: "PNP_UNSUPPORTED_TYPE",
-      message: `Unsupported ${context} type "${typeName}"; use fixed-width scalar types (bool, float, double, int8_t..uint64_t) or Pnp*View structs.`,
+      message: `Unsupported ${context} type "${typeName}"; use fixed-width scalar types (bool, float, double, int8_t..uint64_t) or Pnp*View and Pnp*Column structs.`,
       start: filtered[0]!.start,
       length: filtered[0]!.length
     });
     return null;
   }
 
-  if(context === "return" && spec.isView) {
+  if(context === "return" && (spec.isView || spec.isColumn)) {
     diagnostics.push({
       code: "PNP_NON_SCALAR_RETURN",
-      message: `Exported functions cannot return view type "${typeName}"; return void or a scalar value instead.`,
+      message: `Exported functions cannot return ${spec.isColumn ? "column" : "view"} type "${typeName}"; return void or a scalar value instead.`,
       start: filtered[0]!.start,
       length: filtered[0]!.length
     });
@@ -1145,6 +1199,10 @@ export function generateVirtualTs(
 
 function formatArgExpr(param: ParsedCParam, index: number): string {
   const spec = getTypeSpecByCType(param.cType);
+  if(spec.isColumn) {
+    const column = `args[${index}].column`;
+    return `(${spec.cType}){ (const ${spec.viewElemCType} *)${column}.data, ${column}.length, ${column}.stride }`;
+  }
   if(spec.isView) {
     const ptrCast = spec.isMutableView ? `${spec.viewElemCType} *` : `const ${spec.viewElemCType} *`;
     return `(${spec.cType}){ (${ptrCast})args[${index}].view.data, args[${index}].view.length }`;

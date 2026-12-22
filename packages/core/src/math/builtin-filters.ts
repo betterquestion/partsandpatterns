@@ -1,6 +1,13 @@
 // Filters whose kernels are compiled into the native host, so games need no C compiler.
 // The host is read from its global because `math` may not import `platform`.
-import { defineFilter, isColumnRef, type ColumnRef, type FilterDescriptor, type FilterKernel } from "./filter.ts";
+import {
+  defineFilter,
+  isColumnRef,
+  throwIfColumnGroup,
+  type ColumnRef,
+  type FilterDescriptor,
+  type FilterKernel
+} from "./filter.ts";
 import { readVec2X, readVec2Y, type Vec2Like } from "./vec.ts";
 
 const BUILTIN_MODULE_ID = "partsandpatterns:filters";
@@ -11,8 +18,13 @@ interface FilterHostGlobal {
   }
 }
 
-// `ReadonlyFloat32Array`, which `math` may not import from `ecs`.
-type Float32Column = Pick<Float32Array, "length" | typeof Symbol.toStringTag> & { readonly [index: number]: number };
+// `Float32Column`, which `math` may not import from `ecs`.
+interface Float32Column {
+  readonly data: Pick<Float32Array, typeof Symbol.toStringTag> & { readonly [index: number]: number },
+  readonly offset: number,
+  readonly stride: number,
+  readonly length: number
+}
 
 type LessThanParams = [values: Float32Column, limit: number];
 type WithinCircleParams = [x: Float32Column, y: Float32Column, centerX: number, centerY: number, radius: number];
@@ -43,18 +55,16 @@ const withinCircleFilter = defineFilter<WithinCircleParams>((selected, count, x,
 
 function requireFloat32Column(filter: string, ref: ColumnRef): void {
   if(!isColumnRef(ref)) {
+    throwIfColumnGroup(ref);
     throw new TypeError(`${filter}() expects a column reference, such as health.value, not a ${typeof ref}.`);
   }
   if(ref.element !== "f32") {
     throw new TypeError(`${filter}() only supports f32 columns, and "${ref.name}" is ${ref.element}.`);
   }
-  if(ref.stride !== 1) {
-    throw new TypeError(`${filter}() does not support strided columns, and "${ref.name}" has stride ${ref.stride}.`);
-  }
 }
 
 /** Rows where `value < limit`, compared in double as in TypeScript. NaN never matches. */
-export function lessThan(values: ColumnRef<"f32", 1>, limit: number): FilterDescriptor {
+export function lessThan(values: ColumnRef<"f32">, limit: number): FilterDescriptor {
   requireFloat32Column("lessThan", values);
   return lessThanFilter(values, limit);
 }
@@ -64,8 +74,8 @@ export function lessThan(values: ColumnRef<"f32", 1>, limit: number): FilterDesc
  * `radius` are read now, not when rows are filtered. A negative radius throws.
  */
 export function withinCircle(
-  x: ColumnRef<"f32", 1>,
-  y: ColumnRef<"f32", 1>,
+  x: ColumnRef<"f32">,
+  y: ColumnRef<"f32">,
   center: Vec2Like,
   radius: number
 ): FilterDescriptor {

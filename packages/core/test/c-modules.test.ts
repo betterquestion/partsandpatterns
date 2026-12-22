@@ -316,6 +316,43 @@ PNP_EXPORT uint32_t also_good(PnpUint32View ids);
   });
 });
 
+describe("c-modules column types", () => {
+  const source = `
+PNP_EXPORT uint32_t columns(PnpFloat32Column a, const PnpFloat64Column b, PnpInt32Column c, PnpUint32Column d);
+`;
+
+  test("parse, declare and forward read-only strided columns", () => {
+    const parsed = parseCExports(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const params = parsed.exports[0]!.params;
+    expect(params.map(p => [p.kind, p.abiEnum, p.tsType])).toEqual([
+      ["f32_column", "PNP_TYPE_F32_COLUMN", "Float32Column"],
+      ["f64_column", "PNP_TYPE_F64_COLUMN", "Float64Column"],
+      ["i32_column", "PNP_TYPE_I32_COLUMN", "Int32Column"],
+      ["u32_column", "PNP_TYPE_U32_COLUMN", "Uint32Column"]
+    ]);
+
+    const virtual = generateVirtualTs(parsed);
+    expect(virtual.text).toContain("import type { Float32Column, Float64Column, Int32Column, Uint32Column } from \"partsandpatterns/ecs\";");
+    expect(virtual.text).toContain("columns(a: Float32Column, b: Float64Column, c: Int32Column, d: Uint32Column): number;");
+    assertValidVerbatimMappings(source, virtual.text, virtual.mappings);
+
+    const thunks = generateCThunkSource([{ moduleId: "src/columns", exports: parsed.exports }], "shared");
+    expect(thunks).toContain("(PnpFloat32Column){ (const float *)args[0].column.data, args[0].column.length, args[0].column.stride }");
+    expect(thunks).toContain("(PnpFloat64Column){ (const double *)args[1].column.data, args[1].column.length, args[1].column.stride }");
+    expect(thunks).toContain("(PnpInt32Column){ (const int32_t *)args[2].column.data, args[2].column.length, args[2].column.stride }");
+    expect(thunks).toContain("(PnpUint32Column){ (const uint32_t *)args[3].column.data, args[3].column.length, args[3].column.stride }");
+  });
+
+  test("cannot be returned, and have no mutable or narrow forms", () => {
+    const returned = parseCExports("PNP_EXPORT PnpFloat32Column f(void);");
+    expect(returned.diagnostics.map(d => d.code)).toEqual(["PNP_NON_SCALAR_RETURN"]);
+    for(const type of ["PnpMutableFloat32Column", "PnpInt8Column", "PnpFloat32Column *"]) {
+      expect(parseCExports(`PNP_EXPORT void f(${type} a);`).exports).toEqual([]);
+    }
+  });
+});
+
 describe("c-modules generateVirtualTs", () => {
   test("imports only referenced Readonly typed array types and produces exact SpanMap segments", () => {
     const source = `
