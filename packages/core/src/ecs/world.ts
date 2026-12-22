@@ -446,9 +446,11 @@ export class World {
       if(!this.entityArchetypes[idx]!.has(def.id)) return; // removed by an earlier factory
       const value = (def.schema[fieldName]!.defaultValue as () => unknown)();
       this.assertSurvived(entity);
-      const cols = this.entityArchetypes[idx]!.columns.get(def.id);
+      const arch = this.entityArchetypes[idx]!;
+      const cols = arch.columns.get(def.id);
       if(!cols) return; // removed by this one
       (cols[fieldName] as unknown[])[this.entityRows[idx]!] = value;
+      arch.bumpComponentRevision(def.id);
     }
   }
 
@@ -747,6 +749,10 @@ export class World {
 
   _firstTarget(source: Entity, relation: RelationDef): Entity | undefined {
     return this.outgoingRelations.get(relation.id)?.get(source)?.values().next().value;
+  }
+
+  _outgoingRelations(relation: RelationDef): ReadonlyMap<Entity, ReadonlySet<Entity>> | undefined {
+    return this.outgoingRelations.get(relation.id);
   }
 
   targets(source: Entity, relation: RelationDef): readonly Entity[] {

@@ -458,7 +458,9 @@ function bindArchetypeCursors<S extends QueryShape>(frame: CursorFrame<S>, arch:
     if(slot.cursor) {
       const cols = arch.columns.get(compId)!;
       const ticks = slot.mutable ? arch.changedTicks.get(compId)! : null;
-      slot.cursor.bindArchetype(cols, ticks);
+      const revs = slot.mutable ? arch.componentRevisions : null;
+      const revSlot = slot.mutable ? arch.getComponentSlot(compId) : 0;
+      slot.cursor.bindArchetype(cols, ticks, revs, revSlot);
       rowObj[slot.key] = slot.cursor.view;
     } else {
       rowObj[slot.key] = true;
@@ -1337,7 +1339,9 @@ export class Query<S extends QueryShape = QueryShape> implements QueryView<S> {
         if(count === 0) continue;
         // Raw column writes bypass cursor setters. Mark only the live rows we lend out.
         for(let i = 0; i < writeIds.length; i++) {
-          arch.changedTicks.get(writeIds[i]!)?.fill(world.changeTick, 0, count);
+          const id = writeIds[i]!;
+          arch.changedTicks.get(id)?.fill(world.changeTick, 0, count);
+          arch.bumpComponentRevision(id);
         }
         let chunk = cache.get(arch.entities);
         if(chunk === undefined || chunk.count !== count) {

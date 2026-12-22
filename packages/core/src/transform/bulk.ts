@@ -2,6 +2,8 @@ import type { Entity, RelationDef, World } from "../ecs/index.ts";
 import type { Archetype } from "../ecs/archetype.ts";
 import type { NativeHostGlobal } from "../platform/index.ts";
 
+const NO_PARENT = 0xffffffff;
+
 interface Node {
   arch: Archetype,
   row: number,
@@ -15,10 +17,32 @@ interface Batch {
   rows: Uint32Array
 }
 
+interface CachedFlatBatch {
+  revision: number,
+  rows: Uint32Array
+}
+
+function firstTarget(targets: ReadonlySet<Entity>): Entity | undefined {
+  for(const target of targets) return target;
+  return undefined;
+}
+
+function fillFlatRows(count: number): Uint32Array {
+  const rows = new Uint32Array(count * 2);
+  let out = 0;
+  for(let row = 0; row < count; row++) {
+    rows[out++] = row;
+    rows[out++] = NO_PARENT;
+  }
+  return rows;
+}
+
 // Cache only row addresses. Column values and dirty ticks stay in ECS memory.
 export class TransformPlan {
   private readonly revisions = new Map<Archetype, number>();
   private readonly batches: Batch[] = [];
+  private flatCache = new Map<Archetype, CachedFlatBatch>();
+  private readonly loc: { arch: Archetype | undefined, row: number } = { arch: undefined, row: -1 };
 
   constructor(private readonly local: number, private readonly global: number, private readonly relation: RelationDef) {}
 
@@ -32,22 +56,84 @@ export class TransformPlan {
   private rebuild(world: World) {
     this.revisions.clear();
     this.batches.length = 0;
-    const nodes = new Map<Entity, Node>();
+    const prevFlat = this.flatCache;
+    const nextFlat = new Map<Archetype, CachedFlatBatch>();
+    const loc = this.loc;
+
+    const outgoing = world._outgoingRelations(this.relation);
+    let nodes: Map<Entity, Node> | undefined;
+    let hierarchyRows: Map<Archetype, number[]> | undefined;
+
+    if(outgoing && outgoing.size > 0) {
+      const nodeMap = nodes = new Map<Entity, Node>();
+      const hRowsMap = hierarchyRows = new Map<Archetype, number[]>();
+      function getOrCreateNode(entity: Entity, arch: Archetype, row: number): Node {
+        let node = nodeMap.get(entity);
+        if(!node) {
+          node = { arch, row, depth: -1 };
+          nodeMap.set(entity, node);
+          let rows = hRowsMap.get(arch);
+          if(!rows) hRowsMap.set(arch, rows = []);
+          rows.push(row);
+        }
+        return node;
+      }
+
+      for(const [source, targets] of outgoing) {
+        if(!world._locateEntity(source, loc) || !loc.arch) continue;
+        if(!loc.arch.columns.has(this.local) || !loc.arch.columns.has(this.global)) continue;
+
+        const node = getOrCreateNode(source, loc.arch, loc.row);
+        let ancestor = firstTarget(targets);
+        let hops = 0;
+        let seen: Set<Entity> | undefined;
+        while(ancestor !== undefined && ancestor !== source) {
+          if(!world._locateEntity(ancestor, loc) || !loc.arch) break;
+          if(loc.arch.columns.has(this.local) && loc.arch.columns.has(this.global)) {
+            node.parent = getOrCreateNode(ancestor, loc.arch, loc.row);
+            break;
+          }
+          if(++hops > 1) {
+            (seen ??= new Set()).add(ancestor);
+          }
+          const nextTargets = outgoing.get(ancestor);
+          ancestor = nextTargets ? firstTarget(nextTargets) : undefined;
+          if(ancestor !== undefined && seen?.has(ancestor)) break;
+        }
+      }
+    }
+
+    // Emit flat root batches directly per archetype without per-entity Map/parent lookups.
     for(const arch of world._archetypes()) {
       if(!arch.columns.has(this.local) || !arch.columns.has(this.global)) continue;
       this.revisions.set(arch, arch.rowRevision);
-      for(let row = 0; row < arch.count; row++) {
-        nodes.set(arch.entities[row] as Entity, { arch, row, depth: -1 });
+      const count = arch.count;
+      if(count === 0) continue;
+
+      const hRows = hierarchyRows?.get(arch);
+      if(!hRows) {
+        const cached = prevFlat.get(arch);
+        const rows = cached && cached.revision === arch.rowRevision
+          ? cached.rows
+          : fillFlatRows(count);
+        nextFlat.set(arch, { revision: arch.rowRevision, rows });
+        this.batches.push({ arch, parent: arch, rows });
+      } else if(hRows.length < count) {
+        const skip = new Uint8Array(count);
+        for(let i = 0; i < hRows.length; i++) skip[hRows[i]!] = 1;
+        const rows = new Uint32Array((count - hRows.length) * 2);
+        let out = 0;
+        for(let row = 0; row < count; row++) {
+          if(skip[row]) continue;
+          rows[out++] = row;
+          rows[out++] = NO_PARENT;
+        }
+        this.batches.push({ arch, parent: arch, rows });
       }
     }
-    for(const [entity, node] of nodes) {
-      let ancestor = world._firstTarget(entity, this.relation);
-      while(ancestor !== undefined) {
-        node.parent = nodes.get(ancestor);
-        if(node.parent) break;
-        ancestor = world._firstTarget(ancestor, this.relation);
-      }
-    }
+    this.flatCache = nextFlat;
+
+    if(!nodes || nodes.size === 0) return;
 
     // ChildOf is acyclic. Resolve depths iteratively even for deep scenes.
     const levels: Array<Map<Archetype, Map<Archetype, number[]>>> = [];
@@ -68,7 +154,7 @@ export class TransformPlan {
       if(!groups) level.set(node.arch, groups = new Map());
       let rows = groups.get(parent);
       if(!rows) groups.set(parent, rows = []);
-      rows.push(node.row, node.parent?.row ?? 0xffffffff);
+      rows.push(node.row, node.parent?.row ?? NO_PARENT);
     }
     for(const level of levels) {
       for(const [arch, groups] of level) {
@@ -80,6 +166,7 @@ export class TransformPlan {
   invalidate() {
     this.revisions.clear();
     this.batches.length = 0;
+    this.flatCache.clear();
   }
 
   run(world: World, propagate: NonNullable<NativeHostGlobal["propagateTransforms"]>, last?: number) {

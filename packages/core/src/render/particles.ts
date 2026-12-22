@@ -15,7 +15,13 @@ import {
 import { Color, Mat4, Vec2, Vec4 } from "../math/index.ts";
 import { GlobalTransform, Transform } from "../transform/index.ts";
 import { Visibility } from "./components.ts";
-import type { ExtractedCamera, ExtractedSpriteDraw } from "./gpu.ts";
+import {
+  GPU_DRAW_FLAG_ADDITIVE,
+  GPU_DRAW_FLAG_ALPHA_BLEND,
+  GPU_DRAW_FLAG_DOUBLE_SIDED,
+  type ExtractedCamera,
+  type ExtractedSpriteDraw
+} from "./gpu.ts";
 import type { TextureData } from "./mesh.ts";
 
 export type ParticleSpaceMode = "2d" | "3d";
@@ -577,6 +583,186 @@ export class ParticlePool {
         layers: cfg.layers
       });
     }
+  }
+
+  /**
+   * Appends particle quads directly into packed sprite buffers (24 floats + 2 uint32 meta + 1 sortKey per item),
+   * matching `extractDraws` math and skipping particles with size <= 1e-5 or alpha <= 1e-4 without heap allocations.
+   */
+  extractPackedDraws(
+    cfg: ParticleEmitterSnapshot,
+    camera: ExtractedCamera,
+    outOffset: number,
+    outFloats: Float32Array,
+    outMeta: Uint32Array,
+    outSortKeys: Float32Array
+  ): number {
+    if(this.count === 0) return outOffset;
+
+    const outCap = Math.min(
+      Math.floor(outFloats.length / 24),
+      Math.floor(outMeta.length / 2),
+      outSortKeys.length
+    );
+    if(outOffset >= outCap) return outOffset;
+
+    let rx = 1, ry = 0, rz = 0;
+    let ux = 0, uy = 1, uz = 0;
+    let fx = 0, fy = 0, fz = 1;
+    const useCameraBillboard = cfg.mode === "3d" && cfg.billboard === "camera";
+    const useYAxisBillboard = cfg.mode === "3d" && cfg.billboard === "y-axis";
+
+    if(useCameraBillboard) {
+      const vm = camera.viewMatrix.data;
+      rx = vm[0]!; ry = vm[4]!; rz = vm[8]!;
+      ux = vm[1]!; uy = vm[5]!; uz = vm[9]!;
+      fx = vm[2]!; fy = vm[6]!; fz = vm[10]!;
+    }
+
+    const isLocal = cfg.simulationSpace === "local";
+    const wm = cfg.worldMatrix.data;
+    const is3d = camera.kind === "3d";
+    const cpx = is3d ? camera.position.x : 0;
+    const cpy = is3d ? camera.position.y : 0;
+    const cpz = is3d ? camera.position.z : 0;
+    const texHandle = (cfg.texture ?? 0) >>> 0;
+    const drawFlags = GPU_DRAW_FLAG_DOUBLE_SIDED
+      | GPU_DRAW_FLAG_ALPHA_BLEND
+      | (cfg.blend === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0);
+    const uvX = cfg.uvRect.x;
+    const uvY = cfg.uvRect.y;
+    const uvZ = cfg.uvRect.z;
+    const uvW = cfg.uvRect.w;
+    const colorKeys = cfg.colorOverLifetime;
+    const hasColorKeys = colorKeys !== null && colorKeys.length > 0;
+    const startColor = cfg.startColor;
+    const endColor = cfg.endColor;
+    const sizeKeys = cfg.sizeOverLifetime;
+
+    let outIdx = outOffset;
+    for(let i = 0; i < this.count; i++) {
+      if(outIdx >= outCap) break;
+
+      const t = Math.max(0, Math.min(1, this.age[i]! / this.lifetime[i]!));
+      const sizeScale = sampleNumberCurve(sizeKeys, t, 1);
+      const size = Math.max(0, this.baseSize[i]! * sizeScale);
+      if(size <= 1e-5) continue;
+
+      let cr: number, cg: number, cb: number, ca: number;
+      if(!hasColorKeys) {
+        cr = startColor.r + (endColor.r - startColor.r) * t;
+        cg = startColor.g + (endColor.g - startColor.g) * t;
+        cb = startColor.b + (endColor.b - startColor.b) * t;
+        ca = startColor.a + (endColor.a - startColor.a) * t;
+      } else if(colorKeys.length === 1 || t <= colorKeys[0]!.t) {
+        const v = colorKeys[0]!.value;
+        cr = v.r; cg = v.g; cb = v.b; ca = v.a;
+      } else {
+        const last = colorKeys[colorKeys.length - 1]!.value;
+        if(t >= colorKeys[colorKeys.length - 1]!.t) {
+          cr = last.r; cg = last.g; cb = last.b; ca = last.a;
+        } else {
+          cr = last.r; cg = last.g; cb = last.b; ca = last.a;
+          for(let k = 0; k < colorKeys.length - 1; k++) {
+            const a = colorKeys[k]!;
+            const b = colorKeys[k + 1]!;
+            if(t >= a.t && t <= b.t) {
+              const span = b.t - a.t;
+              const u = span > 1e-6 ? (t - a.t) / span : 0;
+              cr = a.value.r + (b.value.r - a.value.r) * u;
+              cg = a.value.g + (b.value.g - a.value.g) * u;
+              cb = a.value.b + (b.value.b - a.value.b) * u;
+              ca = a.value.a + (b.value.a - a.value.a) * u;
+              break;
+            }
+          }
+        }
+      }
+      if(ca <= 1e-4) continue;
+
+      let px = this.px[i]!;
+      let py = this.py[i]!;
+      let pz = this.pz[i]!;
+      if(isLocal) {
+        const wx = wm[0]! * px + wm[4]! * py + wm[8]! * pz + wm[12]!;
+        const wy = wm[1]! * px + wm[5]! * py + wm[9]! * pz + wm[13]!;
+        const wz = wm[2]! * px + wm[6]! * py + wm[10]! * pz + wm[14]!;
+        px = wx; py = wy; pz = wz;
+      }
+
+      const rot = this.rotation[i]!;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+
+      let bRx = rx, bRy = ry, bRz = rz;
+      let bUx = ux, bUy = uy, bUz = uz;
+      let bFx = fx, bFy = fy, bFz = fz;
+
+      if(useYAxisBillboard) {
+        let toCamX = camera.position.x - px;
+        let toCamZ = camera.position.z - pz;
+        const len = Math.hypot(toCamX, toCamZ);
+        if(len > 1e-5) {
+          toCamX /= len;
+          toCamZ /= len;
+        } else {
+          toCamX = 0;
+          toCamZ = 1;
+        }
+        bFx = toCamX; bFy = 0; bFz = toCamZ;
+        bUx = 0; bUy = 1; bUz = 0;
+        bRx = toCamZ; bRy = 0; bRz = -toCamX;
+      }
+
+      const r0x = bRx * cosR + bUx * sinR;
+      const r0y = bRy * cosR + bUy * sinR;
+      const r0z = bRz * cosR + bUz * sinR;
+      const u0x = -bRx * sinR + bUx * cosR;
+      const u0y = -bRy * sinR + bUy * cosR;
+      const u0z = -bRz * sinR + bUz * cosR;
+
+      const fOff = outIdx * 24;
+      outFloats[fOff] = r0x * size;
+      outFloats[fOff + 1] = r0y * size;
+      outFloats[fOff + 2] = r0z * size;
+      outFloats[fOff + 3] = 0;
+      outFloats[fOff + 4] = u0x * size;
+      outFloats[fOff + 5] = u0y * size;
+      outFloats[fOff + 6] = u0z * size;
+      outFloats[fOff + 7] = 0;
+      outFloats[fOff + 8] = bFx;
+      outFloats[fOff + 9] = bFy;
+      outFloats[fOff + 10] = bFz;
+      outFloats[fOff + 11] = 0;
+      outFloats[fOff + 12] = px;
+      outFloats[fOff + 13] = py;
+      outFloats[fOff + 14] = pz;
+      outFloats[fOff + 15] = 1;
+      outFloats[fOff + 16] = cr;
+      outFloats[fOff + 17] = cg;
+      outFloats[fOff + 18] = cb;
+      outFloats[fOff + 19] = ca;
+      outFloats[fOff + 20] = uvX;
+      outFloats[fOff + 21] = uvY;
+      outFloats[fOff + 22] = uvZ;
+      outFloats[fOff + 23] = uvW;
+
+      const mOff = outIdx * 2;
+      outMeta[mOff] = texHandle;
+      outMeta[mOff + 1] = drawFlags;
+
+      if(is3d) {
+        const dx = px - cpx;
+        const dy = py - cpy;
+        const dz = pz - cpz;
+        outSortKeys[outIdx] = -(dx * dx + dy * dy + dz * dz);
+      } else {
+        outSortKeys[outIdx] = pz;
+      }
+      outIdx++;
+    }
+
+    return outIdx;
   }
 }
 

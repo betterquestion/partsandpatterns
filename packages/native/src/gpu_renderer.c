@@ -1807,6 +1807,112 @@ void parts_and_patterns_gpu_draw_sprites(
   cam->draw_count += count;
 }
 
+uint32_t parts_and_patterns_gpu_draw_meshes(
+  uint32_t count,
+  const float *packed_floats,
+  const uint32_t *packed_meta,
+  uint32_t material_count,
+  const float *material_floats,
+  const uint32_t *material_meta,
+  bool shadows_enabled
+) {
+  if (!g_gpu.frame_active || g_gpu.camera_count == 0 || count == 0 || material_count == 0 ||
+      !packed_floats || !packed_meta || !material_floats || !material_meta) {
+    return 0;
+  }
+  uint32_t needed_draws = 0;
+  if (!checked_add_u32(g_gpu.draw_count, count, &needed_draws)) {
+    return 0;
+  }
+  if (needed_draws > g_gpu.draw_capacity) {
+    uint32_t cap = 0, bytes = 0;
+    if (!checked_grow_u32(g_gpu.draw_capacity, 256, needed_draws, &cap) ||
+        !checked_mul_size_to_u32(cap, sizeof(PendingMeshDraw), &bytes)) {
+      return 0;
+    }
+    PendingMeshDraw *next = realloc(g_gpu.draws, bytes);
+    if (!next) {
+      return 0;
+    }
+    g_gpu.draws = next;
+    g_gpu.draw_capacity = cap;
+  }
+
+  PendingCameraPass *cam = &g_gpu.cameras[g_gpu.camera_count - 1];
+  PendingMeshDraw *dst = g_gpu.draws + g_gpu.draw_count;
+
+  bool has_last_mesh = false;
+  uint32_t last_mesh_id = 0;
+  GpuMeshSlot *last_mesh_slot = NULL;
+
+  uint32_t last_mat_idx = UINT32_MAX;
+  uint32_t last_base_tex_id = 0;
+  GpuTexSlot *last_base_tex_slot = NULL;
+  GpuTexSlot *last_map_slots[4] = { NULL, NULL, NULL, NULL };
+
+  uint32_t written = 0;
+  uint32_t total_tris = 0;
+
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t mesh_id = packed_meta[(size_t)i * 3];
+    const uint32_t mat_idx = packed_meta[(size_t)i * 3 + 1];
+    const uint32_t raw_flags = packed_meta[(size_t)i * 3 + 2];
+    if (mat_idx >= material_count) continue;
+
+    GpuMeshSlot *mesh_slot;
+    if (has_last_mesh && mesh_id == last_mesh_id) {
+      mesh_slot = last_mesh_slot;
+    } else {
+      mesh_slot = find_mesh_slot(mesh_id, false);
+      has_last_mesh = true;
+      last_mesh_id = mesh_id;
+      last_mesh_slot = mesh_slot;
+    }
+
+    const float *mat_f = material_floats + (size_t)mat_idx * 24;
+    if (mat_idx != last_mat_idx) {
+      last_mat_idx = mat_idx;
+      last_base_tex_id = material_meta[(size_t)mat_idx * 2];
+      last_base_tex_slot = last_base_tex_id != 0 ? find_tex_slot(last_base_tex_id, false) : NULL;
+      uint32_t ids[4];
+      memcpy(ids, mat_f + 20, sizeof(ids));
+      for (unsigned j = 0; j < 4; ++j) {
+        last_map_slots[j] = ids[j] ? find_tex_slot(ids[j], false) : NULL;
+      }
+    }
+
+    const float *pf = packed_floats + (size_t)i * 20;
+    const float *tint = pf + 16;
+
+    PendingMeshDraw *d = &dst[written++];
+    d->custom = NULL;
+    d->joint_start = 0;
+    d->joint_count = 0;
+    d->mesh_id = mesh_id;
+    d->base_tex_id = last_base_tex_id;
+    d->cast_shadows = false;
+    d->flags = (raw_flags & 1u) ? PARTS_AND_PATTERNS_DRAW_FLAG_DOUBLE_SIDED : 0u;
+    d->mesh_slot = mesh_slot;
+    d->tex_slot = last_base_tex_slot;
+    memcpy(d->model, pf, 16 * sizeof(float));
+    memcpy(d->maps, last_map_slots, sizeof(d->maps));
+    memcpy(d->material, mat_f, 20 * sizeof(float));
+    d->material[0] *= tint[0];
+    d->material[1] *= tint[1];
+    d->material[2] *= tint[2];
+    d->material[3] *= tint[3];
+    d->material[10] = (shadows_enabled && (raw_flags & 2u)) ? 1.0f : 0.0f;
+    if (last_base_tex_slot && last_base_tex_slot->depth) d->material[11] += 2.0f;
+    if (mesh_slot) {
+      total_tris += mesh_slot->index_count / 3u;
+    }
+  }
+
+  g_gpu.draw_count += written;
+  cam->draw_count += written;
+  return total_tris;
+}
+
 // Prior poses immediately follow their current pose. Budget them separately
 // so a motion pass cannot consume the 64 MiB reserved for current animation.
 bool parts_and_patterns_gpu_draw_skinned_motion(uint32_t id, const float *model, const float *material,

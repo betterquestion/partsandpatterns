@@ -273,6 +273,22 @@ export class AssetStore<T = unknown> {
   clearDirty(): void {
     this.dirty.clear();
   }
+
+  /** Internal: upper bound (exclusive) for slot indices in this store. */
+  _slotCount(): number {
+    return this.slots.length;
+  }
+
+  /** Internal: zero-allocation iteration over loaded slots (slot index >= 1). */
+  _forEachLoadedSlot(fn: (slotIndex: number, handle: Handle<T>, value: T) => void): void {
+    const slots = this.slots;
+    for(let i = 1; i < slots.length; i++) {
+      const slot = slots[i]!;
+      if(slot.alive && slot.loaded) {
+        fn(i, packHandle<T>(i, slot.generation), slot.value!);
+      }
+    }
+  }
 }
 
 export interface ParsedAssetPath {

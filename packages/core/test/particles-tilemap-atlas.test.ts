@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { createGame } from "../src/app/index.ts";
 import { AssetFeature, AssetServer } from "../src/assets/index.ts";
-import { Color, Quat, Vec2, Vec3 } from "../src/math/index.ts";
+import { Color, Mat4, Quat, Vec2, Vec3, Vec4 } from "../src/math/index.ts";
 import {
   AtlasSprite,
+  buildSpriteModelMatrix,
   buildTilemapChunkMeshes,
   Camera2D,
   Camera3D,
@@ -13,9 +14,13 @@ import {
   createTilemap,
   generateTilemapColliderRects,
   getAtlasRegion,
+  GPU_DRAW_FLAG_ADDITIVE,
+  GPU_DRAW_FLAG_ALPHA_BLEND,
+  GPU_DRAW_FLAG_DOUBLE_SIDED,
   HeadlessRenderBackend,
   parseSpriteAtlasJson,
   ParticleEmitter,
+  ParticlePool,
   ParticleStats,
   RenderBackendResource,
   RenderFeature,
@@ -29,8 +34,13 @@ import {
   TILE_FLIP_H,
   TILE_FLIP_V,
   Tilemap,
-  Tilemap2D
+  Tilemap2D,
+  type ExtractedCamera,
+  type ExtractedSpriteDraw,
+  type ParticleEmitterSnapshot,
+  type TextureData
 } from "../src/render/index.ts";
+import type { Handle } from "../src/ecs/index.ts";
 import { Transform, TransformFeature } from "../src/transform/index.ts";
 
 describe("partsandpatterns/render SpriteAtlas, Tilemap2D, and ParticleEmitter (#40)", () => {
@@ -286,4 +296,169 @@ it("shares a soft radial texture across untextured emitters and frames", () => {
   expect(alpha(center)).toBeGreaterThan(250);
   game.frame(0.01);
   expect(backend.lastPacket!.sprites[0]!.textureHandle).toBe(handle);
+});
+
+it("ParticlePool.extractPackedDraws matches extractDraws across billboard modes, curves, blend flags, skipping, and sort keys", () => {
+  const camPos = new Vec3(3, 2, 7);
+  const viewRot = Quat.fromAxisAngle(new Vec3(0, 1, 0), 0.4);
+  const viewMat = Mat4.fromTRS(camPos, viewRot, new Vec3(1, 1, 1)).invert()!;
+  const cam3d: ExtractedCamera = {
+    kind: "3d",
+    order: 0,
+    viewMatrix: viewMat,
+    projectionMatrix: Mat4.identity(),
+    viewProjectionMatrix: Mat4.identity(),
+    position: camPos,
+    clearColor: Color.black()
+  };
+  const cam2d: ExtractedCamera = {
+    kind: "2d",
+    order: 0,
+    viewMatrix: Mat4.identity(),
+    projectionMatrix: Mat4.identity(),
+    viewProjectionMatrix: Mat4.identity(),
+    position: new Vec3(0, 0, 0),
+    clearColor: Color.black()
+  };
+
+  function makePool(): ParticlePool {
+    const pool = new ParticlePool(6, 42);
+    pool.count = 5;
+    // 0: normal particle
+    pool.px[0] = 1; pool.py[0] = 2; pool.pz[0] = -3;
+    pool.age[0] = 0.25; pool.lifetime[0] = 1; pool.baseSize[0] = 2; pool.rotation[0] = 0.5;
+    // 1: skipped due to tiny size
+    pool.px[1] = 0; pool.py[1] = 0; pool.pz[1] = 0;
+    pool.age[1] = 0.5; pool.lifetime[1] = 1; pool.baseSize[1] = 1e-6; pool.rotation[1] = 0;
+    // 2: skipped due to tiny alpha at end of lifetime
+    pool.px[2] = 0; pool.py[2] = 0; pool.pz[2] = 0;
+    pool.age[2] = 1; pool.lifetime[2] = 1; pool.baseSize[2] = 1; pool.rotation[2] = 0;
+    // 3: mid-life particle
+    pool.px[3] = -2; pool.py[3] = 0.5; pool.pz[3] = 4;
+    pool.age[3] = 0.6; pool.lifetime[3] = 1; pool.baseSize[3] = 1.5; pool.rotation[3] = -0.3;
+    // 4: clamped start (age = 0)
+    pool.px[4] = 4; pool.py[4] = -1; pool.pz[4] = 1;
+    pool.age[4] = 0; pool.lifetime[4] = 2; pool.baseSize[4] = 0.8; pool.rotation[4] = 1.1;
+    return pool;
+  }
+
+  const baseSnap: ParticleEmitterSnapshot = {
+    mode: "3d",
+    simulationSpace: "local",
+    billboard: "camera",
+    blend: "alpha",
+    playing: true,
+    loop: true,
+    duration: 1,
+    maxParticles: 6,
+    rate: 0,
+    bursts: [],
+    pendingBurst: 0,
+    lifetimeMin: 1,
+    lifetimeMax: 1,
+    speedMin: 0,
+    speedMax: 0,
+    sizeMin: 1,
+    sizeMax: 1,
+    rotationMin: 0,
+    rotationMax: 0,
+    angularVelocityMin: 0,
+    angularVelocityMax: 0,
+    shape: { kind: "point" },
+    gravityX: 0,
+    gravityY: 0,
+    gravityZ: 0,
+    drag: 0,
+    startColor: Color.linear(1, 0.5, 0.2, 1),
+    endColor: Color.linear(0.1, 0.8, 1, 0),
+    colorOverLifetime: null,
+    sizeOverLifetime: [{ t: 0, value: 0.5 }, { t: 0.5, value: 1.5 }, { t: 1, value: 0.2 }],
+    texture: 99 as Handle<TextureData>,
+    uvRect: new Vec4(0.1, 0.2, 0.9, 0.8),
+    seed: 1,
+    worldMatrix: Mat4.fromTRS(
+      new Vec3(10, -3, 2),
+      Quat.fromAxisAngle(new Vec3(0, 0, 1), 0.25),
+      new Vec3(1, 1, 1)
+    ),
+    layers: 0b010
+  };
+
+  const variants: Array<{ snap: ParticleEmitterSnapshot, cam: ExtractedCamera, label: string }> = [
+    { snap: baseSnap, cam: cam3d, label: "3d-camera-alpha" },
+    {
+      snap: {
+        ...baseSnap,
+        billboard: "y-axis",
+        blend: "additive",
+        colorOverLifetime: [
+          { t: 0.1, value: Color.linear(1, 0, 0, 1) },
+          { t: 0.5, value: Color.linear(0, 1, 0, 0.8) },
+          { t: 0.9, value: Color.linear(0, 0, 1, 0) }
+        ]
+      },
+      cam: cam3d,
+      label: "3d-yaxis-additive-curve"
+    },
+    {
+      snap: {
+        ...baseSnap,
+        mode: "2d",
+        simulationSpace: "world",
+        billboard: "none",
+        colorOverLifetime: [{ t: 0, value: Color.linear(0.3, 0.6, 0.9, 0.7) }]
+      },
+      cam: cam2d,
+      label: "2d-world-single-key"
+    }
+  ];
+
+  for(const { snap, cam } of variants) {
+    const pool = makePool();
+    const expected: ExtractedSpriteDraw[] = [];
+    pool.extractDraws(snap, cam, expected);
+
+    const floats = new Float32Array(24 * 8);
+    const meta = new Uint32Array(2 * 8);
+    const keys = new Float32Array(8);
+    const offset = 1;
+    const end = pool.extractPackedDraws(snap, cam, offset, floats, meta, keys);
+    expect(end - offset).toBe(expected.length);
+
+    const expectedFlags = GPU_DRAW_FLAG_DOUBLE_SIDED
+      | GPU_DRAW_FLAG_ALPHA_BLEND
+      | (snap.blend === "additive" ? GPU_DRAW_FLAG_ADDITIVE : 0);
+
+    for(let i = 0; i < expected.length; i++) {
+      const sp = expected[i]!;
+      const model = buildSpriteModelMatrix(sp);
+      const fOff = (offset + i) * 24;
+      for(let j = 0; j < 16; j++) expect(floats[fOff + j]).toBeCloseTo(model[j]!, 5);
+      expect(floats[fOff + 16]).toBeCloseTo(sp.color.r, 5);
+      expect(floats[fOff + 17]).toBeCloseTo(sp.color.g, 5);
+      expect(floats[fOff + 18]).toBeCloseTo(sp.color.b, 5);
+      expect(floats[fOff + 19]).toBeCloseTo(sp.color.a, 5);
+      expect(floats[fOff + 20]).toBeCloseTo(sp.uvRect!.x, 5);
+      expect(floats[fOff + 21]).toBeCloseTo(sp.uvRect!.y, 5);
+      expect(floats[fOff + 22]).toBeCloseTo(sp.uvRect!.z, 5);
+      expect(floats[fOff + 23]).toBeCloseTo(sp.uvRect!.w, 5);
+      expect(meta[(offset + i) * 2]).toBe(sp.textureHandle);
+      expect(meta[(offset + i) * 2 + 1]).toBe(expectedFlags);
+
+      if(cam.kind === "3d") {
+        const dx = model[12]! - cam.position.x;
+        const dy = model[13]! - cam.position.y;
+        const dz = model[14]! - cam.position.z;
+        expect(keys[offset + i]).toBeCloseTo(-(dx * dx + dy * dy + dz * dz), 4);
+      } else {
+        expect(keys[offset + i]).toBeCloseTo(sp.z, 5);
+      }
+    }
+
+    // Respects output buffer capacity
+    const tinyFloats = new Float32Array(24 * 2);
+    const tinyMeta = new Uint32Array(2 * 2);
+    const tinyKeys = new Float32Array(2);
+    expect(pool.extractPackedDraws(snap, cam, 1, tinyFloats, tinyMeta, tinyKeys)).toBe(2);
+  }
 });

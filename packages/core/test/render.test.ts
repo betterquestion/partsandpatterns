@@ -32,6 +32,7 @@ import {
   MeshMaterial,
   NativeGpuRenderBackend,
   packMeshVertices,
+  ParticleEmitter,
   PointLight,
   ReceiveShadows,
   RenderBackendResource,
@@ -1494,5 +1495,270 @@ describe("sprite bulk extraction, culling, and drawSprites parity (#147)", () =>
     expect(stats.visibleSprites).toBe(1);
     expect(stats.drawCalls).toBe(1);
     expect(stats.triangles).toBe(2);
+  });
+
+  it("keeps sprites and active particles on the packed fast path with exact 2D/3D overlap ordering, additive flags, layers, and multiple cameras (#167)", () => {
+    interface RecordedDraw {
+      model: number[],
+      color: number[],
+      uv: number[],
+      texId: number,
+      flags: number
+    }
+
+    function runOverlapScene(useDrawSprites: boolean, includeSprites: boolean) {
+      const passes: RecordedDraw[][] = [];
+      let current: RecordedDraw[] = [];
+      const mockGpu: NativeHostGpuBinding = {
+        isAvailable: () => true,
+        uploadMesh: () => true,
+        uploadTexture: () => true,
+        beginFrame: () => {
+          current = [];
+          passes.push(current);
+          return true;
+        },
+        beginCamera: () => {
+          current = [];
+          passes.push(current);
+          return true;
+        },
+        drawMesh(meshId, model, mat, texId = 0, _cast = false, flags = 0) {
+          if(meshId !== 0xfffffffe) return;
+          current.push({
+            model: Array.from(model),
+            color: [mat[0]!, mat[1]!, mat[2]!, mat[3]!],
+            uv: [mat[12]!, mat[13]!, mat[14]!, mat[15]!],
+            texId,
+            flags
+          });
+        },
+        drawGizmoLines() {},
+        endFrame() {}
+      };
+      if(useDrawSprites) {
+        mockGpu.drawSprites = (meshId, count, floats, meta) => {
+          expect(meshId).toBe(0xfffffffe);
+          expect(floats.length).toBe(count * 24);
+          expect(meta.length).toBe(count * 2);
+          for(let i = 0; i < count; i++) {
+            const fOff = i * 24;
+            current.push({
+              model: Array.from(floats.subarray(fOff, fOff + 16)),
+              color: Array.from(floats.subarray(fOff + 16, fOff + 20)),
+              uv: Array.from(floats.subarray(fOff + 20, fOff + 24)),
+              texId: meta[i * 2]!,
+              flags: meta[i * 2 + 1]!
+            });
+          }
+        };
+      }
+
+      const backend = new NativeGpuRenderBackend(mockGpu);
+      const game = createGame({ mode: "test" })
+        .insertResource(RenderBackendResource, backend)
+        .use(AssetFeature)
+        .use(TransformFeature)
+        .use(RenderFeature)
+        .start();
+
+      const assets = game.world.requireResource(AssetServer);
+      const texSprite = assets.add(Texture, createCheckerboardTexture(4, 2));
+      const texParticle = assets.add(Texture, createCheckerboardTexture(8, 2));
+
+      // Camera 0: 2D seeing layer 1
+      game.world.spawn(Camera2D({ order: 0, zoom: 1 }), Transform.fromXYZ(0, 0, 0), RenderLayers({ mask: 1 }));
+      // Camera 1: 3D seeing layer 2
+      game.world.spawn(
+        ...camera3D({ order: 1, transform: Transform.fromXYZ(0, 0, 10).lookingAt(0, 0, 0) }),
+        RenderLayers({ mask: 2 })
+      );
+
+      if(includeSprites) {
+        // 2D sprites bracketing particles at z=-1 and z=2
+        game.world.spawn(Sprite({ texture: texSprite, width: 10, height: 10 }), Transform.fromXYZ(0, 0, -3), RenderLayers({ mask: 1 }));
+        game.world.spawn(Sprite({ texture: texSprite, width: 10, height: 10 }), Transform.fromXYZ(0, 0, 0), RenderLayers({ mask: 1 }));
+        game.world.spawn(Sprite({ texture: texSprite, width: 10, height: 10 }), Transform.fromXYZ(0, 0, 5), RenderLayers({ mask: 1 }));
+        // 3D sprites bracketing particles at z=-2 (dist 12) and z=3 (dist 7)
+        game.world.spawn(Sprite({ texture: texSprite, width: 2, height: 2 }), Transform.fromXYZ(0, 0, -5), RenderLayers({ mask: 2 }));
+        game.world.spawn(Sprite({ texture: texSprite, width: 2, height: 2 }), Transform.fromXYZ(0, 0, 1), RenderLayers({ mask: 2 }));
+        game.world.spawn(Sprite({ texture: texSprite, width: 2, height: 2 }), Transform.fromXYZ(0, 0, 5), RenderLayers({ mask: 2 }));
+      }
+
+      // Layer 1 (2D) alpha particle at z=-1 and additive particle at z=2
+      game.world.spawn(
+        Transform.fromXYZ(1, 2, -1),
+        ParticleEmitter({
+          mode: "2d",
+          blend: "alpha",
+          rate: 0,
+          pendingBurst: 1,
+          speedMin: 0,
+          speedMax: 0,
+          gravity: [0, 0, 0],
+          sizeMin: 4,
+          sizeMax: 4,
+          lifetimeMin: 2,
+          lifetimeMax: 2,
+          startColor: Color.linear(0.9, 0.2, 0.1, 1),
+          endColor: Color.linear(0.9, 0.2, 0.1, 1),
+          texture: texParticle,
+          uvRect: [0.25, 0.25, 0.75, 0.75],
+          seed: 7
+        }),
+        RenderLayers({ mask: 1 })
+      );
+      game.world.spawn(
+        Transform.fromXYZ(-2, 1, 2),
+        ParticleEmitter({
+          mode: "2d",
+          blend: "additive",
+          rate: 0,
+          pendingBurst: 1,
+          speedMin: 0,
+          speedMax: 0,
+          gravity: [0, 0, 0],
+          sizeMin: 6,
+          sizeMax: 6,
+          lifetimeMin: 2,
+          lifetimeMax: 2,
+          startColor: Color.linear(0.2, 0.8, 1.0, 0.75),
+          endColor: Color.linear(0.2, 0.8, 1.0, 0.75),
+          texture: texParticle,
+          seed: 11
+        }),
+        RenderLayers({ mask: 1 })
+      );
+      // Hidden emitter on layer 1 (must be excluded)
+      game.world.spawn(
+        Transform.fromXYZ(0, 0, 0),
+        ParticleEmitter({ mode: "2d", rate: 0, pendingBurst: 2, speedMin: 0, speedMax: 0, gravity: [0, 0, 0], sizeMin: 2, sizeMax: 2, lifetimeMin: 2, lifetimeMax: 2, texture: texParticle, seed: 13 }),
+        RenderLayers({ mask: 1 }),
+        Visibility({ mode: "hidden" })
+      );
+
+      // Layer 2 (3D) camera-billboarded additive particle at z=-2 and alpha particle at z=3
+      game.world.spawn(
+        Transform.fromXYZ(0, 0, -2),
+        ParticleEmitter({
+          mode: "3d",
+          billboard: "camera",
+          blend: "additive",
+          rate: 0,
+          pendingBurst: 1,
+          speedMin: 0,
+          speedMax: 0,
+          gravity: [0, 0, 0],
+          sizeMin: 3,
+          sizeMax: 3,
+          lifetimeMin: 2,
+          lifetimeMax: 2,
+          startColor: Color.linear(1, 0.7, 0.1, 0.9),
+          endColor: Color.linear(1, 0.7, 0.1, 0.9),
+          texture: texParticle,
+          seed: 17
+        }),
+        RenderLayers({ mask: 2 })
+      );
+      game.world.spawn(
+        Transform.fromXYZ(0, 0, 3),
+        ParticleEmitter({
+          mode: "3d",
+          billboard: "camera",
+          blend: "alpha",
+          rate: 0,
+          pendingBurst: 1,
+          speedMin: 0,
+          speedMax: 0,
+          gravity: [0, 0, 0],
+          sizeMin: 2,
+          sizeMax: 2,
+          lifetimeMin: 2,
+          lifetimeMax: 2,
+          startColor: Color.linear(0.3, 1, 0.4, 0.8),
+          endColor: Color.linear(0.3, 1, 0.4, 0.8),
+          texture: texParticle,
+          seed: 19
+        }),
+        RenderLayers({ mask: 2 })
+      );
+      // Layer 4 (unseen by either camera)
+      game.world.spawn(
+        Transform.fromXYZ(0, 0, 0),
+        ParticleEmitter({ mode: "2d", rate: 0, pendingBurst: 3, speedMin: 0, speedMax: 0, gravity: [0, 0, 0], sizeMin: 1, sizeMax: 1, lifetimeMin: 2, lifetimeMax: 2, texture: texParticle, seed: 23 }),
+        RenderLayers({ mask: 4 })
+      );
+
+      let capturedPacket: import("../src/render/index.ts").RenderFramePacket | null = null;
+      game.world.requireResource(RenderGraphResource).insertBefore("SubmitFrame", {
+        name: "CapturePacket",
+        run(packet) { capturedPacket = packet; }
+      });
+
+      if(useDrawSprites) {
+        withMockHost(makeMockNativeSpriteHost(), () => game.frame(1 / 60));
+      } else {
+        game.frame(1 / 60);
+      }
+
+      const stats = { ...game.world.requireResource(RenderStats) };
+      game.destroy();
+      return { passes, stats, packet: capturedPacket! };
+    }
+
+    // 1. Mixed sprites + particles
+    const packed = runOverlapScene(true, true);
+    const fallback = runOverlapScene(false, true);
+
+    expect(packed.packet.sprites.length).toBe(0);
+    expect(packed.packet.cameraPasses!.every(p => p.sprites.length === 0)).toBe(true);
+    expect(packed.packet.cameraPasses![0]!.packedSprites?.count).toBe(5);
+    expect(packed.packet.cameraPasses![1]!.packedSprites?.count).toBe(5);
+    expect(packed.stats).toEqual(fallback.stats);
+    expect(packed.stats.visibleSprites).toBe(10);
+
+    const alphaFlags = GPU_DRAW_FLAG_DOUBLE_SIDED | GPU_DRAW_FLAG_ALPHA_BLEND;
+    const additiveFlags = alphaFlags | GPU_DRAW_FLAG_ADDITIVE;
+    // Verify interleaved Z ordering in 2D: [-3 (sprite), -1 (alpha particle), 0 (sprite), 2 (additive particle), 5 (sprite)]
+    expect(packed.passes[0]!.map(d => d.model[14])).toEqual([-3, -1, 0, 2, 5]);
+    expect(packed.passes[0]!.map(d => d.flags)).toEqual([alphaFlags, alphaFlags, alphaFlags, additiveFlags, alphaFlags]);
+    // Verify interleaved distance ordering in 3D: [-5 (sprite), -2 (additive particle), 1 (sprite), 3 (alpha particle), 5 (sprite)]
+    expect(packed.passes[1]!.map(d => d.model[14])).toEqual([-5, -2, 1, 3, 5]);
+    expect(packed.passes[1]!.map(d => d.flags)).toEqual([alphaFlags, additiveFlags, alphaFlags, alphaFlags, alphaFlags]);
+
+    for(let ci = 0; ci < 2; ci++) {
+      const a = packed.passes[ci]!;
+      const b = fallback.passes[ci]!;
+      expect(a.length).toBe(b.length);
+      for(let i = 0; i < a.length; i++) {
+        expect(a[i]!.texId).toBe(b[i]!.texId);
+        expect(a[i]!.flags).toBe(b[i]!.flags);
+        for(let j = 0; j < 16; j++) expect(a[i]!.model[j]).toBeCloseTo(b[i]!.model[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.color[j]).toBeCloseTo(b[i]!.color[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.uv[j]).toBeCloseTo(b[i]!.uv[j]!, 5);
+      }
+    }
+
+    // 2. Particle-only scene (0 sprites, >0 particles)
+    const packedOnly = runOverlapScene(true, false);
+    const fallbackOnly = runOverlapScene(false, false);
+
+    expect(packedOnly.packet.sprites.length).toBe(0);
+    expect(packedOnly.packet.cameraPasses![0]!.packedSprites?.count).toBe(2);
+    expect(packedOnly.packet.cameraPasses![1]!.packedSprites?.count).toBe(2);
+    expect(packedOnly.stats).toEqual(fallbackOnly.stats);
+    expect(packedOnly.stats.visibleSprites).toBe(4);
+    for(let ci = 0; ci < 2; ci++) {
+      const a = packedOnly.passes[ci]!;
+      const b = fallbackOnly.passes[ci]!;
+      expect(a.length).toBe(b.length);
+      for(let i = 0; i < a.length; i++) {
+        expect(a[i]!.texId).toBe(b[i]!.texId);
+        expect(a[i]!.flags).toBe(b[i]!.flags);
+        for(let j = 0; j < 16; j++) expect(a[i]!.model[j]).toBeCloseTo(b[i]!.model[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.color[j]).toBeCloseTo(b[i]!.color[j]!, 5);
+        for(let j = 0; j < 4; j++) expect(a[i]!.uv[j]).toBeCloseTo(b[i]!.uv[j]!, 5);
+      }
+    }
   });
 });

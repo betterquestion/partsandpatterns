@@ -41,6 +41,7 @@ export class Archetype {
 
   readonly columns = new Map<number, Record<string, ColumnStorage>>();
   readonly changedTicks = new Map<number, Uint32Array>();
+  readonly componentRevisions: Uint32Array; // parallel to componentIds
 
   readonly added = new Transition();
   readonly removed = new Transition();
@@ -48,15 +49,19 @@ export class Archetype {
   // The entries of the two maps as arrays, which can be walked without allocating an iterator.
   private readonly structColumns: StructColumns[] = [];
   private readonly tickColumns: Uint32Array[] = []; // parallel to componentIds
+  private readonly componentSlots = new Map<number, number>();
 
   constructor(key: string, defs: readonly AnyComponentDef[]) {
     this.key = key;
     const sorted = [...defs].sort((a, b) => a.id - b.id);
     this.componentIds = sorted.map(d => d.id);
     this.componentSet = new Set(this.componentIds);
+    this.componentRevisions = new Uint32Array(sorted.length);
     const compMap = new Map<number, AnyComponentDef>();
-    for(const def of sorted) {
+    for(let i = 0; i < sorted.length; i++) {
+      const def = sorted[i]!;
       compMap.set(def.id, def);
+      this.componentSlots.set(def.id, i);
       const ticks = new Uint32Array(INITIAL_CAPACITY);
       this.changedTicks.set(def.id, ticks);
       this.tickColumns.push(ticks);
@@ -75,6 +80,22 @@ export class Archetype {
 
   has(componentId: number): boolean {
     return this.componentSet.has(componentId);
+  }
+
+  getComponentSlot(componentId: number): number {
+    return this.componentSlots.get(componentId) ?? -1;
+  }
+
+  getComponentRevision(componentId: number): number {
+    const slot = this.componentSlots.get(componentId);
+    return slot === undefined ? 0 : this.componentRevisions[slot]!;
+  }
+
+  bumpComponentRevision(componentId: number): void {
+    const slot = this.componentSlots.get(componentId);
+    if(slot !== undefined) {
+      this.componentRevisions[slot] = (this.componentRevisions[slot]! + 1) >>> 0;
+    }
   }
 
   private ensureCapacity(minCapacity: number): void {
@@ -107,8 +128,10 @@ export class Archetype {
     this.ensureCapacity(row + 1);
     this.entities[row] = entity;
     const tickColumns = this.tickColumns;
+    const revisions = this.componentRevisions;
     for(let i = 0; i < tickColumns.length; i++) {
       tickColumns[i]![row] = tick;
+      revisions[i] = (revisions[i]! + 1) >>> 0;
     }
     this.count = row + 1;
     this.rowRevision++;
@@ -123,12 +146,17 @@ export class Archetype {
       const fieldName = fieldNames[i]!;
       writeFieldValue(def.schema[fieldName]!, cols[fieldName]!, row, init ? init[fieldName] : undefined);
     }
-    this.changedTicks.get(def.id)![row] = tick;
+    const slot = this.componentSlots.get(def.id)!;
+    this.tickColumns[slot]![row] = tick;
+    this.componentRevisions[slot] = (this.componentRevisions[slot]! + 1) >>> 0;
   }
 
   markChanged(componentId: number, row: number, tick: number): void {
-    const ticks = this.changedTicks.get(componentId);
-    if(ticks) ticks[row] = tick;
+    const slot = this.componentSlots.get(componentId);
+    if(slot !== undefined) {
+      this.tickColumns[slot]![row] = tick;
+      this.componentRevisions[slot] = (this.componentRevisions[slot]! + 1) >>> 0;
+    }
   }
 
   copyRowTo(srcRow: number, dst: Archetype, dstRow: number): void {
@@ -145,8 +173,11 @@ export class Archetype {
     }
     const tickColumns = this.tickColumns;
     for(let i = 0; i < tickColumns.length; i++) {
-      const dstTicks = dst.changedTicks.get(this.componentIds[i]!);
-      if(dstTicks) dstTicks[dstRow] = tickColumns[i]![srcRow]!;
+      const dstSlot = dst.componentSlots.get(this.componentIds[i]!);
+      if(dstSlot !== undefined) {
+        dst.tickColumns[dstSlot]![dstRow] = tickColumns[i]![srcRow]!;
+        dst.componentRevisions[dstSlot] = (dst.componentRevisions[dstSlot]! + 1) >>> 0;
+      }
     }
   }
 
@@ -155,6 +186,10 @@ export class Archetype {
     const last = this.count - 1;
     this.count = last;
     this.rowRevision++;
+    const revisions = this.componentRevisions;
+    for(let i = 0; i < revisions.length; i++) {
+      revisions[i] = (revisions[i]! + 1) >>> 0;
+    }
     const structColumns = this.structColumns;
     if(row === last) {
       // Clear managed references to avoid retaining GC objects

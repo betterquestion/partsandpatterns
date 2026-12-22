@@ -131,6 +131,16 @@ void parts_and_patterns_gpu_draw_sprites(
   const uint32_t *packed_meta
 );
 
+uint32_t parts_and_patterns_gpu_draw_meshes(
+  uint32_t count,
+  const float *packed_floats,
+  const uint32_t *packed_meta,
+  uint32_t material_count,
+  const float *material_floats,
+  const uint32_t *material_meta,
+  bool shadows_enabled
+);
+
 void parts_and_patterns_gpu_draw_gizmo_lines(
   const float *vertices,
   size_t float_count

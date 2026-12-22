@@ -124,6 +124,7 @@ import {
 import {
   Camera2D,
   NativeGpuRenderBackend,
+  ParticleEmitter,
   RenderBackendResource,
   RenderFeature,
   RenderLayers,
@@ -156,7 +157,8 @@ interface ScenarioConfig {
   readonly moving: boolean,
   readonly textureCount: number,
   readonly layerCount: number,
-  readonly cameraLayersMask: number
+  readonly cameraLayersMask: number,
+  readonly withParticles?: boolean
 }
 
 const SCENARIOS: readonly ScenarioConfig[] = [
@@ -204,6 +206,16 @@ const SCENARIOS: readonly ScenarioConfig[] = [
     textureCount: 8,
     layerCount: 4,
     cameraLayersMask: 0b0011
+  },
+  {
+    name: "full_grid_particles",
+    description: "100x100 ortho view, static transforms, 1 texture, 1 active ParticleEmitter",
+    zoom: FULL_ZOOM,
+    moving: false,
+    textureCount: 1,
+    layerCount: 1,
+    cameraLayersMask: 1,
+    withParticles: true
   }
 ];
 
@@ -558,6 +570,23 @@ function runScenario(config: ScenarioConfig) {
             Sprite({ texture })
           );
         }
+      }
+
+      if(config.withParticles) {
+        commands.spawn(
+          Transform({ position: [CAMERA_CENTER_X, CAMERA_CENTER_Y, 0] }),
+          ParticleEmitter({
+            mode: "2d",
+            maxParticles: 64,
+            rate: 30,
+            bursts: [{ time: 0, count: 16 }],
+            lifetimeMin: 1,
+            lifetimeMax: 2,
+            sizeMin: 1,
+            sizeMax: 2,
+            texture: texHandles[0]!
+          })
+        );
       }
     }).named("Bench::setup")
   );
