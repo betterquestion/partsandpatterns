@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { assertNativeHostBuilt, getNativeArtifactManifest } from "../packages/core/src/native/index.ts";
+import { ALLOCATION_HEADER, ALLOCATION_PROBE_SOURCE, allocationNote, collectAllocations, formatAllocations, type Allocations } from "./bench-allocations.ts";
 
 interface EsbuildLike {
   build(options: {
@@ -26,7 +27,8 @@ interface VariantResult {
   readonly name: string,
   readonly minMs: number,
   readonly medianMs: number,
-  readonly samplesMs: readonly number[]
+  readonly samplesMs: readonly number[],
+  readonly allocation?: Allocations | null
 }
 
 interface ScenarioResult {
@@ -55,6 +57,7 @@ import { lessThan, withinCircle } from "partsandpatterns/math";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
 import { acquireSelection, columnRef, evaluateFilters, releaseSelection } from ${JSON.stringify(join(CORE_SRC, "math", "filter.ts"))};
 
+${ALLOCATION_PROBE_SOURCE}
 const ENTITY_COUNT = 25000;
 const WARMUP = 2;
 const MIN_ROUNDS = 11;
@@ -308,6 +311,14 @@ function runScenario(enemies, condition, rate, archetypes) {
   variants.row_loop(enemies);
   const expected = { matches, checksum };
 
+  if(countingAllocations) {
+    for(const name of names) {
+      const run = variants[name];
+      measureAllocations(label + " " + name, () => countAllocations(run, enemies));
+    }
+    return null;
+  }
+
   const samples = {};
   for(const name of names) samples[name] = [];
   let started = 0;
@@ -355,7 +366,9 @@ for(const archetypes of ARCHETYPE_COUNTS) {
   }
 }
 
-console.log(JSON.stringify({ entities: ENTITY_COUNT, warmup: WARMUP, scenarios, mismatches: mismatches.slice(0, 20) }));
+console.log(JSON.stringify(countingAllocations
+  ? allocationResults
+  : { entities: ENTITY_COUNT, warmup: WARMUP, scenarios, mismatches: mismatches.slice(0, 20) }));
 `;
 
 const jsonFlag = process.argv.indexOf("--json");
@@ -393,12 +406,21 @@ async function main(): Promise<void> {
       throw new Error(`Native host failed (exit ${run.status ?? "unknown"}):\n${run.stderr}\n${run.stdout}`);
     }
     const output = JSON.parse(run.stdout.trim().split("\n").at(-1)!) as BenchOutput;
+    const allocations = collectAllocations(hostBin, bundlePath);
+    const scenarios = output.scenarios.map(scenario => ({
+      ...scenario,
+      variants: scenario.variants.map(v => ({
+        ...v,
+        allocation: allocations?.[`${scenario.condition}/${scenario.rate}/${scenario.archetypes} ${v.name}`] ?? null
+      }))
+    }));
 
     console.log("\nNative Filter Benchmark (Embedded QuickJS):");
     console.log(`${output.entities} entities, ${buildType} host, median of interleaved rounds after ${output.warmup} warmup`);
     console.log("vs loop: against row_loop, or against count_loop for the two variants that only count.");
     if(buildType !== "Release") console.log("Not a release host: do not compare these timings.");
-    const rule = "─".repeat(100);
+    console.log(allocationNote(allocations));
+    const rule = "─".repeat(124);
     console.log(rule);
     console.log(
       "Scenario".padEnd(30) +
@@ -408,10 +430,11 @@ async function main(): Promise<void> {
       "Min ms".padStart(10) +
       "Med ms".padStart(10) +
       "vs loop".padStart(9) +
-      "vs chunks".padStart(11)
+      "vs chunks".padStart(11) +
+      ALLOCATION_HEADER
     );
     console.log(rule);
-    for(const scenario of output.scenarios) {
+    for(const scenario of scenarios) {
       const rowLoop = scenario.variants.find(v => v.name === "row_loop")!;
       const countLoop = scenario.variants.find(v => v.name === "count_loop")!;
       const chunks = scenario.variants.find(v => v.name === "chunks_js")!;
@@ -426,14 +449,15 @@ async function main(): Promise<void> {
           v.minMs.toFixed(3).padStart(10) +
           v.medianMs.toFixed(3).padStart(10) +
           `${(v.medianMs / loop.medianMs).toFixed(2)}x`.padStart(9) +
-          (counts ? "-" : `${(v.medianMs / chunks.medianMs).toFixed(2)}x`).padStart(11)
+          (counts ? "-" : `${(v.medianMs / chunks.medianMs).toFixed(2)}x`).padStart(11) +
+          formatAllocations(v.allocation)
         );
       }
       console.log(rule);
     }
 
     if(jsonPath) {
-      writeFileSync(resolve(jsonPath), `${JSON.stringify({ buildType, ...output }, null, 2)}\n`, "utf8");
+      writeFileSync(resolve(jsonPath), `${JSON.stringify({ buildType, ...output, scenarios }, null, 2)}\n`, "utf8");
       console.log(`Raw results written to ${resolve(jsonPath)}`);
     }
     console.log(`Total time: ${((performance.now() - startedAt) / 1000).toFixed(1)} s`);

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertNativeHostBuilt } from "partsandpatterns/native";
+import { ALLOCATION_HEADER, ALLOCATION_PROBE_SOURCE, allocationNote, collectAllocations, formatAllocations, type Allocations } from "./bench-allocations.ts";
 
 interface VariantResult {
   readonly name: string,
@@ -14,7 +15,8 @@ interface VariantResult {
   readonly samplesMs: readonly number[],
   readonly matches: number,
   readonly checksum: number,
-  readonly canAttackCalls: number
+  readonly canAttackCalls: number,
+  readonly allocation?: Allocations | null
 }
 
 interface ScenarioResult {
@@ -40,6 +42,7 @@ import { createGame, system, Update } from "partsandpatterns/app";
 import { Component, f32, i32, mut, query } from "partsandpatterns/ecs";
 import { getNativeHostGlobal } from "partsandpatterns/platform";
 
+${ALLOCATION_PROBE_SOURCE}
 const ENTITY_COUNT = 25000;
 const WARMUP = 2;
 const ROUNDS = 13;
@@ -244,6 +247,7 @@ function createLayout(archetypes) {
   let current = null;
   let elapsed = 0;
   let ran = false;
+  let counted = null;
 
   const game = createGame({ mode: "release" });
   spawn(game.world, archetypes);
@@ -252,6 +256,11 @@ function createLayout(archetypes) {
   }, ({ enemies }) => {
     hasFind = typeof enemies.find === "function";
     if(current === null) return;
+    if(countingAllocations) {
+      counted = countAllocations(current, enemies);
+      ran = true;
+      return;
+    }
     const t0 = nowMs();
     current(enemies);
     elapsed = nowMs() - t0;
@@ -268,7 +277,12 @@ function createLayout(archetypes) {
     return elapsed;
   }
 
-  return { world: game.world, frame };
+  function count(run) {
+    frame(run);
+    return counted;
+  }
+
+  return { world: game.world, frame, count };
 }
 
 // Cross-checks every variant against the loop, then takes interleaved samples.
@@ -276,6 +290,13 @@ function measure(layout, label, variants) {
   const { frame } = layout;
   // Without find(), count() also ignores its argument.
   const names = Object.keys(variants).filter(name => hasFind || (name !== "find" && name !== "count"));
+
+  if(countingAllocations) {
+    for(const name of names) {
+      measureAllocations(label + " " + name, () => layout.count(variants[name]), repeats);
+    }
+    return [];
+  }
 
   // Verification pass, untimed, with the counting canAttack.
   const verified = {};
@@ -331,6 +352,7 @@ function runFind(layout, findCase, archetypes) {
   repeats = findCase.repeats;
 
   const variants = measure(layout, label, findVariants);
+  if(countingAllocations) return null;
   const checked = findCase.position < 0 ? ENTITY_COUNT : findCase.position + 1;
   const found = findCase.position < 0 ? 0 : 1;
   const loop = variants[0];
@@ -361,9 +383,9 @@ for(const archetypes of ARCHETYPE_COUNTS) {
 }
 // Report grouped by operation and case.
 const order = [...FIND_CASES.map(c => "find " + c.name), ...DENSITIES.map(d => "count " + d.name)];
-scenarios.sort((a, b) => order.indexOf(a.operation + " " + a.scenario) - order.indexOf(b.operation + " " + b.scenario));
+if(!countingAllocations) scenarios.sort((a, b) => order.indexOf(a.operation + " " + a.scenario) - order.indexOf(b.operation + " " + b.scenario));
 
-console.log(JSON.stringify({
+console.log(JSON.stringify(countingAllocations ? allocationResults : {
   entities: ENTITY_COUNT,
   rounds: ROUNDS,
   warmup: WARMUP,
@@ -401,13 +423,21 @@ try {
 
   const lines = res.stdout.trim().split("\n");
   const output = JSON.parse(lines[lines.length - 1]!) as BenchOutput;
+  const allocations = collectAllocations(hostBin, bundleJs);
+  const scenarios = output.scenarios.map(scenario => ({
+    ...scenario,
+    variants: scenario.variants.map(v => ({
+      ...v,
+      allocation: allocations?.[`${scenario.operation} ${scenario.scenario}/${scenario.archetypes} ${v.name}`] ?? null
+    }))
+  }));
 
   console.log("\nQuery Condition Benchmark (Embedded QuickJS):");
   console.log(`${output.entities} entities, ${output.rounds} interleaved rounds after ${output.warmup} warmup`);
   if(!output.hasFind) console.log("Query.find() is not available: find and count(condition) variants skipped");
   console.log("ms is per operation; ns/check divides it by the entities the operation checks");
-  console.log("Allocation per frame: not reported (the native host exposes no memory counter)");
-  const rule = "─".repeat(96);
+  console.log(allocationNote(allocations));
+  const rule = "─".repeat(120);
   console.log(rule);
   console.log(
     "Scenario".padEnd(20) +
@@ -417,10 +447,11 @@ try {
     "Min ms".padStart(12) +
     "Med ms".padStart(12) +
     "ns/check".padStart(12) +
-    "vs loop".padStart(10)
+    "vs loop".padStart(10) +
+    ALLOCATION_HEADER
   );
   console.log(rule);
-  for(const scenario of output.scenarios) {
+  for(const scenario of scenarios) {
     const loop = scenario.variants.find(v => v.name === "loop")!;
     for(const v of scenario.variants) {
       const medianMs = v.medianMs / scenario.callsPerSample;
@@ -432,14 +463,15 @@ try {
         (v.minMs / scenario.callsPerSample).toFixed(4).padStart(12) +
         medianMs.toFixed(4).padStart(12) +
         (medianMs * 1e6 / scenario.checked).toFixed(1).padStart(12) +
-        `${(v.medianMs / loop.medianMs).toFixed(2)}x`.padStart(10)
+        `${(v.medianMs / loop.medianMs).toFixed(2)}x`.padStart(10) +
+        formatAllocations(v.allocation)
       );
     }
     console.log(rule);
   }
 
   if(jsonPath) {
-    writeFileSync(resolve(jsonPath), `${JSON.stringify(output, null, 2)}\n`, "utf8");
+    writeFileSync(resolve(jsonPath), `${JSON.stringify({ ...output, scenarios }, null, 2)}\n`, "utf8");
     console.log(`Raw results written to ${resolve(jsonPath)}`);
   }
   console.log(`Total time: ${((performance.now() - startedAt) / 1000).toFixed(1)} s`);
