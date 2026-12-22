@@ -2,13 +2,18 @@ name: Linux release
 
 on:
   push:
-    tags: ['v*']
+    # v1.2.3 releases core. upscaling@1.2.3 releases that add-on.
+    tags: ['v*', '*@*']
   workflow_dispatch:
     inputs:
       tag:
         description: Existing release tag to build
         required: true
         type: string
+      allow_incompatible:
+        description: Release core even if a released add-on does not work with it
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,10 +32,20 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
-      - name: Match the core version to the tag
+      - name: Match the package version to the tag
+        id: release
         run: |
-          version=$(bun -p 'require("./packages/core/package.json").version')
-          test "$RELEASE_TAG" = "v$version"
+          bun -e '
+            import { archiveName, getPackage, parseTag, readManifest } from "./scripts/release-packages.ts";
+            const tag = process.env.RELEASE_TAG;
+            const release = parseTag(tag);
+            if(!release) throw new Error(`${tag} is not a release tag`);
+            const { version } = readManifest(release.id);
+            if(version !== release.version) throw new Error(`${tag} does not match version ${version}`);
+            console.log(`package=${release.id}`);
+            console.log(`asset=${archiveName(release.id, version)}`);
+            console.log(`title=${getPackage(release.id).name} ${version}`);
+          ' >> "$GITHUB_OUTPUT"
       - name: Install build and smoke-test dependencies
         run: |
           sudo apt-get update
@@ -57,6 +72,7 @@ jobs:
           BUILD_TYPE: Release
       - run: bun run test
       - name: Stage Vulkan shader tools and notices
+        if: steps.release.outputs.package == 'core'
         run: |
           tools=packages/native/build/shader-tools
           mkdir -p "$tools"
@@ -72,18 +88,40 @@ jobs:
               exit 1
             fi
           done
-      - run: bun run pack:linux
-      - name: Install and run the release package
-        run: bash scripts/smoke-linux-package.sh "out/partsandpatterns-${RELEASE_TAG#v}-linux-x64.tgz"
+      - name: Pack core
+        if: steps.release.outputs.package == 'core'
+        run: bun run pack:linux
+      - name: Pack the add-on
+        if: steps.release.outputs.package != 'core'
+        run: bun run pack:addon "$PACKAGE"
+        env:
+          PACKAGE: ${{ steps.release.outputs.package }}
+      - name: Install and run the core package
+        if: steps.release.outputs.package == 'core'
+        run: bash scripts/smoke-linux-package.sh "out/$ASSET"
+        env:
+          ASSET: ${{ steps.release.outputs.asset }}
+      - name: Test with the other published packages
+        env:
+          PACKAGE: ${{ steps.release.outputs.package }}
+          ALLOW_INCOMPATIBLE: ${{ inputs.allow_incompatible }}
+        run: |
+          flags=()
+          if [[ "$ALLOW_INCOMPATIBLE" == true ]] || git log -1 --format=%B | grep -qx 'Allow-Incompatible: true'; then
+            flags+=(--allow-incompatible)
+          fi
+          bun scripts/verify-release.ts "$PACKAGE" "${flags[@]}"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ steps.release.outputs.package }}
+          ASSET: ${{ steps.release.outputs.asset }}
+          TITLE: ${{ steps.release.outputs.title }}
         run: |
-          asset="partsandpatterns-${RELEASE_TAG#v}-linux-x64.tgz"
-          (cd out && sha256sum "$asset" > "$asset.sha256")
-          install_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$asset"
-          printf 'Linux x64 preview built on Ubuntu 24.04. A Vulkan driver is required.\n\n```sh\nbun add %s\n```\n' "$install_url" > out/release-notes.md
+          (cd out && sha256sum "$ASSET" > "$ASSET.sha256")
           flags=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" "out/$asset" "out/$asset.sha256" \
-            --verify-tag --title "partsandpatterns ${RELEASE_TAG#v}" --notes-file out/release-notes.md "${flags[@]}"
+          if [[ "${RELEASE_TAG##*@}" == *-* ]]; then flags+=(--prerelease); fi
+          # The "Latest" badge belongs to core.
+          if [[ "$PACKAGE" != core ]]; then flags+=(--latest=false); fi
+          gh release create "$RELEASE_TAG" "out/$ASSET" "out/$ASSET.sha256" \
+            --verify-tag --title "$TITLE" --notes-file out/release-notes.md "${flags[@]}"

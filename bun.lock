@@ -87,7 +87,7 @@
     },
     "packages/core": {
       "name": "partsandpatterns",
-      "version": "0.1.0-alpha.8",
+      "version": "0.1.0-alpha.9",
       "bin": {
         "partsandpatterns": "./src/cli/index.ts",
       },
@@ -105,23 +105,41 @@
     "packages/physics-2d": {
       "name": "@partsandpatterns/physics-2d",
       "version": "0.0.0",
-      "dependencies": {
+      "devDependencies": {
         "partsandpatterns": "workspace:*",
       },
+      "peerDependencies": {
+        "partsandpatterns": "^0.1.0-alpha.9",
+      },
+      "optionalPeers": [
+        "partsandpatterns",
+      ],
     },
     "packages/physics-3d": {
       "name": "@partsandpatterns/physics-3d",
       "version": "0.0.0",
-      "dependencies": {
+      "devDependencies": {
         "partsandpatterns": "workspace:*",
       },
+      "peerDependencies": {
+        "partsandpatterns": "^0.1.0-alpha.9",
+      },
+      "optionalPeers": [
+        "partsandpatterns",
+      ],
     },
     "packages/upscaling": {
       "name": "@partsandpatterns/upscaling",
-      "version": "0.0.0",
-      "dependencies": {
+      "version": "0.1.0-alpha.9",
+      "devDependencies": {
         "partsandpatterns": "workspace:*",
       },
+      "peerDependencies": {
+        "partsandpatterns": "^0.1.0-alpha.9",
+      },
+      "optionalPeers": [
+        "partsandpatterns",
+      ],
     },
   },
   "packages": {

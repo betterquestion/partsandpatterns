@@ -15,7 +15,15 @@
       "win32": "dist/parts_and_patterns_physics2d.dll"
     }
   },
-  "dependencies": {
+  "peerDependencies": {
+    "partsandpatterns": "^0.1.0-alpha.9"
+  },
+  "peerDependenciesMeta": {
+    "partsandpatterns": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
     "partsandpatterns": "workspace:*"
   },
   "scripts": {

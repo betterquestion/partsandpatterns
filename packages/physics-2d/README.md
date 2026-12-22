@@ -1,0 +1,37 @@
+# `@partsandpatterns/physics-2d`
+
+2D physics for Parts & Patterns, powered by [Box2D](https://box2d.org) v3.
+
+## Installation
+
+Install the `.tgz` asset of a `physics-2d@…` [release](https://github.com/betterquestion/partsandpatterns/releases) next to `partsandpatterns`. It includes the native plugin for Linux x64. Then load the plugin in `partsandpatterns.config.ts`:
+
+```ts
+import { defineConfig } from "partsandpatterns/config";
+
+export default defineConfig({
+  entry: "src/main.ts",
+  plugins: ["@partsandpatterns/physics-2d"]
+});
+```
+
+Without the plugin, the feature falls back to a simplified simulation meant for tests.
+
+## Quick start
+
+```ts
+import { createGame, Startup, system } from "partsandpatterns/app";
+import { Commands } from "partsandpatterns/ecs";
+import { Transform, TransformFeature } from "partsandpatterns/transform";
+import { Collider2D, Physics2DFeature, RigidBody2D } from "@partsandpatterns/physics-2d";
+
+export default createGame()
+  .use(TransformFeature)
+  .use(new Physics2DFeature({ gravity: [0, -9.81] }))
+  .addSystem(Startup, system({ commands: Commands }, ({ commands }) => {
+    commands.spawn(RigidBody2D({ type: "static" }), Collider2D({ p0: 10, p1: 0.5 }));
+    commands.spawn(Transform.fromXYZ(0, 3, 0), RigidBody2D(), Collider2D({ shape: "circle", p0: 0.5 }));
+  }));
+```
+
+See the [physics documentation](https://github.com/betterquestion/partsandpatterns/blob/main/.docs/rendering-and-subsystems.md) for components, events and queries. Box2D is used under the MIT license in `third-party/Box2D.txt`.

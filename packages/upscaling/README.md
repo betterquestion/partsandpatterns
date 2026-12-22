@@ -8,8 +8,10 @@ Automatic, hardware-aware upscaling for Parts & Patterns 3D cameras.
 
 ## Installation
 
+Install the `.tgz` asset of an `upscaling@…` [release](https://github.com/betterquestion/partsandpatterns/releases) next to `partsandpatterns`:
+
 ```bash
-bun add @partsandpatterns/upscaling
+bun add <asset-url>
 ```
 
 ## Quick start
