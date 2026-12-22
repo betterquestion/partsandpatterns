@@ -29,8 +29,10 @@ import {
   type ReadonlyFloat64Array,
   type ReadonlyInt32Array,
   type ReadonlyUint32Array,
+  type ConditionRow,
   type ReadonlyUint8Array
 } from "../src/ecs/index.ts";
+import { createGame, system, Update } from "../src/app/index.ts";
 import { Color, Mat4, Quat } from "../src/math/index.ts";
 import { ChildOf as TransformChildOf } from "../src/transform/index.ts";
 
@@ -1029,5 +1031,312 @@ describe("partsandpatterns/ecs", () => {
     }
     expect(pairIds.length).toBe(6);
     expect(pairIds[pairIds.length - 1]).toEqual([e3, e4, 7]);
+  });
+});
+
+describe("query find() and count() with a condition", () => {
+  const Health = Component.Struct("ConditionHealth", { value: f32(100) });
+  const Body = Component.Struct("ConditionBody", {
+    position: vec3(0, 0, 0),
+    active: bool(true),
+    label: managed(() => "none")
+  });
+  const Enemy = Component.Tag("ConditionEnemy");
+  const Dead = Component.Tag("ConditionDead");
+  const Elite = Component.Tag("ConditionElite");
+
+  it("searches matching entities of every archetype in storage order", () => {
+    const world = new World();
+    const enemies = world.query(query({ health: Health, elite: optional(Elite), enemy: Enemy }).where(not(Dead)));
+    const a = world.spawn(Health({ value: 90 }), Enemy);
+    const b = world.spawn(Health({ value: 10 }), Enemy);
+    const c = world.spawn(Health({ value: 20 }), Enemy, Elite);
+    world.spawn(Health({ value: 5 }), Enemy, Dead);
+    world.spawn(Health({ value: 1 }));
+
+    expect(enemies.find(({ health }) => health.value < 25)!.$entity).toBe(b);
+    expect(enemies.find(({ elite }) => elite === true)!.$entity).toBe(c);
+    expect(enemies.find(({ elite, enemy }) => elite === undefined && enemy)!.$entity).toBe(a);
+    expect(enemies.find(row => row.$entity === c)!.health.value).toBe(20);
+    expect(enemies.count(({ health }) => health.value < 25)).toBe(2);
+    expect(enemies.count(({ elite }) => elite === undefined)).toBe(2);
+    expect(enemies.count()).toBe(3);
+
+    // Archetypes added later are searched too
+    const Late = Component.Tag("ConditionLate");
+    const d = world.spawn(Health({ value: 0 }), Enemy, Late);
+    expect(enemies.find(({ health }) => health.value === 0)!.$entity).toBe(d);
+    expect(enemies.count(({ health }) => health.value < 25)).toBe(3);
+  });
+
+  it("stops find() at the first match and runs count() on every entity", () => {
+    const world = new World();
+    world.spawn(Health({ value: 1 }));
+    world.spawn(Health({ value: 2 }));
+    world.spawn(Health({ value: 3 }), Elite);
+    world.spawn(Health({ value: 4 }), Elite);
+    const source = world.query(query({ health: Health }));
+    const log: number[] = [];
+    function is(...values: number[]) {
+      return ({ health }: { readonly health: { readonly value: number } }) => {
+        log.push(health.value);
+        return values.includes(health.value);
+      };
+    }
+
+    expect(source.find(is(2, 3))!.health.value).toBe(2);
+    expect(log).toEqual([1, 2]);
+
+    log.length = 0;
+    expect(source.find(is(3))!.health.value).toBe(3);
+    expect(log).toEqual([1, 2, 3]);
+
+    log.length = 0;
+    expect(source.find(is())).toBeUndefined();
+    expect(log).toEqual([1, 2, 3, 4]);
+
+    log.length = 0;
+    expect(source.count(is(2, 3))).toBe(2);
+    expect(log).toEqual([1, 2, 3, 4]);
+  });
+
+  it("handles empty queries without calling the condition", () => {
+    const world = new World();
+    const source = world.query(query({ health: Health }));
+    let calls = 0;
+    function any(): boolean {
+      calls++;
+      return true;
+    }
+
+    expect(source.find(any)).toBeUndefined();
+    expect(source.count(any)).toBe(0);
+    world.despawn(world.spawn(Health()));
+    expect(source.find(any)).toBeUndefined();
+    expect(source.count(any)).toBe(0);
+    expect(calls).toBe(0);
+  });
+
+  it("only calls the condition for entities passing changed() filters", () => {
+    const world = new World();
+    world.spawn(Health({ value: 1 }));
+    const b = world.spawn(Health({ value: 2 }));
+    world.spawn(Health({ value: 3 }), Elite);
+    const single = world.query(query({ health: Health }).where(changed(Health)));
+    const compound = world.query(query({ health: Health }).where(or(changed(Health), Dead)));
+    single._setLastRunTick(world.changeTick);
+    compound._setLastRunTick(world.changeTick);
+    world.advanceTick();
+    world.get(b, Health)!.value = 20;
+
+    for(const source of [single, compound]) {
+      const seen: number[] = [];
+      function record({ health }: { readonly health: { readonly value: number } }): boolean {
+        seen.push(health.value);
+        return true;
+      }
+      expect(source.find(record)!.$entity).toBe(b);
+      expect(source.count(record)).toBe(1);
+      expect(seen).toEqual([20, 20]);
+    }
+  });
+
+  it("marks components changed only through writes to the found row", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 10 }), Body());
+    const b = world.spawn(Health({ value: 90 }), Body());
+    const changedHealth = world.query(query({ health: Health }).where(changed(Health)));
+    const changedBody = world.query(query({ body: Body }).where(changed(Body)));
+    changedHealth._setLastRunTick(world.changeTick);
+    changedBody._setLastRunTick(world.changeTick);
+    world.advanceTick();
+
+    const source = world.query(query({ health: mut(Health), body: optional(mut(Body)) }));
+    const found = source.find(({ health }) => health.value > 50)!;
+    expect(found.health.value).toBe(90);
+    expect(source.count(({ body }) => body?.active === true)).toBe(2);
+    expect(source.find(() => false)).toBeUndefined();
+    expect(changedHealth.count()).toBe(0);
+    expect(changedBody.count()).toBe(0);
+
+    found.health.value = 80;
+    expect(changedHealth.entities()).toEqual([b]);
+    expect(changedBody.count()).toBe(0);
+    source.find(({ $entity }) => $entity === a)!.body!.position.x = 1;
+    expect(changedBody.entities()).toEqual([a]);
+
+    const readOnly = world.query(query({ health: Health })).find(() => true)!;
+    expect(() => { (readOnly.health as { value: number }).value = 0; }).toThrow(/read-only/);
+  });
+
+  it("passes a read-only row to the condition, even for mut() terms", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 10 }), Body({ position: [1, 2, 3], label: "first" }));
+    const source = world.query(query({ health: mut(Health), body: mut(Body) }));
+    let calls = 0;
+    function condition(row: ConditionRow<typeof source.descriptor.shape>): boolean {
+      calls++;
+      expect(() => { (row.health as { value: number }).value = 0; }).toThrow(/read-only/);
+      expect(() => { (row as { $entity: number }).$entity = 0; }).toThrow(TypeError);
+      const body = row.body as unknown as { position: { x: number, set(x: number, y: number, z: number): void }, active: boolean, label: string };
+      expect(() => { body.position.x = 9; }).toThrow(/read-only/);
+      expect(() => body.position.set(9, 9, 9)).toThrow(/read-only/);
+      expect(() => { body.active = false; }).toThrow(/read-only/);
+      expect(() => { body.label = "changed"; }).toThrow(/read-only/);
+      return row.$entity === a && row.body.label === "first" && row.body.position.z === 3;
+    }
+
+    expect(source.count(condition)).toBe(1);
+    expect(source.find(condition)!.$entity).toBe(a);
+    expect(calls).toBe(2);
+  });
+
+  it("returns a row borrowed like first()", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 1 }));
+    const b = world.spawn(Health({ value: 2 }), Elite);
+    const source = world.query(query({ health: Health }));
+
+    const first = source.first()!;
+    const found = source.find(({ health }) => health.value === 2)!;
+    expect(found).toBe(first);
+    expect(first.$entity).toBe(b);
+    // Scanning and failed searches leave the borrowed row where it is
+    expect(source.count(() => true)).toBe(2);
+    expect(source.find(() => false)).toBeUndefined();
+    expect(found.$entity).toBe(b);
+    source.get(a);
+    expect(found.$entity).toBe(a);
+  });
+
+  it("supports nested calls from loop bodies and conditions", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 1 }));
+    const b = world.spawn(Health({ value: 2 }), Elite);
+    const c = world.spawn(Health({ value: 3 }), Dead);
+    const source = world.query(query({ health: Health }));
+    const elites = world.query(query({ health: Health }).where(Elite));
+
+    const seen: number[] = [];
+    for(const row of source) {
+      expect(source.find(({ health }) => health.value === 3)!.$entity).toBe(c);
+      expect(source.count(({ health }) => health.value > row.health.value)).toBe(3 - row.health.value);
+      expect(source.first()!.$entity).toBe(a);
+      expect(elites.find(() => true)!.$entity).toBe(b);
+      seen.push(row.health.value);
+    }
+    expect(seen).toEqual([1, 2, 3]);
+
+    let loopRow: unknown;
+    function reentrant({ health }: { readonly health: { readonly value: number } }): boolean {
+      const value = health.value;
+      expect(source.count(({ health }) => health.value > 1)).toBe(2);
+      expect(source.find(({ health }) => health.value === 3)!.$entity).toBe(c);
+      expect(source.first()!.$entity).toBe(a);
+      expect(elites.count(() => true)).toBe(1);
+      for(const other of source) expect(other).not.toBe(loopRow);
+      expect(health.value).toBe(value);
+      return value !== 1;
+    }
+    for(const row of source) {
+      loopRow = row;
+      const value = row.health.value;
+      expect(source.count(reentrant)).toBe(2);
+      expect(row.health.value).toBe(value);
+    }
+    // The loop has ended, so its row object may be reused
+    loopRow = undefined;
+    expect(source.find(reentrant)!.$entity).toBe(b);
+  });
+
+  it("throws on non-boolean results and on find() without a condition", () => {
+    const world = new World();
+    world.spawn(Health());
+    const source = world.query(query({ health: Health }));
+
+    for(const value of [1, 0, "", undefined, null, {}]) {
+      expect(() => source.find(() => value as boolean)).toThrow(/must return a boolean/);
+      expect(() => source.count(() => value as boolean)).toThrow(/must return a boolean/);
+    }
+    for(const argument of [undefined, null, true]) {
+      expect(() => source.find(argument as never)).toThrow(/requires a condition/);
+    }
+  });
+
+  it("propagates condition exceptions and returns the frame to its pool", () => {
+    const world = new World();
+    const a = world.spawn(Health({ value: 1 }));
+    world.spawn(Health({ value: 2 }));
+    const source = world.query(query({ health: mut(Health) }));
+    const pool = (source as unknown as { conditionPool: unknown[] }).conditionPool;
+    function fail(): boolean {
+      throw new Error("condition failed");
+    }
+
+    expect(() => source.find(fail)).toThrow("condition failed");
+    expect(() => source.count(fail)).toThrow("condition failed");
+    expect(() => source.count(() => source.find(fail) !== undefined)).toThrow("condition failed");
+    expect(pool.length).toBe(2);
+    expect(source.find(() => true)!.$entity).toBe(a);
+    expect(source.count(() => true)).toBe(2);
+    expect(pool.length).toBe(2);
+  });
+
+  it("follows the change-detection baseline inside systems", () => {
+    const seen: Array<[number | undefined, number]> = [];
+    const game = createGame({ mode: "test" })
+      .addSystem(Update, system({ q: query({ health: Health }).where(changed(Health)) }, ({ q }) => {
+        const low = q.find(({ health }) => health.value < 25);
+        seen.push([low?.$entity, q.count(({ health }) => health.value < 25)]);
+      }))
+      .start();
+    const low = game.world.spawn(Health({ value: 10 }));
+    game.world.spawn(Health({ value: 90 }));
+
+    game.frame(0.01);
+    game.frame(0.01);
+
+    expect(seen).toEqual([[low, 1], [undefined, 0]]);
+  });
+
+  it("types the condition row as read-only and restricted to the declared shape", () => {
+    const world = new World();
+    world.spawn(Health(), Body());
+    const source = world.query(query({ health: mut(Health), body: optional(mut(Body)) }));
+    const readOnly = world.query(query({ health: Health }));
+    const found = source.find(({ health, body }) => health.value < 200 && body?.position.x === 0)!;
+    found.health.value = 1;
+    found.body?.position.set(1, 1, 1);
+    const total: number = source.count(({ $entity }) => $entity > 0);
+    expect(total).toBe(1);
+
+    // Compile-time rejections (typechecked, never executed at runtime)
+    function _typeChecks(): void {
+      // @ts-expect-error undeclared field
+      source.find(row => row.velocity !== undefined);
+      // @ts-expect-error undeclared field
+      source.count(({ velocity }) => velocity !== undefined);
+      // @ts-expect-error scalar writes are rejected on mut() terms
+      source.find(row => { row.health.value = 1; return true; });
+      // @ts-expect-error composite writes are rejected on mut() terms
+      source.count(row => { row.body?.position.set(1, 1, 1); return true; });
+      // @ts-expect-error row slots are read-only
+      source.find(row => { row.body = undefined; return true; });
+      // @ts-expect-error $entity is read-only
+      source.count(row => { row.$entity = found.$entity; return true; });
+      // @ts-expect-error optional terms must be narrowed
+      source.find(row => row.body.active);
+      // @ts-expect-error conditions must return a boolean
+      source.find(row => row.health.value);
+      // @ts-expect-error no truthiness coercion of optional booleans
+      source.count(row => row.body?.active);
+      // @ts-expect-error find() requires a condition
+      source.find();
+      // @ts-expect-error components are not conditions
+      source.count(Health);
+      // @ts-expect-error found rows keep the query's mutability
+      readOnly.find(() => true)!.health.value = 1;
+    }
+    expect(typeof _typeChecks).toBe("function");
   });
 });

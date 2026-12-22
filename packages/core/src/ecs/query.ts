@@ -44,6 +44,22 @@ export type QueryRow<S extends QueryShape> = {
   [K in keyof S]: UnwrapTerm<S[K]>
 };
 
+type UnwrapReadonlyTerm<T> =
+  T extends OptionalTerm<infer Inner>
+    ? UnwrapReadonlyTerm<Inner> | undefined
+    : T extends MutMarker<infer C>
+      ? ReadonlyViewOf<C>
+      : ReadonlyViewOf<T>;
+
+/** Row passed to a `find()` or `count()` condition. Valid only during the call. */
+export type ConditionRow<S extends QueryShape> = {
+  readonly $entity: Entity
+} & {
+  readonly [K in keyof S]: UnwrapReadonlyTerm<S[K]>
+};
+
+export type QueryCondition<S extends QueryShape> = (row: ConditionRow<S>) => boolean;
+
 export interface AndFilter {
   readonly __kind: "and",
   readonly filters: readonly QueryFilter[]
@@ -464,9 +480,9 @@ function compileFiltersForArchetype(
  *   the current iteration step. Advancing the loop (or completing/breaking out of it) invalidates
  *   the previous step's borrowed row and component views. Nested iteration on the same `Query`
  *   acquires an independent cursor frame, so outer rows remain valid across inner loops.
- * - `get()`, `first()`, and `single()` share an independent lookup cursor frame that does not
- *   interfere with active `for..of` iterators, and remains valid until the next `get()`,
- *   `first()`, `single()`, or structural world mutation.
+ * - `get()`, `first()`, `find()`, and `single()` share an independent lookup cursor frame that
+ *   does not interfere with active `for..of` iterators, and remains valid until the next `get()`,
+ *   `first()`, `find()`, `single()`, or structural world mutation.
  * - `pairs()` borrows two independent row objects (`[a, b]`) that remain valid for the current
  *   step only.
  */
@@ -482,6 +498,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
   private readonly location: { arch: Archetype | undefined, row: number } = { arch: undefined, row: -1 };
   private lookupFrame?: CursorFrame<S>;
   private readonly cursorPool: Array<CursorFrame<S>> = [];
+  private readonly conditionPool: Array<CursorFrame<S>> = [];
+  private readonlyTerms?: readonly ParsedTerm[];
 
   constructor(world: World, descriptor: QueryDescriptor<S>) {
     this.world = world;
@@ -558,8 +576,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
   }
 
   /**
-   * Borrow a matching row until the next `get()`, `first()`, `single()`, or structural change.
-   * Independent of active `for..of` iteration.
+   * Borrow a matching row until the next `get()`, `first()`, `find()`, `single()`, or structural
+   * change. Independent of active `for..of` iteration.
    */
   get(entity: Entity): QueryRow<S> | undefined {
     if(!this.world._locateEntity(entity, this.location)) return undefined;
@@ -797,8 +815,8 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
   }
 
   /**
-   * Borrow the first matching row until the next `get()`, `first()`, `single()`, or structural
-   * change. Independent of active `for..of` iteration.
+   * Borrow the first matching row until the next `get()`, `first()`, `find()`, `single()`, or
+   * structural change. Independent of active `for..of` iteration.
    */
   first(): QueryRow<S> | undefined {
     const archetypes = this.getMatchingArchetypes();
@@ -833,8 +851,68 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
   }
 
   /**
+   * Run `condition` on matching entities in storage order, stopping once `limit` of them pass.
+   * Returns how many passed. On reaching `limit`, `location` holds the last one.
+   */
+  private scan(condition: QueryCondition<S>, limit: number): number {
+    const archetypes = this.getMatchingArchetypes();
+    // A separate read-only frame, so conditions cannot write or move a borrowed row
+    const frame = this.conditionPool.pop() ?? createCursorFrame<S>(
+      this.world,
+      this.readonlyTerms ??= this.descriptor.parsedTerms.map(term => ({ ...term, mutable: false }))
+    );
+    const state = frame.state;
+    const row = frame.row as ConditionRow<S>;
+    let total = 0;
+    try {
+      for(let a = 0; a < archetypes.length; a++) {
+        const arch = archetypes[a]!;
+        const c = arch.count;
+        if(c === 0) continue;
+        const pred = this.descriptor.hasRowFilters
+          ? compileFiltersForArchetype(arch, this.descriptor.filters, this.lastRunTick, this.hasRun)
+          : true;
+        if(pred === false) continue;
+        bindArchetypeCursors(frame, arch);
+        for(let r = 0; r < c; r++) {
+          if(pred !== true && !pred(r)) continue;
+          state.row = r;
+          const pass = condition(row);
+          if(pass === true) {
+            if(++total === limit) {
+              this.location.arch = arch;
+              this.location.row = r;
+              return total;
+            }
+          } else if(pass !== false) {
+            throw new Error(`Query condition must return a boolean, got ${pass === null ? "null" : typeof pass}`);
+          }
+        }
+      }
+      return total;
+    } finally {
+      this.conditionPool.push(frame);
+    }
+  }
+
+  /**
+   * Borrow the first row in storage order that passes `condition`, with the same lifetime as
+   * `first()`. The condition sees a read-only row, so only writes to the result mark changes.
+   */
+  find(condition: QueryCondition<S>): QueryRow<S> | undefined {
+    if(typeof condition !== "function") {
+      throw new Error("Query.find() requires a condition. Use first() for any match.");
+    }
+    if(this.scan(condition, 1) === 0) return undefined;
+    const frame = this.getLookupFrame();
+    bindArchetypeCursors(frame, this.location.arch!);
+    frame.state.row = this.location.row;
+    return frame.row;
+  }
+
+  /**
    * Borrow the sole matching row, throwing if 0 or more than 1 entity matches.
-   * Valid until the next `get()`, `first()`, `single()`, or structural change.
+   * Valid until the next `get()`, `first()`, `find()`, `single()`, or structural change.
    * Independent of active `for..of` iteration.
    */
   single(): QueryRow<S> {
@@ -888,7 +966,9 @@ export class Query<S extends QueryShape = QueryShape> implements Iterable<QueryR
     return frame.row;
   }
 
-  count(): number {
+  /** Number of matching entities, or of those that also pass `condition`. */
+  count(condition?: QueryCondition<S>): number {
+    if(condition !== undefined) return this.scan(condition, Infinity);
     const archetypes = this.getMatchingArchetypes();
     let total = 0;
     if(!this.descriptor.hasRowFilters) {
