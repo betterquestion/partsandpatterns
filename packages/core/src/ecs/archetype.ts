@@ -115,7 +115,7 @@ export class Archetype {
     return row;
   }
 
-  /** Writes the given values, and defaults for the rest except `managed` fields, which are left undefined. */
+  /** Writes the given values, and defaults for the rest except `managed` fields, which are left alone. */
   writeComponent(def: StructComponentDef, row: number, init: Record<string, unknown> | undefined, tick: number): void {
     const cols = this.columns.get(def.id)!;
     const fieldNames = def.fieldNames;

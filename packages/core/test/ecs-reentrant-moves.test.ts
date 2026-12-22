@@ -169,6 +169,17 @@ describe("a managed default factory that changes the world", () => {
     expectConsistent(world, [moving, removing]);
   });
 
+  it("is checked again for relations it made invalid", () => {
+    const world = new World();
+    const Rel = Component.Relation("ReentrantDefaultRel");
+    const all = [world.spawn(), world.spawn()];
+    action = () => world.despawn(all[0]!);
+    expect(() => world.add(all[1]!, Made(), Rel(all[0]!))).toThrow("dead entity");
+    expect(values(world, all[1]!)).toEqual([1, "made", 2]);
+    expect(world.targets(all[1]!, Rel)).toEqual([]);
+    expectConsistent(world, all);
+  });
+
   it("makes add() throw when it despawns the entity, and leaves one that takes the id alone", () => {
     const world = new World();
     const all = [world.spawn(Other({ v: 1 }))];

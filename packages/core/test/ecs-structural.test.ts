@@ -386,24 +386,93 @@ describe("errors midway", () => {
     }
   });
 
-  it("leaves what was done when add() throws", () => {
+  it("changes nothing when add() is given an invalid relation", () => {
     const Value = Component.Struct("ErrValue", { v: f32(1) });
-    const Flag = Component.Tag("ErrLater");
-    const Throws = Component.Struct("ErrThrows", { v: managed<number>(() => {
-      throw new Error("boom");
-    }) });
-    const Rel = Component.Relation("ErrSelf", { acyclic: true });
+    const Added = Component.Struct("ErrAdded", { v: f32(1) });
+    const Tree = Component.Relation("ErrTree", { acyclic: true, exclusive: true });
+    const Plain = Component.Relation("ErrPlain");
     const world = new World();
-    for(let i = 0; i < 2; i++) {
-      const written = world.spawn();
-      expect(() => world.add(written, Value({ v: 4 }), Throws(), Flag)).toThrow("boom");
-      expect([world.has(written, Value), world.has(written, Throws), world.has(written, Flag)]).toEqual([true, true, true]);
-      expect(world.get(written, Value)!.v).toBe(4);
-
-      const related = world.spawn();
-      expect(() => world.add(related, Value({ v: 5 }), Rel(related))).toThrow(/Self-referential/);
-      expect(world.get(related, Value)!.v).toBe(5);
+    const parent = world.spawn();
+    const other = world.spawn();
+    const dead = world.spawn();
+    world.despawn(dead);
+    const entity = world.spawn(Value({ v: 3 }), Tree(parent));
+    const child = world.spawn(Tree(entity));
+    const ByRequires = Component.Tag("ErrByRequires", { requires: [() => Plain(dead)] });
+    const events: string[] = [];
+    world.onRelationChange(Tree, (_source, _target, kind) => events.push(kind));
+    world.onRelationChange(Plain, (_source, _target, kind) => events.push(kind));
+    const before = layout(world);
+    const cases: ReadonlyArray<readonly [Spawnable[], RegExp]> = [
+      [[Plain(other), Plain(dead)], /dead entity/],
+      [[Tree(other), Tree(entity)], /Self-referential/],
+      [[Tree(other), Tree(child)], /Cycle detected/],
+      [[Plain(other), ByRequires], /dead entity/]
+    ];
+    for(const [relations, error] of cases) {
+      expect(() => world.add(entity, Value({ v: 9 }), Added(), ...relations)).toThrow(error);
+      expect(layout(world)).toEqual(before);
+      expect(world.get(entity, Value)!.v).toBe(3);
+      expect(world.targets(entity, Tree)).toEqual([parent]);
+      expect(world.targets(entity, Plain)).toEqual([]);
     }
+    expect(() => world.spawn(Plain(other), Plain(dead))).toThrow(/dead entity/);
+    expect(world.sources(other, Plain)).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it("leaves no values of a despawned entity when add() throws", () => {
+    const Throws = Component.Struct("ErrThrows", {
+      before: f32(1),
+      v: managed<number>(() => {
+        throw new Error("boom");
+      }),
+      after: f32(2)
+    });
+    const Value = Component.Struct("ErrLater", { v: f32(1), w: vec2(1, 2) });
+    const Label = Component.Struct("ErrLabel", { text: managed(() => "default") });
+    const world = new World();
+    // Leaves its values behind in the row that the entities below get.
+    function stale(): void {
+      world.despawn(world.spawn(
+        Throws({ before: 77, v: 77, after: 77 }), Value({ v: 77, w: [77, 77] }), Label({ text: "stale" })
+      ));
+    }
+    function values(entity: Entity): unknown[] {
+      const { arch, row } = archetypeOf(world, entity);
+      const [a, b] = [arch.columns.get(Throws.id)!, arch.columns.get(Value.id)!];
+      const w = b["w"] as Float32Array;
+      const text = arch.columns.get(Label.id)!["text"]!;
+      return [a["before"]![row], a["v"]![row], a["after"]![row], b["v"]![row], w[row * 2], w[row * 2 + 1], text[row]];
+    }
+
+    stale();
+    const byFactory = world.spawn();
+    expect(() => world.add(byFactory, Throws({ before: 5 }), Value({ v: 4 }), Label())).toThrow("boom");
+    expect(values(byFactory)).toEqual([5, undefined, 2, 4, 1, 2, undefined]);
+    world.despawn(byFactory);
+
+    stale();
+    const byValue = world.spawn();
+    const invalid = { before: 6, v: 6, after: 6n as unknown as number };
+    expect(() => world.add(byValue, Throws(invalid), Value({ v: 4 }), Label())).toThrow(TypeError);
+    expect(values(byValue)).toEqual([1, 6, 2, 1, 1, 2, undefined]);
+  });
+
+  it("keeps the managed value of an existing component when its default throws", () => {
+    let fail = false;
+    const Label = Component.Struct("ErrKept", { text: managed(() => {
+      if(fail) throw new Error("boom");
+      return "default";
+    }) });
+    const world = new World();
+    const entity = world.spawn(Label({ text: "mine" }));
+    fail = true;
+    expect(() => world.add(entity, Label())).toThrow("boom");
+    expect(world.get(entity, Label)!.text).toBe("mine");
+    fail = false;
+    world.add(entity, Label());
+    expect(world.get(entity, Label)!.text).toBe("default");
   });
 
   it("releases the remaining reservations when a flush throws", () => {
