@@ -1,4 +1,5 @@
-// Benchmark for compiled column filters over query chunks in embedded QuickJS (issue #148).
+// Benchmark for compiled column filters in embedded QuickJS (issue #148): where() views, the
+// evaluator over query chunks, and the loops they replace.
 // Usage: bun scripts/bench-native-filters.ts [--json <path>]
 // Build the host with BUILD_TYPE=Release first: a debug host leaves QuickJS unoptimised.
 import { spawnSync } from "node:child_process";
@@ -106,7 +107,7 @@ function resolveColumn(ref) {
 let matches = 0;
 let checksum = 0;
 
-// The filter variant builds its descriptors once per pass, as a where() callback would.
+// The evaluator variant builds its descriptors once per pass, as a where() callback does.
 function runFilters(enemies, filters) {
   let count = 0;
   let sum = 0;
@@ -125,6 +126,25 @@ function runFilters(enemies, filters) {
   matches = count;
   checksum = sum;
 }
+
+function iterate(view) {
+  let count = 0;
+  let sum = 0;
+  for(const row of view) {
+    count++;
+    sum += row.$entity;
+  }
+  matches = count;
+  checksum = sum;
+}
+
+// Variants that only count, which leave the checksum alone. Each is compared with count_loop.
+const COUNT_ONLY = ["count_loop", "where_count"];
+const lowHealth = ({ health }) => lessThan(health.value, LIMIT);
+const nearLowHealth = ({ position, health }) => [
+  withinCircle(position.x, position.y, center, RADIUS),
+  lessThan(health.value, LIMIT)
+];
 
 const VARIANTS = {
   health: {
@@ -156,8 +176,21 @@ const VARIANTS = {
       matches = count;
       checksum = sum;
     },
-    native_filter(enemies) {
+    evaluator(enemies) {
       runFilters(enemies, [lessThan(refs.health, LIMIT)]);
+    },
+    where(enemies) {
+      iterate(enemies.where(lowHealth));
+    },
+    count_loop(enemies) {
+      let count = 0;
+      for(const row of enemies) {
+        if(row.health.value < LIMIT) count++;
+      }
+      matches = count;
+    },
+    where_count(enemies) {
+      matches = enemies.where(lowHealth).count();
     }
   },
   "circle+health": {
@@ -197,8 +230,24 @@ const VARIANTS = {
       matches = count;
       checksum = sum;
     },
-    native_filter(enemies) {
+    evaluator(enemies) {
       runFilters(enemies, [withinCircle(refs.x, refs.y, center, RADIUS), lessThan(refs.health, LIMIT)]);
+    },
+    where(enemies) {
+      iterate(enemies.where(nearLowHealth));
+    },
+    count_loop(enemies) {
+      let count = 0;
+      const radiusSq = RADIUS * RADIUS;
+      for(const row of enemies) {
+        const dx = row.position.x - center.x;
+        const dy = row.position.y - center.y;
+        if(dx * dx + dy * dy <= radiusSq && row.health.value < LIMIT) count++;
+      }
+      matches = count;
+    },
+    where_count(enemies) {
+      matches = enemies.where(nearLowHealth).count();
     }
   }
 };
@@ -273,7 +322,8 @@ function runScenario(enemies, condition, rate, archetypes) {
       const t0 = nowMs();
       variants[name](enemies);
       const elapsed = nowMs() - t0;
-      if(matches !== expected.matches || checksum !== expected.checksum) {
+      const wrongSum = !COUNT_ONLY.includes(name) && checksum !== expected.checksum;
+      if(matches !== expected.matches || wrongSum) {
         mismatches.push(label + " " + name + ": " + matches + " matches (" + checksum + "), row_loop found " +
           expected.matches + " (" + expected.checksum + ")");
       }
@@ -346,6 +396,7 @@ async function main(): Promise<void> {
 
     console.log("\nNative Filter Benchmark (Embedded QuickJS):");
     console.log(`${output.entities} entities, ${buildType} host, median of interleaved rounds after ${output.warmup} warmup`);
+    console.log("vs loop: against row_loop, or against count_loop for the two variants that only count.");
     if(buildType !== "Release") console.log("Not a release host: do not compare these timings.");
     const rule = "─".repeat(100);
     console.log(rule);
@@ -361,9 +412,12 @@ async function main(): Promise<void> {
     );
     console.log(rule);
     for(const scenario of output.scenarios) {
-      const loop = scenario.variants.find(v => v.name === "row_loop")!;
+      const rowLoop = scenario.variants.find(v => v.name === "row_loop")!;
+      const countLoop = scenario.variants.find(v => v.name === "count_loop")!;
       const chunks = scenario.variants.find(v => v.name === "chunks_js")!;
       for(const v of scenario.variants) {
+        const counts = v.name === "count_loop" || v.name === "where_count";
+        const loop = counts ? countLoop : rowLoop;
         console.log(
           `${scenario.condition}/${scenario.rate}/${scenario.archetypes}`.padEnd(30) +
           v.name.padEnd(16) +
@@ -372,7 +426,7 @@ async function main(): Promise<void> {
           v.minMs.toFixed(3).padStart(10) +
           v.medianMs.toFixed(3).padStart(10) +
           `${(v.medianMs / loop.medianMs).toFixed(2)}x`.padStart(9) +
-          `${(v.medianMs / chunks.medianMs).toFixed(2)}x`.padStart(11)
+          (counts ? "-" : `${(v.medianMs / chunks.medianMs).toFixed(2)}x`).padStart(11)
         );
       }
       console.log(rule);
