@@ -12,4 +12,14 @@ export {
   type FilterDescriptor,
   type FilterKernel
 } from "./filter.ts";
-export { lessThan, withinCircle } from "./builtin-filters.ts";
+export {
+  lessThan,
+  atMost,
+  greaterThan,
+  atLeast,
+  equalTo,
+  between,
+  withinCircle,
+  withinRect,
+  withinSphere
+} from "./builtin-filters.ts";

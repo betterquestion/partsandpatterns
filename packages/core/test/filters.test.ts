@@ -15,7 +15,20 @@ import {
   type ColumnResolver,
   type ColumnView
 } from "../src/math/filter.ts";
-import { defineFilter, lessThan, withinCircle, type FilterDescriptor } from "../src/math/index.ts";
+import {
+  atLeast,
+  atMost,
+  between,
+  defineFilter,
+  equalTo,
+  greaterThan,
+  lessThan,
+  Rect,
+  withinCircle,
+  withinRect,
+  withinSphere,
+  type FilterDescriptor
+} from "../src/math/index.ts";
 import type {
   Float32Column,
   Int32Column,
@@ -191,14 +204,29 @@ describe("filter evaluator", () => {
 });
 
 describe("built-in filters without a host", () => {
-  test("reject unsupported columns by name", () => {
-    const untyped = lessThan as (values: unknown, limit: number) => FilterDescriptor;
-    expect(() => untyped(armor, 1)).toThrow(/lessThan\(\) only supports f32 columns, and "armor\.value" is i32/);
-    expect(() => untyped(12, 1)).toThrow(/expects a column reference/);
+  const comparisons = { lessThan, atMost, greaterThan, atLeast, equalTo };
+
+  test("describe comparisons over every element type, and spatial filters over f32 only", () => {
     const position = columnGroup({ x: columnRef("f32", "position.x", 2) }, "position", "position.x");
-    expect(() => untyped(position, 1)).toThrow(/such as position\.x\./);
-    const untypedCircle = withinCircle as (x: unknown, y: unknown, center: [number, number], radius: number) => FilterDescriptor;
-    expect(() => untypedCircle(health, armor, [0, 0], 1)).toThrow(/withinCircle\(\) only supports f32 columns/);
+    const x = columnRef("f32", "position.x");
+    for(const [name, comparison] of Object.entries({ ...comparisons, between })) {
+      for(const element of ["f32", "f64", "i32", "u32"] as const) {
+        expect(comparison(columnRef(element, "a"), 1, 2).columns.length, name).toBe(1);
+      }
+      const untyped = comparison as (values: unknown, a: number, b: number) => FilterDescriptor;
+      expect(() => untyped(12, 1, 2)).toThrow(`${name}() expects a column reference`);
+      expect(() => untyped(position, 1, 2)).toThrow(/such as position\.x\./);
+    }
+
+    type Untyped = (...args: unknown[]) => FilterDescriptor;
+    const area = new Rect(0, 0, 1, 1);
+    expect(() => (withinCircle as Untyped)(x, armor, [0, 0], 1)).toThrow(/withinCircle\(\) only supports f32 columns/);
+    expect(() => (withinRect as Untyped)(armor, x, area)).toThrow(/withinRect\(\) only supports f32 columns/);
+    expect(() => (withinRect as Untyped)(x, position, area)).toThrow(/such as position\.x\./);
+    expect(() => (withinSphere as Untyped)(x, x, armor, [0, 0, 0], 1))
+      .toThrow(/withinSphere\(\) only supports f32 columns, and "armor\.value" is i32/);
+    expect(withinRect(x, x, area).columns.length).toBe(2);
+    expect(withinSphere(x, x, x, [0, 0, 0], 0).columns.length).toBe(3);
   });
 
   test("reject a negative radius", () => {
@@ -206,6 +234,8 @@ describe("built-in filters without a host", () => {
     for(const radius of [-1, -Infinity]) {
       expect(() => withinCircle(x, x, [0, 0], radius)).toThrow(RangeError);
       expect(() => withinCircle(x, x, [0, 0], radius)).toThrow(/radius must not be negative/);
+      expect(() => withinSphere(x, x, x, [0, 0, 0], radius)).toThrow(RangeError);
+      expect(() => withinSphere(x, x, x, [0, 0, 0], radius)).toThrow(/withinSphere\(\) radius must not be negative/);
     }
     expect(withinCircle(x, x, [0, 0], 0).columns.length).toBe(2);
   });
@@ -220,6 +250,17 @@ describe("built-in filters without a host", () => {
       const circle = withinCircle(health, health, { x: 0, y: 0 }, 10);
       expect(() => run([less], 1, resolver)).toThrow(/built-in "less_than" filter needs the Parts and Patterns native host/);
       expect(() => run([circle], 1, resolver)).toThrow(/built-in "within_circle" filter needs/);
+      for(const [filter, name] of [
+        [atMost(health, 1), "at_most"],
+        [greaterThan(health, 0), "greater_than"],
+        [atLeast(health, 1), "at_least"],
+        [equalTo(health, 1), "equal_to"],
+        [between(health, 0, 1), "between"],
+        [withinRect(health, health, new Rect(0, 0, 1, 1)), "within_rect"],
+        [withinSphere(health, health, health, [0, 0, 0], 1), "within_sphere"]
+      ] as const) {
+        expect(() => run([filter], 1, resolver)).toThrow(`built-in "${name}" filter needs`);
+      }
     } finally {
       if(previous !== undefined) global.__partsAndPatternsHost = previous;
     }
@@ -241,8 +282,42 @@ export function filterTypeTests(): void {
   ];
   // @ts-expect-error a plain number is not a column
   lessThan(25, 25);
-  // @ts-expect-error only f32 columns
-  lessThan(i32, 25);
+  const f64 = columnRef("f64", "e");
+  for(const column of [f32, f64, i32, u32, strided]) {
+    ok.push(lessThan(column, 1), atMost(column, 1), greaterThan(column, 1), atLeast(column, 1), equalTo(column, 1));
+    ok.push(between(column, 0, 1));
+  }
+  const area = { x: 0, y: 0, width: 1, height: 1 };
+  ok.push(
+    withinRect(f32, strided, area),
+    withinRect(f32, f32, new Rect()),
+    withinSphere(f32, f32, strided, { x: 0, y: 0, z: 0 }, 1),
+    withinSphere(f32, f32, f32, [0, 0, 0], 1)
+  );
+
+  const group = columnGroup({ x: f32 }, "position", "position.x");
+  // @ts-expect-error a composite is a group of columns, not a column
+  atMost(group, 1);
+  // @ts-expect-error a composite is a group of columns, not a column
+  between(group, 0, 1);
+  // @ts-expect-error a plain number is not a column
+  greaterThan(1, 1);
+  // @ts-expect-error the value compared against is a number
+  atLeast(f32, "1");
+  // @ts-expect-error a column is not a scalar
+  equalTo(i32, i32);
+  // @ts-expect-error both ends are required
+  between(f32, 0);
+  // @ts-expect-error spatial filters read f32 columns
+  withinRect(f32, f64, area);
+  // @ts-expect-error spatial filters read f32 columns
+  withinSphere(f32, f32, u32, [0, 0, 0], 1);
+  // @ts-expect-error an area has a width and a height
+  withinRect(f32, f32, { x: 0, y: 0 });
+  // @ts-expect-error a circle is not a rectangle
+  withinRect(f32, f32, [0, 0]);
+  // @ts-expect-error a sphere has a three-dimensional centre
+  withinSphere(f32, f32, f32, [0, 0], 1);
   // @ts-expect-error a column is not a scalar
   lessThan(f32, f32);
   // @ts-expect-error both coordinates must be f32 columns

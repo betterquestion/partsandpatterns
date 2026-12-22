@@ -204,6 +204,7 @@ class KernelFilter implements FilterDescriptor {
       case 4: kept = kernel(selected, count, args[0], args[1], args[2], args[3]); break;
       case 5: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4]); break;
       case 6: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5]); break;
+      case 7: kept = kernel(selected, count, args[0], args[1], args[2], args[3], args[4], args[5], args[6]); break;
       default: kept = kernel(selected, count, ...args);
     }
     this.running = running;

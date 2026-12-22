@@ -147,7 +147,7 @@ const contract = {
 };
 
 const errors = {
-  wrongElement: errorOf(() => lessThan(q, 1)),
+  wrongElement: errorOf(() => withinCircle(q, y, center, 1)),
   wrongView: errorOf(() => run([lessThan(health, 1)], 1, new Map([[health, new Int32Array(1)]]))),
   wrongScalar: errorOf(() => run([lessThan(health, "1")], 1, new Map([[health, new Float32Array(1)]])))
 };
@@ -254,6 +254,307 @@ let archetypes = 0;
 for(const _ of source.chunks()) archetypes++;
 
 console.log("RESULT:" + JSON.stringify({ archetypes, cases, rewritten }));
+`;
+
+// Every built-in against the TypeScript condition it stands for, over boundary values.
+const BUILTIN_SCRIPT = `
+import {
+  atLeast, atMost, between, BoundingSphere, equalTo, greaterThan, lessThan, Rect, withinRect, withinSphere
+} from "partsandpatterns/math";
+import { acquireSelection, columnRef, evaluateFilters, releaseSelection } from ${JSON.stringify(join(CORE_SRC, "math", "filter.ts"))};
+
+function run(filters, rowCount, resolve) {
+  const selection = acquireSelection();
+  const count = evaluateFilters(filters, rowCount, resolve, selection);
+  const rows = Array.from(selection.rows.subarray(0, count));
+  releaseSelection(selection);
+  return rows;
+}
+
+let cases = 0;
+let matched = 0;
+const mismatches = [];
+function check(label, filter, rowCount, resolve, passes) {
+  const expected = [];
+  for(let i = 0; i < rowCount; i++) {
+    if(passes(i)) expected.push(i);
+  }
+  const rows = run([filter], rowCount, resolve);
+  cases++;
+  matched += rows.length;
+  if(rows.join() !== expected.join() && mismatches.length < 20) {
+    mismatches.push(label + ": " + rows.join() + " instead of " + expected.join());
+  }
+}
+
+const F32_MAX = 3.4028234663852886e38;
+// Stored values, chosen for each element type. 0.7 rounds down in f32 and 0.1 rounds up.
+const STORED = {
+  f32: [NaN, Infinity, -Infinity, -0, 0, 1e-45, -1e-45, 0.7, 0.1, 25, 25.000001907348633, 24.999998092651367,
+    16777216, F32_MAX, -F32_MAX, -1, 1],
+  f64: [NaN, Infinity, -Infinity, -0, 0, 5e-324, -5e-324, 0.7, 0.1, 25, 9007199254740992, 9007199254740994,
+    4294967295, -2147483648, Number.MAX_VALUE, -Number.MAX_VALUE],
+  i32: [-2147483648, -2147483647, -1, 0, 1, 24, 25, 26, 2147483646, 2147483647],
+  u32: [0, 1, 24, 25, 26, 2147483647, 2147483648, 4294967294, 4294967295]
+};
+const VIEWS = { f32: Float32Array, f64: Float64Array, i32: Int32Array, u32: Uint32Array };
+// Arguments that no element of some type can hold.
+const EXTRA = [NaN, Infinity, -Infinity, -0, 0.7, 25.5, -0.5, -2147483649, 4294967296];
+
+const COMPARISONS = [
+  ["lessThan", lessThan, (v, a) => v < a],
+  ["atMost", atMost, (v, a) => v <= a],
+  ["greaterThan", greaterThan, (v, a) => v > a],
+  ["atLeast", atLeast, (v, a) => v >= a],
+  ["equalTo", equalTo, (v, a) => v === a]
+];
+
+for(const [element, stored] of Object.entries(STORED)) {
+  const limits = [...stored, ...EXTRA];
+  // Tightly packed, and the middle of three interleaved columns.
+  for(const [stride, offset] of [[1, 0], [3, 1]]) {
+    const data = new VIEWS[element](stored.length * stride);
+    for(let i = 0; i < stored.length; i++) data[offset + i * stride] = stored[i];
+    const column = columnRef(element, element + ".value", stride, offset);
+    const resolve = () => data;
+    const value = i => data[offset + i * stride];
+    const at = element + "/" + stride + " ";
+    for(const a of limits) {
+      for(const [name, filter, passes] of COMPARISONS) {
+        check(at + name + " " + a, filter(column, a), stored.length, resolve, i => passes(value(i), a));
+      }
+      for(const b of limits) {
+        check(at + "between " + a + " " + b, between(column, a, b), stored.length, resolve,
+          i => value(i) >= a && value(i) <= b);
+      }
+    }
+    check(at + "no rows", atLeast(column, -Infinity), 0, resolve, () => true);
+  }
+}
+
+// Points over every combination of boundary coordinates, packed and interleaved.
+const COORDINATES = [NaN, -Infinity, -3, -1, -0, 0, 0.7, 1, 2, 3, 3.000000238418579, 4, 6, Infinity];
+const points = [];
+for(const px of COORDINATES) {
+  for(const py of COORDINATES) {
+    for(const pz of [NaN, -0, 2, 6, Infinity]) points.push([px, py, pz]);
+  }
+}
+const packed = [0, 1, 2].map(axis => new Float32Array(points.map(point => point[axis])));
+const interleaved = new Float32Array(points.flat());
+const layouts = [
+  {
+    columns: [0, 1, 2].map(axis => columnRef("f32", "packed." + axis)),
+    resolve(columns) { return ref => packed[columns.indexOf(ref)]; }
+  },
+  {
+    columns: [0, 1, 2].map(axis => columnRef("f32", "position." + axis, 3, axis)),
+    resolve() { return () => interleaved; }
+  },
+  {
+    // x interleaved, y and z packed
+    columns: [columnRef("f32", "position.0", 3, 0), columnRef("f32", "packed.1"), columnRef("f32", "packed.2")],
+    resolve(columns) { return ref => ref === columns[0] ? interleaved : packed[columns.indexOf(ref)]; }
+  }
+];
+
+const areas = [
+  new Rect(-1, 0, 4, 3), new Rect(0, 0, 0, 0), new Rect(1, 1, 0, 2), new Rect(3, 1, -2, 1), new Rect(1, 3, 1, -2),
+  new Rect(NaN, 0, 1, 1), new Rect(0, 0, NaN, 1), new Rect(0, 0, 1, NaN), new Rect(-Infinity, -Infinity, Infinity, Infinity),
+  new Rect(-3, -3, Infinity, Infinity), new Rect(-0, -0, 3, 3), new Rect(0.1, 0.1, 0.6, 0.6),
+  // x + width rounds to 1 in double
+  new Rect(1, 0, 1e-17, 1),
+  { x: -1, y: -1, width: 2, height: 4 }
+];
+const spheres = [
+  [[0, 0, 0], 3], [{ x: 0, y: 0, z: 2 }, 0], [[1, 2, 2], 3], [{ x: 3, y: 4, z: 6 }, 7], [[0, 0, 0], -0],
+  [[NaN, 0, 0], 3], [[0, NaN, 0], 3], [[0, 0, NaN], 3], [[0, 0, 0], NaN], [[0, 0, 0], Infinity],
+  [[Infinity, 0, 0], 3], [[0.7, 0.7, 2], 1e-8]
+];
+for(let l = 0; l < layouts.length; l++) {
+  const { columns } = layouts[l];
+  const resolve = layouts[l].resolve(columns);
+  const [x, y, z] = columns;
+  for(let a = 0; a < areas.length; a++) {
+    const area = areas[a];
+    const rect = new Rect(area.x, area.y, area.width, area.height);
+    check("rect " + a + "/" + l, withinRect(x, y, area), points.length, resolve,
+      i => rect.containsPoint({ x: packed[0][i], y: packed[1][i] }));
+  }
+  for(let s = 0; s < spheres.length; s++) {
+    const [center, radius] = spheres[s];
+    const sphere = new BoundingSphere(center, radius);
+    check("sphere " + s + "/" + l, withinSphere(x, y, z, center, radius), points.length, resolve,
+      i => sphere.containsPoint({ x: packed[0][i], y: packed[1][i], z: packed[2][i] }));
+  }
+}
+
+// Exact edges, written out so that filter and reference cannot agree on a wrong rule.
+const edge = {
+  x: new Float32Array([1, 4, 4.000000476837158, 1, 0.9999999403953552, 4]),
+  y: new Float32Array([2, 7, 2, 7.000000476837158, 2, 2]),
+  z: new Float32Array([0, 0, 0, 0, 0, 1])
+};
+const ex = columnRef("f32", "x");
+const ey = columnRef("f32", "y");
+const ez = columnRef("f32", "z");
+const edgeResolve = ref => edge[ref.name];
+const seven = new Float32Array([0.7]);
+const edges = {
+  rect: run([withinRect(ex, ey, new Rect(1, 2, 3, 5))], 6, edgeResolve),
+  emptyRect: run([withinRect(ex, ey, new Rect(1, 2, 0, 0))], 6, edgeResolve),
+  invertedRect: run([withinRect(ex, ey, new Rect(4, 7, -3, -5))], 6, edgeResolve),
+  sphere: run([withinSphere(ex, ey, ez, [1, 2, 1], 3)], 6, edgeResolve),
+  equalInexact: run([equalTo(columnRef("f32", "seven"), 0.7)], 1, () => seven),
+  equalRounded: run([equalTo(columnRef("f32", "seven"), Math.fround(0.7))], 1, () => seven)
+};
+
+// Every argument is read when the filter is made.
+const center = { x: 1, y: 2, z: 1 };
+const tuple = [1, 2, 1];
+const area = new Rect(1, 2, 3, 5);
+const captured = [withinSphere(ex, ey, ez, center, 3), withinSphere(ex, ey, ez, tuple, 3), withinRect(ex, ey, area)];
+center.x = tuple[0] = 100;
+area.x = area.width = 100;
+const afterMutation = captured.map(filter => run([filter], 6, edgeResolve));
+
+console.log("RESULT:" + JSON.stringify({ cases, matched, mismatches, edges, afterMutation }));
+`;
+
+// The built-ins through where() over several archetypes of real components.
+const BUILTIN_VIEW_SCRIPT = `
+import { Component, entityRef, f32, handle, i32, mat4, mut, query, u32, vec2, vec3, World } from "partsandpatterns/ecs";
+import {
+  atLeast, atMost, between, equalTo, greaterThan, lessThan, Rect, withinCircle, withinRect, withinSphere
+} from "partsandpatterns/math";
+
+const Stats = Component.Struct("Stats", {
+  value: f32(0), score: i32(0), team: u32(0), icon: handle(), owner: entityRef()
+});
+const Body = Component.Struct("Body", { position: vec3(), velocity: vec2(), matrix: mat4() });
+const Tags = [Component.Tag("A"), Component.Tag("B"), Component.Tag("C")];
+
+let seed = 148;
+function random() {
+  seed = (seed * 48271) % 2147483647;
+  return seed / 2147483647;
+}
+const pick = list => list[Math.floor(random() * list.length)];
+
+const world = new World();
+const owners = [world.spawn(), world.spawn(), world.spawn()];
+for(let i = 0; i < 1000; i++) {
+  const components = [
+    Stats({
+      value: pick([NaN, -0, 0.7, 25, random() * 100]),
+      score: pick([-2147483648, 2147483647, -1, 0, 25, Math.floor(random() * 100) - 50]),
+      team: pick([0, 25, 4294967295, 2147483648, Math.floor(random() * 100)]),
+      icon: Math.floor(random() * 4),
+      owner: pick(owners)
+    }),
+    Body({ position: [random() * 20 - 10, random() * 20 - 10, random() * 20 - 10] })
+  ];
+  for(let bit = 0; bit < 3; bit++) {
+    if(i & (1 << bit)) components.push(Tags[bit]);
+  }
+  world.spawn(...components);
+}
+
+const source = world.query(query({ stats: Stats, body: Body }));
+for(const { body } of world.query(query({ body: mut(Body) }))) {
+  body.velocity.set(random() * 20 - 10, random() * 20 - 10);
+  body.matrix.set(12, random() * 20 - 10);
+}
+
+const area = new Rect(-4, -2, 9, 7);
+const center = { x: 1, y: -1, z: 2 };
+const inSphere = ({ x, y, z }) => (x - 1) ** 2 + (y + 1) ** 2 + (z - 2) ** 2 <= 49;
+const picked = row => row.$entity % 3 === 0;
+
+function compare(view, passes) {
+  const expected = [];
+  let found = null;
+  let counted = 0;
+  for(const row of source) {
+    if(!passes(row)) continue;
+    expected.push(row.$entity);
+    if(picked(row)) {
+      found ??= row.$entity;
+      counted++;
+    }
+  }
+  const rows = [];
+  for(const row of view) rows.push(row.$entity);
+  return {
+    expected,
+    rows,
+    entities: view.entities(),
+    count: view.count(),
+    counted: [view.count(picked), counted],
+    found: view.find(picked)?.$entity ?? null,
+    expectedFound: found,
+    got: source.entities().filter(entity => view.get(entity) !== undefined)
+  };
+}
+
+const cases = {
+  lessThanI32: compare(source.where(({ stats }) => lessThan(stats.score, 0)), ({ stats }) => stats.score < 0),
+  atMostU32: compare(source.where(({ stats }) => atMost(stats.team, 25)), ({ stats }) => stats.team <= 25),
+  greaterThanF32: compare(source.where(({ stats }) => greaterThan(stats.value, 25)), ({ stats }) => stats.value > 25),
+  atLeastU32: compare(
+    source.where(({ stats }) => atLeast(stats.team, 2147483648)),
+    ({ stats }) => stats.team >= 2147483648
+  ),
+  equalHandle: compare(source.where(({ stats }) => equalTo(stats.icon, 2)), ({ stats }) => stats.icon === 2),
+  equalEntityRef: compare(
+    source.where(({ stats }) => equalTo(stats.owner, owners[1])),
+    ({ stats }) => stats.owner === owners[1]
+  ),
+  betweenEntityRef: compare(
+    source.where(({ stats }) => between(stats.owner, owners[1], owners[2])),
+    ({ stats }) => stats.owner >= owners[1] && stats.owner <= owners[2]
+  ),
+  betweenI32: compare(
+    source.where(({ stats }) => between(stats.score, -2147483648, 0)),
+    ({ stats }) => stats.score <= 0
+  ),
+  vec2: compare(source.where(({ body }) => atLeast(body.velocity.y, 0)), ({ body }) => body.velocity.y >= 0),
+  translation: compare(
+    source.where(({ body }) => between(body.matrix.translation.x, -5, 5)),
+    ({ body }) => body.matrix.at(12) >= -5 && body.matrix.at(12) <= 5
+  ),
+  rect: compare(
+    source.where(({ body }) => withinRect(body.position.x, body.position.z, area)),
+    ({ body }) => area.containsPoint({ x: body.position.x, y: body.position.z })
+  ),
+  sphere: compare(
+    source.where(({ body }) => withinSphere(body.position.x, body.position.y, body.position.z, center, 7)),
+    ({ body }) => inSphere(body.position)
+  ),
+  combined: compare(
+    source
+      .where(({ stats, body }) => [
+        withinSphere(body.position.x, body.position.y, body.position.z, center, 7),
+        atMost(stats.value, 50),
+        greaterThan(stats.score, -10)
+      ])
+      .where(({ body }) => withinRect(body.velocity.x, body.velocity.y, area))
+      .where(({ stats, body }) => [
+        lessThan(stats.team, 4294967295),
+        withinCircle(body.position.x, body.position.y, center, 8)
+      ]),
+    ({ stats, body }) => inSphere(body.position) && stats.value <= 50 && stats.score > -10 &&
+      area.containsPoint(body.velocity) && stats.team < 4294967295 &&
+      (body.position.x - 1) ** 2 + (body.position.y + 1) ** 2 <= 64
+  ),
+  all: compare(source.where(({ stats }) => atLeast(stats.score, -2147483648)), () => true),
+  none: compare(source.where(({ stats }) => between(stats.score, 1, 0)), () => false)
+};
+
+let archetypes = 0;
+for(const _ of source.chunks()) archetypes++;
+
+console.log("RESULT:" + JSON.stringify({ archetypes, total: source.count(), cases }));
 `;
 
 interface Compared {
@@ -559,7 +860,7 @@ describe("filter kernels in the embedded host", () => {
       countPastList: 1,
       emptyViews: [0, 0, 0]
     });
-    expect(data.errors.wrongElement).toBe("TypeError: lessThan() only supports f32 columns, and \"hex.q\" is i32.");
+    expect(data.errors.wrongElement).toBe("TypeError: withinCircle() only supports f32 columns, and \"hex.q\" is i32.");
     expect(data.errors.wrongView).toContain("Expected Float32Array");
     expect(data.errors.wrongScalar).toContain("argument 2 must be a column reference, number, boolean or bigint");
   }, 30000);
@@ -604,6 +905,54 @@ describe("filter kernels in the embedded host", () => {
       expect(result.count, name).toBe(result.expected.length);
     }
     expect(data.cases["localXZ"]!.expected).not.toEqual(data.cases["worldXZ"]!.expected);
+  }, 30000);
+
+  test("agree with the TypeScript condition of every built-in at its boundaries", async () => {
+    const data = await runInHost(BUILTIN_SCRIPT) as {
+      cases: number,
+      matched: number,
+      mismatches: string[],
+      edges: Record<string, number[]>,
+      afterMutation: number[][]
+    };
+
+    expect(data.mismatches).toEqual([]);
+    expect(data.cases).toBeGreaterThan(4900);
+    expect(data.matched).toBeGreaterThan(10000);
+    expect(data.edges).toEqual({
+      rect: [0, 1, 5],
+      emptyRect: [0],
+      invertedRect: [],
+      // Row 5 is on the surface
+      sphere: [0, 4, 5],
+      equalInexact: [],
+      equalRounded: [0]
+    });
+    expect(data.afterMutation).toEqual([[0, 4, 5], [0, 4, 5], [0, 1, 5]]);
+  }, 30000);
+
+  test("filter query where() views with every built-in over several archetypes", async () => {
+    const data = await runInHost(BUILTIN_VIEW_SCRIPT) as {
+      archetypes: number,
+      total: number,
+      cases: Record<string, Omit<ViewResult, "first"> & { counted: number[] }>
+    };
+
+    expect(data.archetypes).toBe(8);
+    for(const [name, result] of Object.entries(data.cases)) {
+      expect(result.rows, name).toEqual(result.expected);
+      expect(result.entities, name).toEqual(result.expected);
+      expect(result.got, name).toEqual(result.expected);
+      expect(result.count, name).toBe(result.expected.length);
+      expect(result.counted[0], name).toBe(result.counted[1]!);
+      expect(result.found, name).toEqual(result.expectedFound);
+      if(name === "all") expect(result.count).toBe(data.total);
+      else if(name === "none") expect(result.count).toBe(0);
+      else {
+        expect(result.count, name).toBeGreaterThan(0);
+        expect(result.count, name).toBeLessThan(data.total);
+      }
+    }
   }, 30000);
 
   test("validate every column argument before a kernel reads it", async () => {

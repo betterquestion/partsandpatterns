@@ -617,7 +617,13 @@ describe("native QuickJS C module integration", () => {
       // The host's own filter kernels are registered ahead of the game's modules.
       expect(data.exports).toEqual([
         { moduleId: "partsandpatterns:filters", name: "less_than" },
+        { moduleId: "partsandpatterns:filters", name: "compare_f32" },
+        { moduleId: "partsandpatterns:filters", name: "compare_f64" },
+        { moduleId: "partsandpatterns:filters", name: "compare_i32" },
+        { moduleId: "partsandpatterns:filters", name: "compare_u32" },
         { moduleId: "partsandpatterns:filters", name: "within_circle" },
+        { moduleId: "partsandpatterns:filters", name: "within_rect" },
+        { moduleId: "partsandpatterns:filters", name: "within_sphere" },
         { moduleId: "src/sim", name: "integrate" }
       ]);
     } finally {
