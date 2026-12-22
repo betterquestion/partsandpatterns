@@ -299,6 +299,51 @@ static JSValue js_gpu_draw_sprites(JSContext *ctx, JSValueConst this_val, int ar
   return result;
 }
 
+static JSValue js_gpu_draw_meshes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val;
+  if (argc < 7) return JS_ThrowTypeError(ctx, "Expected count, packedFloats, packedMeta, materialCount, materialFloats, materialMeta and shadowsEnabled");
+  uint32_t count = 0, material_count = 0;
+  bool shadows_enabled = false;
+  if (JS_ToUint32(ctx, &count, argv[0]) != 0 ||
+      JS_ToUint32(ctx, &material_count, argv[3]) != 0 ||
+      !js_to_bool_checked(ctx, argv[6], &shadows_enabled)) {
+    return JS_EXCEPTION;
+  }
+  JSValue refs[4] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
+  size_t pf_n = 0, pm_n = 0, mf_n = 0, mm_n = 0;
+  JSValue result = JS_EXCEPTION;
+  const float *packed_floats = get_f32_view(ctx, argv[1], &refs[0], &pf_n);
+  if (!packed_floats) goto done;
+  const uint32_t *packed_meta = get_u32_view(ctx, argv[2], &refs[1], &pm_n);
+  if (!packed_meta) goto done;
+  const float *material_floats = get_f32_view(ctx, argv[4], &refs[2], &mf_n);
+  if (!material_floats) goto done;
+  const uint32_t *material_meta = get_u32_view(ctx, argv[5], &refs[3], &mm_n);
+  if (!material_meta) goto done;
+
+  if (count > pf_n / 20 || count > pm_n / 3 || material_count > mf_n / 24 || material_count > mm_n / 2) {
+    result = JS_ThrowRangeError(ctx, "Invalid mesh batch buffer lengths");
+    goto done;
+  }
+
+  uint32_t tris = 0;
+  if (count > 0 && material_count > 0) {
+    tris = parts_and_patterns_gpu_draw_meshes(
+      count,
+      packed_floats,
+      packed_meta,
+      material_count,
+      material_floats,
+      material_meta,
+      shadows_enabled
+    );
+  }
+  result = JS_NewUint32(ctx, tris);
+done:
+  for (int i = 0; i < 4; ++i) JS_FreeValue(ctx, refs[i]);
+  return result;
+}
+
 static JSValue js_gpu_draw_gizmo_lines(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
   if (argc < 1) return JS_UNDEFINED;
@@ -392,6 +437,7 @@ void install_gpu_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, gpu_obj, "setPostFx", JS_NewCFunction(ctx, js_gpu_set_post_fx, "setPostFx", 8));
   JS_SetPropertyStr(ctx, gpu_obj, "drawMesh", JS_NewCFunction(ctx, js_gpu_draw_mesh, "drawMesh", 6));
   JS_SetPropertyStr(ctx, gpu_obj, "drawSprites", JS_NewCFunction(ctx, js_gpu_draw_sprites, "drawSprites", 4));
+  JS_SetPropertyStr(ctx, gpu_obj, "drawMeshes", JS_NewCFunction(ctx, js_gpu_draw_meshes, "drawMeshes", 7));
   JS_SetPropertyStr(ctx, gpu_obj, "drawGizmoLines", JS_NewCFunction(ctx, js_gpu_draw_gizmo_lines, "drawGizmoLines", 1));
   JS_SetPropertyStr(ctx, gpu_obj, "drawUiQuads", JS_NewCFunction(ctx, js_gpu_draw_ui_quads, "drawUiQuads", 2));
   JS_SetPropertyStr(ctx, gpu_obj, "endFrame", JS_NewCFunction(ctx, js_gpu_end_frame, "endFrame", 0));

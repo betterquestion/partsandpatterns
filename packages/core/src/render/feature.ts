@@ -2,7 +2,7 @@ import { TemporalHistory } from "./temporal.ts";
 import { skinRadius } from "./skinning.ts";
 import { Feature, PostUpdate, Render, system, type Game } from "../app/index.ts";
 import { VisibilityPlan } from "./visibility.ts";
-import { MeshScratch, spriteIntersectsFrustum, SpriteScratch } from "./culling.ts";
+import { MeshScratch, PackedMaterialTable, PackedMeshScratch, spriteIntersectsFrustum, SpriteScratch } from "./culling.ts";
 import { AssetUploads } from "../assets/uploads.ts";
 import { AssetFeature, Assets, AssetServer, parseAssetPath } from "../assets/index.ts";
 import { mut, optional, query, type Entity, type Handle, type World } from "../ecs/index.ts";
@@ -56,6 +56,7 @@ import {
   type ExtractedPointLight,
   type ExtractedSpotLight,
   type ExtractedSpriteDraw,
+  type PackedMeshBatch,
   type PackedSpriteBatch,
   type RenderFramePacket
 } from "./gpu.ts";
@@ -90,6 +91,8 @@ const FALLBACK_MATERIAL = StandardMaterial();
 const DEFAULT_ENTITY_LAYERS = 1;
 const DEFAULT_LIGHT_LAYERS = 0xffffffff;
 const MAX_VISIBILITY_DEPTH = 4096;
+const EMPTY_F32 = new Float32Array(0);
+const EMPTY_U32 = new Uint32Array(0);
 
 export class RenderFeature extends Feature {
   static override readonly requires = [TransformFeature, AssetFeature];
@@ -490,6 +493,8 @@ export class RenderFeature extends Feature {
     }
 
     const scratch = new MeshScratch();
+    const packedMaterialTable = new PackedMaterialTable();
+    const packedMeshScratch = new PackedMeshScratch();
     const spriteScratch = new SpriteScratch();
     const scratchModelMat = new Mat4();
     function compareOpaque(a: ExtractedMeshDraw, b: ExtractedMeshDraw) {
@@ -764,8 +769,308 @@ export class RenderFeature extends Feature {
           drawPoolUsed = 0;
           const candidateMeshes: MutableMeshDraw[] = [];
 
-          const extract = cameras.length <= 32 ? getNativeHostGlobal()?.extractMeshes : undefined;
-          if(extract) {
+          const host = getNativeHostGlobal();
+          const extractPackedMeshesNative = host?.extractPackedMeshes;
+          const sortPackedMeshesNative = host?.sortPackedMeshes;
+          const extractMeshesNative = cameras.length <= 32 ? host?.extractMeshes : undefined;
+          const usePackedMeshes = cameras.length > 0
+            && cameras.length <= 32
+            && extractPackedMeshesNative !== undefined
+            && sortPackedMeshesNative !== undefined
+            && extractMeshesNative !== undefined
+            && backend instanceof NativeGpuRenderBackend
+            && backend.supportsPackedMeshes;
+
+          type CameraSamplingInfo = {
+            readonly taa?: { readonly historyWeight: number, readonly sharpness: number },
+            readonly sampling?: {
+              readonly debugView: "depth" | "motion" | "off" | "reactive",
+              readonly jitterScale: number,
+              readonly sequenceLength: number,
+              readonly reset: number
+            }
+          };
+          const cameraSamplingInfo: CameraSamplingInfo[] = [];
+          let packedCameraMask = 0;
+          if(cameras.length > 0) {
+            for(let ci = 0; ci < cameras.length; ci++) {
+              const cam = cameras[ci]!;
+              const debug = cam.kind === "3d" && cam.entity !== undefined ? game.world.get(cam.entity, TemporalSampling) : undefined;
+              const taa = cam.kind === "3d" && cam.entity !== undefined && (!debug || debug.debugView === "off")
+                ? game.world.get(cam.entity, TAA)
+                : undefined;
+              const sampling = taa ? {
+                debugView: "off" as const,
+                jitterScale: taa.jitterScale,
+                sequenceLength: taa.sequenceLength,
+                reset: taa.reset
+              } : debug;
+              cameraSamplingInfo.push({
+                taa: taa ? { historyWeight: taa.historyWeight, sharpness: taa.sharpness } : undefined,
+                sampling
+              });
+              if(!sampling) packedCameraMask |= (1 << ci);
+            }
+          }
+
+          let packedVisibleMeshes = 0;
+          const packedOpaqueByCam: Array<PackedMeshBatch | undefined> = [];
+
+          function extractChunkWithLegacy(
+            count: number,
+            entities: ArrayLike<number>,
+            casts: boolean,
+            receives: boolean,
+            matrices: Float32Array,
+            visible: Uint8Array,
+            ids: Uint32Array,
+            tints: Float32Array,
+            materialIds: Uint32Array,
+            layers: Uint32Array | undefined,
+            poses: Array<Float32Array | null> | undefined,
+            extractFn: NonNullable<typeof extractMeshesNative>
+          ): void {
+            scratch.gather(count, ids, layers, meshes, poses);
+            const { rows, bounds, planes, cameraLayers } = scratch;
+            const n = extractFn(count, casts, matrices, bounds, planes, visible, rows, cameraLayers);
+            for(let i = 0; i < n; i++) {
+              const row = rows[i * 2]!;
+              const offset = row * 16;
+              const draw = allocMeshDraw();
+              draw.entity = entities[row] as Entity;
+              draw.meshHandle = ids[row] as Handle<MeshData>;
+              const t = row * 4;
+              draw.tint.set(tints[t]!, tints[t + 1]!, tints[t + 2]!, tints[t + 3]!);
+              draw.materialHandle = materialIds[row]!;
+              draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
+              draw.skinMatrices = poses?.[row] ?? undefined;
+              draw.cameraMask = rows[i * 2 + 1]!;
+              for(let j = 0; j < 16; j++) draw.modelMatrix.data[j] = matrices[offset + j]!;
+              draw.worldPosition.set(matrices[offset + 12]!, matrices[offset + 13]!, matrices[offset + 14]!);
+              draw.worldBoundsCenter.set(bounds[row * 4]!, bounds[row * 4 + 1]!, bounds[row * 4 + 2]!);
+              draw.worldBoundsRadius = bounds[row * 4 + 3]!;
+              draw.layers = layers?.[row] ?? DEFAULT_ENTITY_LAYERS;
+              draw.castShadows = casts && !draw.material.custom;
+              draw.receiveShadows = receives;
+              candidateMeshes.push(draw);
+            }
+          }
+
+          const extract = !usePackedMeshes ? extractMeshesNative : undefined;
+          if(usePackedMeshes) {
+            interface PackedMeshChunkInfo {
+              readonly count: number,
+              readonly entities: ArrayLike<number>,
+              readonly casts: boolean,
+              readonly receives: boolean,
+              readonly matrices: Float32Array,
+              readonly visible: Uint8Array,
+              readonly ids: Uint32Array,
+              readonly tints: Float32Array,
+              readonly materialIds: Uint32Array,
+              readonly layers: Uint32Array | null,
+              readonly wbOffset: number
+            }
+
+            scratch.prepare(cameras, cameraFrustums);
+            packedMaterialTable.sync(materials, FALLBACK_MATERIAL);
+            packedMeshScratch.syncMeshes(meshes);
+            packedMeshScratch.reset();
+
+            const packedChunks: PackedMeshChunkInfo[] = [];
+            let totalMeshRows = 0;
+            let maxChunkRows = 0;
+            for(const { columns, count, entities } of meshEntities.chunks()) {
+              if(count === 0) continue;
+              const casts = game.world.has(entities[0] as Entity, CastShadows);
+              const receives = game.world.has(entities[0] as Entity, ReceiveShadows);
+              const matrices = columns.gt!.matrix as Float32Array;
+              const visible = columns.vis!.visible as Uint8Array;
+              const ids = columns.m!.mesh as Uint32Array;
+              const tints = columns.mat!.tint as Float32Array;
+              const materialIds = columns.mat!.material as Uint32Array;
+              const layers = columns.layers?.mask as Uint32Array | undefined;
+              const poses = columns.skin?.matrices as Array<Float32Array | null> | undefined;
+              if(poses !== undefined) {
+                // Skinned archetypes stay on the legacy per-row gather path so unskinned chunks do zero JS row work.
+                extractChunkWithLegacy(count, entities, casts, receives, matrices, visible, ids, tints, materialIds, layers, poses, extractMeshesNative!);
+                continue;
+              }
+              packedChunks.push({
+                count,
+                entities,
+                casts,
+                receives,
+                matrices,
+                visible,
+                ids,
+                tints,
+                materialIds,
+                layers: layers ?? null,
+                wbOffset: totalMeshRows
+              });
+              totalMeshRows += count;
+              if(count > maxChunkRows) maxChunkRows = count;
+            }
+
+            if(totalMeshRows > 0) {
+              packedMeshScratch.ensureChunks(totalMeshRows, maxChunkRows);
+
+              const materialCount = packedMaterialTable.count;
+              const materialFloats = packedMaterialTable.floats.subarray(0, materialCount * 24);
+              const materialMeta = packedMaterialTable.meta.subarray(0, materialCount * 2);
+              const meshTableHandles = packedMeshScratch.meshTableHandles;
+              const meshTableBounds = packedMeshScratch.meshTableBounds;
+              const matTableHandles = packedMaterialTable.slotHandles;
+              const matTableIndices = packedMaterialTable.slotIndices;
+              const outCounts = packedMeshScratch.outCounts;
+              const fallbackRows = packedMeshScratch.fallbackRows;
+
+              // Pass 0 resolves slot tables in C, transforms bounds to world space, emits all fallback rows across cameras, and packs cam 0 if non-temporal.
+              const packCam0 = (packedCameraMask & 1) !== 0;
+              const base0 = packCam0 ? packedMeshScratch.ensurePass(totalMeshRows) : 0;
+              const passFloats0 = packCam0 ? packedMeshScratch.floats.subarray(base0 * 20) : EMPTY_F32;
+              const passMeta0 = packCam0 ? packedMeshScratch.meta.subarray(base0 * 3) : EMPTY_U32;
+              let passCount0 = 0;
+
+              for(let chi = 0; chi < packedChunks.length; chi++) {
+                const ch = packedChunks[chi]!;
+                const worldBounds = packedMeshScratch.worldBounds.subarray(ch.wbOffset * 4, (ch.wbOffset + ch.count) * 4);
+                extractPackedMeshesNative!(
+                  ch.count,
+                  ch.casts,
+                  ch.receives,
+                  ch.matrices,
+                  worldBounds,
+                  ch.visible,
+                  ch.ids,
+                  ch.tints,
+                  ch.materialIds,
+                  materialMeta,
+                  ch.layers,
+                  scratch.planes,
+                  scratch.cameraLayers,
+                  0,
+                  1, // emitFallback = true, boundsAreWorld = false
+                  packedCameraMask,
+                  passCount0,
+                  passFloats0,
+                  passMeta0,
+                  fallbackRows,
+                  outCounts,
+                  meshTableHandles,
+                  meshTableBounds,
+                  matTableHandles,
+                  matTableIndices
+                );
+                passCount0 = outCounts[0]!;
+                const fbCount = outCounts[1]!;
+                packedVisibleMeshes += outCounts[2]!;
+                for(let i = 0; i < fbCount; i++) {
+                  const row = fallbackRows[i * 2]!;
+                  const offset = row * 16;
+                  const draw = allocMeshDraw();
+                  draw.entity = ch.entities[row] as Entity;
+                  draw.meshHandle = ch.ids[row] as Handle<MeshData>;
+                  const t = row * 4;
+                  draw.tint.set(ch.tints[t]!, ch.tints[t + 1]!, ch.tints[t + 2]!, ch.tints[t + 3]!);
+                  draw.materialHandle = ch.materialIds[row]!;
+                  draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
+                  draw.skinMatrices = undefined;
+                  draw.cameraMask = fallbackRows[i * 2 + 1]!;
+                  for(let j = 0; j < 16; j++) draw.modelMatrix.data[j] = ch.matrices[offset + j]!;
+                  draw.worldPosition.set(ch.matrices[offset + 12]!, ch.matrices[offset + 13]!, ch.matrices[offset + 14]!);
+                  draw.worldBoundsCenter.set(worldBounds[row * 4]!, worldBounds[row * 4 + 1]!, worldBounds[row * 4 + 2]!);
+                  draw.worldBoundsRadius = worldBounds[row * 4 + 3]!;
+                  draw.layers = ch.layers?.[row] ?? DEFAULT_ENTITY_LAYERS;
+                  draw.castShadows = ch.casts && !draw.material.custom;
+                  draw.receiveShadows = ch.receives;
+                  candidateMeshes.push(draw);
+                }
+              }
+
+              if(packCam0) {
+                if(passCount0 > 1) {
+                  sortPackedMeshesNative!(
+                    passCount0,
+                    passFloats0.subarray(0, passCount0 * 20),
+                    passMeta0.subarray(0, passCount0 * 3)
+                  );
+                }
+                packedMeshScratch.commit(passCount0);
+                if(passCount0 > 0) {
+                  packedOpaqueByCam[0] = {
+                    count: passCount0,
+                    floats: passFloats0.subarray(0, passCount0 * 20),
+                    meta: passMeta0.subarray(0, passCount0 * 3),
+                    materialCount,
+                    materialFloats,
+                    materialMeta
+                  };
+                }
+              }
+
+              // Remaining non-temporal cameras reuse transformed world bounds and skip fallback rows.
+              for(let ci = 1; ci < cameras.length; ci++) {
+                if((packedCameraMask & (1 << ci)) === 0) continue;
+                const base = packedMeshScratch.ensurePass(totalMeshRows);
+                const passFloats = packedMeshScratch.floats.subarray(base * 20);
+                const passMeta = packedMeshScratch.meta.subarray(base * 3);
+                let passCount = 0;
+                for(let chi = 0; chi < packedChunks.length; chi++) {
+                  const ch = packedChunks[chi]!;
+                  if(ch.casts) continue;
+                  const worldBounds = packedMeshScratch.worldBounds.subarray(ch.wbOffset * 4, (ch.wbOffset + ch.count) * 4);
+                  extractPackedMeshesNative!(
+                    ch.count,
+                    false,
+                    ch.receives,
+                    ch.matrices,
+                    worldBounds,
+                    ch.visible,
+                    ch.ids,
+                    ch.tints,
+                    ch.materialIds,
+                    materialMeta,
+                    ch.layers,
+                    scratch.planes,
+                    scratch.cameraLayers,
+                    ci,
+                    2, // emitFallback = false, boundsAreWorld = true
+                    packedCameraMask,
+                    passCount,
+                    passFloats,
+                    passMeta,
+                    null,
+                    outCounts,
+                    null,
+                    null,
+                    matTableHandles,
+                    matTableIndices
+                  );
+                  passCount = outCounts[0]!;
+                }
+                if(passCount > 1) {
+                  sortPackedMeshesNative!(
+                    passCount,
+                    passFloats.subarray(0, passCount * 20),
+                    passMeta.subarray(0, passCount * 3)
+                  );
+                }
+                packedMeshScratch.commit(passCount);
+                if(passCount > 0) {
+                  packedOpaqueByCam[ci] = {
+                    count: passCount,
+                    floats: passFloats.subarray(0, passCount * 20),
+                    meta: passMeta.subarray(0, passCount * 3),
+                    materialCount,
+                    materialFloats,
+                    materialMeta
+                  };
+                }
+              }
+            }
+          } else if(extract) {
             scratch.prepare(cameras, cameraFrustums);
             for(const { columns, count, entities } of meshEntities.chunks()) {
               const matrices = columns.gt!.matrix as Float32Array;
@@ -776,34 +1081,11 @@ export class RenderFeature extends Feature {
               const casts = game.world.has(entities[0] as Entity, CastShadows);
               const receives = game.world.has(entities[0] as Entity, ReceiveShadows);
               const poses = columns.skin?.matrices as Array<Float32Array | null> | undefined;
-              scratch.gather(count, ids, layers, meshes, poses);
-              const { rows, bounds, planes, cameraLayers } = scratch;
-              const n = extract(count, casts, matrices, bounds, planes, columns.vis!.visible as Uint8Array, rows, cameraLayers);
-              for(let i = 0; i < n; i++) {
-                const row = rows[i * 2]!;
-                const offset = row * 16;
-                const draw = allocMeshDraw();
-                draw.entity = entities[row] as Entity;
-                draw.meshHandle = ids[row] as Handle<MeshData>;
-                const t = row * 4;
-                draw.tint.set(tints[t]!, tints[t + 1]!, tints[t + 2]!, tints[t + 3]!);
-                draw.materialHandle = materialIds[row]!;
-                draw.material = materials.get(draw.materialHandle as Handle<StandardMaterialData>) ?? FALLBACK_MATERIAL;
-                draw.skinMatrices = poses?.[row] ?? undefined;
-                draw.cameraMask = rows[i * 2 + 1]!;
-                for(let j = 0; j < 16; j++) draw.modelMatrix.data[j] = matrices[offset + j]!;
-                draw.worldPosition.set(matrices[offset + 12]!, matrices[offset + 13]!, matrices[offset + 14]!);
-                draw.worldBoundsCenter.set(bounds[row * 4]!, bounds[row * 4 + 1]!, bounds[row * 4 + 2]!);
-                draw.worldBoundsRadius = bounds[row * 4 + 3]!;
-                draw.layers = layers?.[row] ?? DEFAULT_ENTITY_LAYERS;
-                draw.castShadows = casts && !draw.material.custom;
-                draw.receiveShadows = receives;
-                candidateMeshes.push(draw);
-              }
+              extractChunkWithLegacy(count, entities, casts, receives, matrices, columns.vis!.visible as Uint8Array, ids, tints, materialIds, layers, poses, extract);
             }
           }
 
-          const fallbackMeshes = extract ? [] : meshEntities;
+          const fallbackMeshes = usePackedMeshes || extract ? [] : meshEntities;
           for(const { $entity: entity, m, mat, gt, vis, skin } of fallbackMeshes) {
             if(!vis.visible) continue;
             const meshHandle = m.mesh;
@@ -990,11 +1272,9 @@ export class RenderFeature extends Feature {
             totalSpriteRows += count;
           }
 
-          const host = getNativeHostGlobal();
           const extractSpritesNative = host?.extractSprites;
           const sortPackedSpritesNative = host?.sortPackedSprites;
           const usePackedSprites = cameras.length > 0
-            && activeParticleSnapshots.size === 0
             && extractSpritesNative !== undefined
             && sortPackedSpritesNative !== undefined
             && backend instanceof NativeGpuRenderBackend
@@ -1008,7 +1288,7 @@ export class RenderFeature extends Feature {
 
           if(cameras.length > 0) {
             const seenMeshes = new Set<MutableMeshDraw>();
-            const seenSprites = activeParticleSnapshots.size > 0 ? new Set<ExtractedSpriteDraw>() : null;
+            const seenSprites = !usePackedSprites && activeParticleSnapshots.size > 0 ? new Set<ExtractedSpriteDraw>() : null;
             const spriteDrawCache: Array<Array<ExtractedSpriteDraw | undefined>> | null = usePackedSprites
               ? null
               : spriteChunks.map(() => []);
@@ -1064,10 +1344,20 @@ export class RenderFeature extends Feature {
                 });
               }
 
-              if(totalSpriteRows > 0) {
+              let passParticleCap = 0;
+              if(activeParticleSnapshots.size > 0) {
+                for(const [entity, entry] of activeParticleSnapshots) {
+                  if(!entry.visible) continue;
+                  if((entry.snapshot.layers & camLayers) === 0) continue;
+                  const pool = particlePools.get(entity);
+                  if(pool && pool.count > 0) passParticleCap += pool.count;
+                }
+              }
+
+              if(totalSpriteRows > 0 || passParticleCap > 0) {
                 spriteScratch.prepareCamera(cam, frustum);
                 if(usePackedSprites) {
-                  const base = spriteScratch.ensurePass(totalSpriteRows);
+                  const base = spriteScratch.ensurePass(totalSpriteRows + passParticleCap);
                   const passFloats = spriteScratch.floats.subarray(base * 24);
                   const passMeta = spriteScratch.meta.subarray(base * 2);
                   const passSortKeys = spriteScratch.sortKeys;
@@ -1096,6 +1386,23 @@ export class RenderFeature extends Feature {
                       passSortKeys
                     );
                   }
+                  if(passParticleCap > 0) {
+                    for(const [entity, entry] of activeParticleSnapshots) {
+                      if(!entry.visible) continue;
+                      if((entry.snapshot.layers & camLayers) === 0) continue;
+                      const pool = particlePools.get(entity);
+                      if(pool && pool.count > 0) {
+                        passCount = pool.extractPackedDraws(
+                          entry.snapshot,
+                          cam,
+                          passCount,
+                          passFloats,
+                          passMeta,
+                          passSortKeys
+                        );
+                      }
+                    }
+                  }
                   if(passCount > 1) {
                     sortPackedSpritesNative!(
                       passCount,
@@ -1113,47 +1420,49 @@ export class RenderFeature extends Feature {
                     };
                   }
                 } else {
-                  const planes = spriteScratch.planes;
-                  for(let chi = 0; chi < spriteChunks.length; chi++) {
-                    const ch = spriteChunks[chi]!;
-                    const drawsForChunk = spriteDrawCache![chi]!;
-                    const { count, matrices, visible, widths, heights, anchors, layers } = ch;
-                    for(let row = 0; row < count; row++) {
-                      if(!visible[row]) continue;
-                      const layer = layers ? layers[row]! >>> 0 : DEFAULT_ENTITY_LAYERS;
-                      if((layer & camLayers) === 0) continue;
-                      const aOff = row * 2;
-                      if(!spriteIntersectsFrustum(matrices, row * 16, widths[row]!, heights[row]!, anchors[aOff]!, anchors[aOff + 1]!, planes)) {
-                        continue;
+                  if(totalSpriteRows > 0) {
+                    const planes = spriteScratch.planes;
+                    for(let chi = 0; chi < spriteChunks.length; chi++) {
+                      const ch = spriteChunks[chi]!;
+                      const drawsForChunk = spriteDrawCache![chi]!;
+                      const { count, matrices, visible, widths, heights, anchors, layers } = ch;
+                      for(let row = 0; row < count; row++) {
+                        if(!visible[row]) continue;
+                        const layer = layers ? layers[row]! >>> 0 : DEFAULT_ENTITY_LAYERS;
+                        if((layer & camLayers) === 0) continue;
+                        const aOff = row * 2;
+                        if(!spriteIntersectsFrustum(matrices, row * 16, widths[row]!, heights[row]!, anchors[aOff]!, anchors[aOff + 1]!, planes)) {
+                          continue;
+                        }
+                        let draw = drawsForChunk[row];
+                        if(!draw) {
+                          draw = extractSpriteDraw(ch, row, layer);
+                          drawsForChunk[row] = draw;
+                          sprites.push(draw);
+                        }
+                        passSprites.push(draw);
                       }
-                      let draw = drawsForChunk[row];
-                      if(!draw) {
-                        draw = extractSpriteDraw(ch, row, layer);
-                        drawsForChunk[row] = draw;
-                        sprites.push(draw);
-                      }
-                      passSprites.push(draw);
                     }
                   }
-                }
-              }
 
-              // Append camera-facing billboarded particles for this camera pass
-              if(activeParticleSnapshots.size > 0) {
-                const beforeCount = passSprites.length;
-                for(const [entity, entry] of activeParticleSnapshots) {
-                  if(!entry.visible) continue;
-                  if((entry.snapshot.layers & camLayers) === 0) continue;
-                  const pool = particlePools.get(entity);
-                  if(pool && pool.count > 0) {
-                    pool.extractDraws(entry.snapshot, cam, passSprites);
-                  }
-                }
-                for(let pi = beforeCount; pi < passSprites.length; pi++) {
-                  const pDraw = passSprites[pi]!;
-                  if(!seenSprites!.has(pDraw)) {
-                    seenSprites!.add(pDraw);
-                    sprites.push(pDraw);
+                  // Append camera-facing billboarded particles for this camera pass
+                  if(passParticleCap > 0) {
+                    const beforeCount = passSprites.length;
+                    for(const [entity, entry] of activeParticleSnapshots) {
+                      if(!entry.visible) continue;
+                      if((entry.snapshot.layers & camLayers) === 0) continue;
+                      const pool = particlePools.get(entity);
+                      if(pool && pool.count > 0) {
+                        pool.extractDraws(entry.snapshot, cam, passSprites);
+                      }
+                    }
+                    for(let pi = beforeCount; pi < passSprites.length; pi++) {
+                      const pDraw = passSprites[pi]!;
+                      if(!seenSprites!.has(pDraw)) {
+                        seenSprites!.add(pDraw);
+                        sprites.push(pDraw);
+                      }
+                    }
                   }
                 }
               }
@@ -1173,18 +1482,11 @@ export class RenderFeature extends Feature {
                 }
               }
 
-              const debug = cam.kind === "3d" && cam.entity !== undefined && game.world.get(cam.entity, TemporalSampling);
-              const taa = cam.kind === "3d" && cam.entity !== undefined &&
-                (!debug || debug.debugView === "off") && game.world.get(cam.entity, TAA);
-              const sampling = taa ? {
-                debugView: "off" as const,
-                jitterScale: taa.jitterScale,
-                sequenceLength: taa.sequenceLength,
-                reset: taa.reset
-              } : debug;
+              const camSampling = cameraSamplingInfo[ci]!;
+              const sampling = camSampling.sampling;
               const target = sampling && cam.target ? textures.get(cam.target) : undefined;
               cameraPasses.push({
-                taa: taa ? { historyWeight: taa.historyWeight, sharpness: taa.sharpness } : undefined,
+                taa: camSampling.taa,
                 temporal: sampling ? history.capture(
                   cam.entity!, cam, sampling,
                   target?.width ?? platform.presentation.pixelWidth,
@@ -1195,6 +1497,7 @@ export class RenderFeature extends Feature {
                 opaqueMeshes: passOpaque,
                 transparentMeshes: passTransparent,
                 sprites: passSprites,
+                packedOpaqueMeshes: packedOpaqueByCam[ci],
                 packedSprites: passPackedSprites,
                 shadowCasters: passShadowCasters
               });
@@ -1296,6 +1599,7 @@ export class RenderFeature extends Feature {
             opaqueMeshes,
             transparentMeshes,
             sprites,
+            packedVisibleMeshes: usePackedMeshes ? packedVisibleMeshes : undefined,
             directionalLights,
             pointLights,
             spotLights: extractedSpotLights,

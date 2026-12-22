@@ -118,6 +118,19 @@ export interface ExtractedSpotLight {
   readonly layers?: number
 }
 
+export interface PackedMeshBatch {
+  readonly count: number,
+  /** `count * 20` floats: `[model[0..15], r, g, b, a]` per mesh (tint RGBA). */
+  readonly floats: Float32Array,
+  /** `count * 3` uint32s: `[meshId, materialIndex, flags]` per mesh (bit 0 = doubleSided, bit 1 = receiveShadows). */
+  readonly meta: Uint32Array,
+  readonly materialCount: number,
+  /** `materialCount * 24` floats: standard material packet layout (20 floats + 4 raw uint32 map texture IDs). */
+  readonly materialFloats: Float32Array,
+  /** `materialCount * 2` uint32s: `[baseColorTexture, doubleSidedFlag]` per material. */
+  readonly materialMeta: Uint32Array
+}
+
 export interface PackedSpriteBatch {
   readonly count: number,
   /** `count * 24` floats: `[model[0..15], r, g, b, a, u0, v0, u1, v1]` per sprite. */
@@ -133,6 +146,7 @@ export interface ExtractedCameraPass {
   readonly opaqueMeshes: ExtractedMeshDraw[],
   readonly transparentMeshes: ExtractedMeshDraw[],
   readonly sprites: ExtractedSpriteDraw[],
+  readonly packedOpaqueMeshes?: PackedMeshBatch,
   readonly packedSprites?: PackedSpriteBatch,
   readonly shadowCasters?: ExtractedMeshDraw[]
 }
@@ -149,6 +163,7 @@ export interface RenderFramePacket {
   readonly opaqueMeshes: ExtractedMeshDraw[],
   readonly transparentMeshes: ExtractedMeshDraw[],
   readonly sprites: ExtractedSpriteDraw[],
+  readonly packedVisibleMeshes?: number,
   readonly directionalLights: ExtractedDirectionalLight[],
   readonly pointLights: ExtractedPointLight[],
   readonly spotLights?: ExtractedSpotLight[],
@@ -275,6 +290,14 @@ export class HeadlessRenderBackend implements RenderBackend {
     let packedSprites = 0;
     for(let ci = 0; ci < passes.length; ci++) {
       const pass = passes[ci]!;
+      if(pass.packedOpaqueMeshes && pass.packedOpaqueMeshes.count > 0) {
+        const batch = pass.packedOpaqueMeshes;
+        draws += batch.count;
+        for(let i = 0; i < batch.count; i++) {
+          const mesh = this.uploadedMeshes.get(batch.meta[i * 3]!);
+          if(mesh) tris += Math.floor(mesh.indexCount / 3);
+        }
+      }
       for(const draw of pass.opaqueMeshes) {
         draws++;
         const mesh = this.uploadedMeshes.get(draw.meshHandle);
@@ -306,7 +329,7 @@ export class HeadlessRenderBackend implements RenderBackend {
 
     stats.drawCalls = draws;
     stats.triangles = tris;
-    stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length;
+    stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length + (packet.packedVisibleMeshes ?? 0);
     stats.visibleSprites = packedSprites > 0 ? packedSprites + packet.sprites.length : packet.sprites.length;
     stats.gizmoSegments = Math.floor(gizmoVerts / 2);
   }
@@ -362,6 +385,7 @@ const mapIds = new Uint32Array(scratchMaterial.buffer, 20 * 4, 4);
 
 const SPRITE_QUAD_MESH_ID = 0xfffffffe;
 const scratchSpriteModel = new Float32Array(16);
+const scratchMeshModel = new Float32Array(16);
 
 function tonemapModeToCode(mode: TonemappingMode | undefined, kind: "3d" | "2d"): number {
   const effective = mode ?? (kind === "2d" ? "none" : "aces");
@@ -524,6 +548,10 @@ export class NativeGpuRenderBackend implements RenderBackend {
   private readonly gpu: NativeHostGpuBinding;
   private readonly meshTris = new Map<number, number>();
   private spriteQuadUploaded = false;
+
+  get supportsPackedMeshes(): boolean {
+    return typeof this.gpu.drawMeshes === "function";
+  }
 
   get supportsPackedSprites(): boolean {
     return typeof this.gpu.drawSprites === "function";
@@ -912,6 +940,51 @@ export class NativeGpuRenderBackend implements RenderBackend {
         draws++;
         tris += 2;
       }
+      if(pass.packedOpaqueMeshes && pass.packedOpaqueMeshes.count > 0) {
+        const batch = pass.packedOpaqueMeshes;
+        if(this.gpu.drawMeshes) {
+          tris += this.gpu.drawMeshes(
+            batch.count,
+            batch.floats,
+            batch.meta,
+            batch.materialCount,
+            batch.materialFloats,
+            batch.materialMeta,
+            shadowsEnabled
+          );
+          draws += batch.count;
+        } else {
+          const pf = batch.floats;
+          const pm = batch.meta;
+          const mf = batch.materialFloats;
+          const mm = batch.materialMeta;
+          const matWords = new Uint32Array(mf.buffer, mf.byteOffset, mf.length);
+          for(let i = 0; i < batch.count; i++) {
+            const fOff = i * 20;
+            const mOff = i * 3;
+            const meshId = pm[mOff]!;
+            const matIdx = pm[mOff + 1]!;
+            const rawFlags = pm[mOff + 2]!;
+            if(matIdx >= batch.materialCount) continue;
+            for(let j = 0; j < 16; j++) scratchMeshModel[j] = pf[fOff + j]!;
+            const mfOff = matIdx * 24;
+            scratchMaterial[0] = mf[mfOff]! * pf[fOff + 16]!;
+            scratchMaterial[1] = mf[mfOff + 1]! * pf[fOff + 17]!;
+            scratchMaterial[2] = mf[mfOff + 2]! * pf[fOff + 18]!;
+            scratchMaterial[3] = mf[mfOff + 3]! * pf[fOff + 19]!;
+            for(let j = 4; j < 20; j++) scratchMaterial[j] = mf[mfOff + j]!;
+            scratchMaterial[10] = shadowsEnabled && (rawFlags & 2) !== 0 ? 1 : 0;
+            mapIds[0] = matWords[mfOff + 20]!;
+            mapIds[1] = matWords[mfOff + 21]!;
+            mapIds[2] = matWords[mfOff + 22]!;
+            mapIds[3] = matWords[mfOff + 23]!;
+            const drawFlags = (rawFlags & 1) ? GPU_DRAW_FLAG_DOUBLE_SIDED : 0;
+            this.gpu.drawMesh(meshId, scratchMeshModel, scratchMaterial, mm[matIdx * 2]!, false, drawFlags);
+            draws++;
+            tris += this.meshTris.get(meshId) ?? 0;
+          }
+        }
+      }
       drawnOpaqueInPass.clear();
       for(let i = 0; i < pass.opaqueMeshes.length; i++) {
         const d = pass.opaqueMeshes[i]!;
@@ -1106,7 +1179,7 @@ export class NativeGpuRenderBackend implements RenderBackend {
 
     stats.drawCalls = draws;
     stats.triangles = tris;
-    stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length;
+    stats.visibleMeshes = packet.opaqueMeshes.length + packet.transparentMeshes.length + (packet.packedVisibleMeshes ?? 0);
     stats.visibleSprites = packedSpriteCount > 0 ? packedSpriteCount + packet.sprites.length : packet.sprites.length;
     stats.gizmoSegments = Math.floor(gizmoVerts / 2);
     return accepted === passes.length;
