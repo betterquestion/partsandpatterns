@@ -87,6 +87,7 @@ void install_gltf_bindings(JSContext *ctx, JSValue host_obj);
 void install_audio_bindings(JSContext *ctx, JSValue host_obj);
 void install_addons_bindings(JSContext *ctx, JSValue host_obj);
 void install_c_modules_bindings(JSContext *ctx, JSValue host_obj);
+void release_c_modules_bindings(JSContext *ctx);
 bool parts_and_patterns_c_modules_load(const char *path);
 void parts_and_patterns_c_modules_unload_all(void);
 const struct PnpExportDesc *parts_and_patterns_builtin_filter_exports(uint32_t *out_count);

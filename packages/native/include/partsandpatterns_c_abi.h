@@ -41,13 +41,23 @@ typedef enum PnpValueKind {
   PNP_TYPE_MUT_I32_VIEW = 28,
   PNP_TYPE_MUT_U32_VIEW = 29,
   PNP_TYPE_MUT_I64_VIEW = 30,
-  PNP_TYPE_MUT_U64_VIEW = 31
+  PNP_TYPE_MUT_U64_VIEW = 31,
+  PNP_TYPE_F32_COLUMN = 32,
+  PNP_TYPE_F64_COLUMN = 33,
+  PNP_TYPE_I32_COLUMN = 34,
+  PNP_TYPE_U32_COLUMN = 35
 } PnpValueKind;
 
 typedef struct PnpRawView {
   void *data;
   uint32_t length;
 } PnpRawView;
+
+typedef struct PnpRawColumn {
+  const void *data;
+  uint32_t length;
+  uint32_t stride;
+} PnpRawColumn;
 
 typedef union PnpArg {
   bool b;
@@ -58,6 +68,7 @@ typedef union PnpArg {
   int64_t i64;
   uint64_t u64;
   PnpRawView view;
+  PnpRawColumn column;
 } PnpArg;
 
 typedef void (*PnpThunkFn)(const PnpArg *args, PnpArg *ret);

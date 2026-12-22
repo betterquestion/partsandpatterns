@@ -15,8 +15,27 @@ static size_t g_c_export_cap = 0;
 
 static bool g_static_exports_loaded = false;
 
+/* Properties of the object passed for a column parameter. */
+static JSAtom g_data_atom = JS_ATOM_NULL;
+static JSAtom g_offset_atom = JS_ATOM_NULL;
+static JSAtom g_stride_atom = JS_ATOM_NULL;
+static JSAtom g_length_atom = JS_ATOM_NULL;
+
 static bool is_valid_param_kind(uint8_t kind) {
-  return kind >= PNP_TYPE_BOOL && kind <= PNP_TYPE_MUT_U64_VIEW;
+  return kind >= PNP_TYPE_BOOL && kind <= PNP_TYPE_U32_COLUMN;
+}
+
+static bool is_column_kind(uint8_t kind) {
+  return kind >= PNP_TYPE_F32_COLUMN && kind <= PNP_TYPE_U32_COLUMN;
+}
+
+static uint8_t column_view_kind(uint8_t kind) {
+  switch (kind) {
+    case PNP_TYPE_F32_COLUMN: return PNP_TYPE_F32_VIEW;
+    case PNP_TYPE_F64_COLUMN: return PNP_TYPE_F64_VIEW;
+    case PNP_TYPE_I32_COLUMN: return PNP_TYPE_I32_VIEW;
+    default: return PNP_TYPE_U32_VIEW;
+  }
 }
 
 static bool is_valid_return_kind(uint8_t kind) {
@@ -343,6 +362,97 @@ static bool extract_typed_view(
   return true;
 }
 
+/* A column argument as read from JS, before its typed array is looked at. */
+typedef struct ColumnParts {
+  JSValue data;
+  uint32_t offset;
+  uint32_t stride;
+  uint32_t length;
+} ColumnParts;
+
+static bool read_column_uint(
+  JSContext *ctx,
+  JSValueConst column,
+  JSAtom atom,
+  const char *property,
+  uint32_t min_val,
+  uint32_t param_index,
+  uint32_t *out
+) {
+  JSValue val = JS_GetProperty(ctx, column, atom);
+  if (JS_IsException(val)) return false;
+  if (!JS_IsNumber(val)) {
+    JS_FreeValue(ctx, val);
+    JS_ThrowTypeError(ctx, "Expected number for %s of column parameter %u", property, param_index);
+    return false;
+  }
+  double d = 0.0;
+  if (JS_ToFloat64(ctx, &d, val) != 0) return false;
+  if (!isfinite(d) || trunc(d) != d || d < (double)min_val || d > (double)UINT32_MAX) {
+    JS_ThrowRangeError(ctx, "Expected an integer of at least %u for %s of column parameter %u",
+      min_val, property, param_index);
+    return false;
+  }
+  *out = (uint32_t)d;
+  return true;
+}
+
+/* Reading properties can run getters, so this happens before any argument's buffer is used. */
+static bool read_column(JSContext *ctx, JSValueConst val, uint32_t param_index, ColumnParts *out) {
+  if (!JS_IsObject(val)) {
+    JS_ThrowTypeError(ctx, "Expected a { data, offset, stride, length } column for parameter %u", param_index);
+    return false;
+  }
+  if (!read_column_uint(ctx, val, g_offset_atom, "offset", 0u, param_index, &out->offset) ||
+      !read_column_uint(ctx, val, g_stride_atom, "stride", 1u, param_index, &out->stride) ||
+      !read_column_uint(ctx, val, g_length_atom, "length", 0u, param_index, &out->length)) {
+    return false;
+  }
+  out->data = JS_GetProperty(ctx, val, g_data_atom);
+  return !JS_IsException(out->data);
+}
+
+/* Check that every row of a column lies inside its typed array and point at row 0. */
+static bool extract_column(
+  JSContext *ctx,
+  const ColumnParts *parts,
+  uint8_t kind,
+  uint32_t param_index,
+  JSValue *out_ab,
+  PnpRawColumn *out_column
+) {
+  const uint8_t view_kind = column_view_kind(kind);
+  PnpRawView view;
+  if (!extract_typed_view(ctx, parts->data, view_kind, param_index, out_ab, &view)) return false;
+  out_column->data = view.data;
+  out_column->length = parts->length;
+  out_column->stride = parts->stride;
+  if (parts->length == 0) {
+    out_column->data = k_empty_view_sentinel;
+    return true;
+  }
+  /* offset + (length - 1) * stride < view.length, arranged so that nothing can overflow. */
+  if (parts->offset >= view.length || parts->length - 1u > (view.length - 1u - parts->offset) / parts->stride) {
+    JS_FreeValue(ctx, *out_ab);
+    *out_ab = JS_UNDEFINED;
+    JS_ThrowRangeError(ctx, "Column out of bounds for parameter %u: offset %u, stride %u and length %u do not fit in %u elements",
+      param_index, parts->offset, parts->stride, parts->length, view.length);
+    return false;
+  }
+  int ta_type = 0;
+  size_t elem_size = 0;
+  const char *type_name = NULL;
+  (void)view_kind_info(view_kind, &ta_type, &elem_size, &type_name);
+  out_column->data = (const uint8_t *)view.data + (size_t)parts->offset * elem_size;
+  return true;
+}
+
+static void free_column_data(JSContext *ctx, const PnpExportDesc *desc, const ColumnParts *columns, uint32_t count) {
+  for (uint32_t i = 0; i < count; i++) {
+    if (is_column_kind(desc->param_types[i])) JS_FreeValue(ctx, columns[i].data);
+  }
+}
+
 static JSValue js_c_module_call(
   JSContext *ctx,
   JSValueConst this_val,
@@ -371,22 +481,32 @@ static JSValue js_c_module_call(
 
   PnpArg stack_args[16];
   JSValue stack_abs[16];
+  ColumnParts stack_columns[16];
   PnpArg *args = stack_args;
   JSValue *kept_abs = stack_abs;
+  ColumnParts *columns = stack_columns;
   bool heap_alloc = false;
 
   if (desc->param_count > 16) {
     args = calloc(desc->param_count, sizeof(*args));
     kept_abs = malloc(desc->param_count * sizeof(*kept_abs));
-    if (!args || !kept_abs) {
+    columns = malloc(desc->param_count * sizeof(*columns));
+    if (!args || !kept_abs || !columns) {
       free(args);
       free(kept_abs);
+      free(columns);
       return JS_ThrowOutOfMemory(ctx);
     }
     heap_alloc = true;
   }
 
   size_t kept_count = 0;
+  uint32_t read_count = 0;
+  for (; read_count < desc->param_count; read_count++) {
+    if (!is_column_kind(desc->param_types[read_count])) continue;
+    if (!read_column(ctx, argv[read_count], read_count, &columns[read_count])) goto fail;
+  }
+
   for (uint32_t i = 0; i < desc->param_count; i++) {
     uint8_t kind = desc->param_types[i];
     switch (kind) {
@@ -514,6 +634,15 @@ static JSValue js_c_module_call(
         kept_abs[kept_count++] = ab;
         break;
       }
+      case PNP_TYPE_F32_COLUMN:
+      case PNP_TYPE_F64_COLUMN:
+      case PNP_TYPE_I32_COLUMN:
+      case PNP_TYPE_U32_COLUMN: {
+        JSValue ab = JS_UNDEFINED;
+        if (!extract_column(ctx, &columns[i], kind, i, &ab, &args[i].column)) goto fail;
+        kept_abs[kept_count++] = ab;
+        break;
+      }
       default:
         JS_ThrowTypeError(ctx, "Unsupported C module parameter type %u at index %u", (unsigned)kind, i);
         goto fail;
@@ -527,9 +656,11 @@ static JSValue js_c_module_call(
   for (size_t k = 0; k < kept_count; k++) {
     JS_FreeValue(ctx, kept_abs[k]);
   }
+  free_column_data(ctx, desc, columns, read_count);
   if (heap_alloc) {
     free(args);
     free(kept_abs);
+    free(columns);
   }
 
   switch (desc->return_type) {
@@ -552,9 +683,11 @@ fail:
   for (size_t k = 0; k < kept_count; k++) {
     JS_FreeValue(ctx, kept_abs[k]);
   }
+  free_column_data(ctx, desc, columns, read_count);
   if (heap_alloc) {
     free(args);
     free(kept_abs);
+    free(columns);
   }
   return JS_EXCEPTION;
 }
@@ -626,4 +759,17 @@ void install_c_modules_bindings(JSContext *ctx, JSValue host_obj) {
   JS_SetPropertyStr(ctx, c_modules_obj, "has", JS_NewCFunction(ctx, js_c_modules_has, "has", 2));
   JS_SetPropertyStr(ctx, c_modules_obj, "list", JS_NewCFunction(ctx, js_c_modules_list, "list", 0));
   JS_SetPropertyStr(ctx, host_obj, "cModules", c_modules_obj);
+  g_data_atom = JS_NewAtom(ctx, "data");
+  g_offset_atom = JS_NewAtom(ctx, "offset");
+  g_stride_atom = JS_NewAtom(ctx, "stride");
+  g_length_atom = JS_NewAtom(ctx, "length");
+}
+
+/* Atoms belong to the runtime, so they are freed before it rather than on unload. */
+void release_c_modules_bindings(JSContext *ctx) {
+  JS_FreeAtom(ctx, g_data_atom);
+  JS_FreeAtom(ctx, g_offset_atom);
+  JS_FreeAtom(ctx, g_stride_atom);
+  JS_FreeAtom(ctx, g_length_atom);
+  g_data_atom = g_offset_atom = g_stride_atom = g_length_atom = JS_ATOM_NULL;
 }

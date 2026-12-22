@@ -62,6 +62,26 @@ export type ReadonlyTypedArray =
 
 export type ReadonlyColumnStorage = ReadonlyTypedArray | readonly unknown[];
 
+interface ColumnOf<TData> {
+  /** The whole typed array, starting at element 0. */
+  readonly data: TData,
+  /** Element of row 0. */
+  readonly offset: number,
+  /** Elements from one row to the next. */
+  readonly stride: number,
+  /** Number of rows. */
+  readonly length: number
+}
+
+/**
+ * A read-only column that may be interleaved with others, as filter kernels receive it: row `i`
+ * is `data[offset + i * stride]`. It is only valid during the call.
+ */
+export interface Float32Column extends ColumnOf<ReadonlyFloat32Array> {}
+export interface Float64Column extends ColumnOf<ReadonlyFloat64Array> {}
+export interface Int32Column extends ColumnOf<ReadonlyInt32Array> {}
+export interface Uint32Column extends ColumnOf<ReadonlyUint32Array> {}
+
 export type WriteHook = () => void;
 
 export interface CursorRowRef {
