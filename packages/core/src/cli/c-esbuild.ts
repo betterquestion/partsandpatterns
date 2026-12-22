@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { PartialMessage, Plugin } from "esbuild";
 import {
   generateCThunkSource,
@@ -11,6 +10,7 @@ import {
   type CModuleDiagnostic,
   type CThunkModuleEntry
 } from "./c-modules.ts";
+import { getNativeHostPath } from "../native/index.ts";
 
 export interface CompiledCModule extends CThunkModuleEntry {
   readonly filePath: string
@@ -41,9 +41,10 @@ export interface CToolchain {
   readonly platform: NodeJS.Platform
 }
 
-const CLI_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_NATIVE_INCLUDE_DIR = resolve(CLI_DIR, "..", "..", "..", "native", "include");
-const DEFAULT_NATIVE_BUILD_DIR = resolve(CLI_DIR, "..", "..", "..", "native", "build");
+// packages/native in a checkout, native-runtime in an installed package.
+const NATIVE_DIR = resolve(dirname(getNativeHostPath()), "..");
+const DEFAULT_NATIVE_INCLUDE_DIR = join(NATIVE_DIR, "include");
+const DEFAULT_NATIVE_BUILD_DIR = join(NATIVE_DIR, "build");
 
 export function deriveCModuleId(rootDir: string, filePath: string): string {
   const rel = relative(rootDir, filePath).replaceAll("\\", "/");
@@ -294,6 +295,16 @@ function resolveNinjaHostLinkConfig(
   return { linkFlags, linkLibraries };
 }
 
+/** Reads what scripts/pack-linux.ts recorded, since an installed package has no CMake build. */
+function resolvePackagedHostLinkConfig(
+  nativeBuildDir: string
+): { linkFlags: string[], linkLibraries: string[] } | null {
+  const path = join(nativeBuildDir, "link.json");
+  if(!existsSync(path)) return null;
+  const { linkFlags, linkLibraries } = JSON.parse(readFileSync(path, "utf8")) as { linkFlags: string[], linkLibraries: string[] };
+  return { linkFlags, linkLibraries: linkLibraries.map(lib => lib.startsWith("-") ? lib : join(nativeBuildDir, lib)) };
+}
+
 function detectCurlLinkFlag(nativeBuildDir: string): boolean {
   const cachePath = join(nativeBuildDir, "CMakeCache.txt");
   if(!existsSync(cachePath)) return false;
@@ -488,6 +499,7 @@ export function linkStaticHostWithCModules(
 
   const toolchain = detectCxxToolchain(options);
   const { linkFlags, linkLibraries } =
+    resolvePackagedHostLinkConfig(nativeBuildDir) ??
     resolveNinjaHostLinkConfig(nativeBuildDir) ??
     resolveFallbackHostLinkConfig(nativeBuildDir, toolchain.platform);
 
