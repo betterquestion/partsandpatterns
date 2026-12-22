@@ -51,6 +51,7 @@ typedef struct HostState {
   SDL_Window *window;
   PartsAndPatternsCursorMode cursor_mode;
   bool quit_requested;
+  bool count_allocations;
   uint32_t next_req_id;
   PendingFsPromise pending_fs[MAX_PENDING_FS];
   OpenGamepadSlot gamepads[MAX_GAMEPADS];
@@ -96,6 +97,8 @@ void close_all_gamepads(void);
 JSValue poll_sdl_events_to_js(JSContext *ctx);
 void format_sdl_version(char *buf, size_t size);
 void install_host_bindings(JSContext *ctx);
+JSRuntime *create_js_runtime(void);
+void install_allocation_bindings(JSContext *ctx, JSValue host_obj);
 int run_script_mode(const char *code, size_t len, const char *filename);
 int run_exported_game(int argc, char **argv);
 int run_sdl_app_mode(const char *code, size_t len, const char *filename, int width, int height, const char *title, int max_frames, bool vsync, int max_fps);

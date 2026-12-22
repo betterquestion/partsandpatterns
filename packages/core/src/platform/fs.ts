@@ -567,6 +567,8 @@ export interface NativeHostCapabilitiesBinding {
 export interface NativeHostGlobal {
   readonly propagateTransforms?: (position: Float32Array, rotation: Float32Array, scale: Float32Array, global: Float32Array, parents: Float32Array, changed: Uint32Array, ticks: Uint32Array, parentTicks: Uint32Array, last: number, now: number, first: boolean, rows: Uint32Array) => number,
   readonly nowMs?: () => number,
+  /** Writes the cumulative QuickJS allocation count and requested bytes to out[0] and out[1]. Only hosts run with --count-allocations have it. */
+  readonly readAllocations?: (out: Float64Array) => void,
   readonly abiVersion: number,
   readonly jsRuntime: string,
   readonly sdlVersion?: string,

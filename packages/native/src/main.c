@@ -16,7 +16,7 @@ static void print_usage(void) {
   format_sdl_version(sdl_ver, sizeof(sdl_ver));
   printf("partsandpatterns-host %s (ABI v%d, quickjs-ng, SDL %s)\n", PARTS_AND_PATTERNS_HOST_VERSION, PARTS_AND_PATTERNS_ABI_VERSION, sdl_ver);
   printf("Usage: partsandpatterns-host [--version | --abi-version | --info | --eval <code> | --run <file> | --app <file>]\n");
-  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--c-module <lib>] [--frames <n>] [--screenshot <path>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>]\n");
+  printf("Options: [--assets <dir>] [--save-dir <dir>] [--plugin <lib>] [--c-module <lib>] [--frames <n>] [--screenshot <path>] [--width <w>] [--height <h>] [--title <t>] [--no-vsync] [--max-fps <n>] [--count-allocations]\n");
 }
 
 int main(int argc, char **argv) {
@@ -111,6 +111,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[i], "--no-vsync") == 0) {
       vsync = false;
+      continue;
+    }
+    if (strcmp(argv[i], "--count-allocations") == 0) {
+      g_host.count_allocations = true;
       continue;
     }
     if (strcmp(argv[i], "--max-fps") == 0 && i + 1 < argc) {

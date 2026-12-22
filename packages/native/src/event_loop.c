@@ -37,7 +37,7 @@ int run_script_mode(const char *code, size_t len, const char *filename) {
     return 1;
   }
 
-  JSRuntime *rt = JS_NewRuntime();
+  JSRuntime *rt = create_js_runtime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
   if (!rt || !ctx) {
     if (ctx) JS_FreeContext(ctx);
@@ -242,7 +242,7 @@ int run_sdl_app_mode(const char *code, size_t len, const char *filename, int wid
   parts_and_patterns_audio_init();
   parts_and_patterns_font_init();
 
-  JSRuntime *rt = JS_NewRuntime();
+  JSRuntime *rt = create_js_runtime();
   JSContext *ctx = rt ? JS_NewContext(rt) : NULL;
   if (!rt || !ctx) {
     if (ctx) JS_FreeContext(ctx);

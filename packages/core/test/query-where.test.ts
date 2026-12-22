@@ -752,8 +752,9 @@ export function whereTypeTests(world: World): void {
   source.where(({ body }) => lessThan(body.active, 1));
   // @ts-expect-error managed fields cannot be filtered
   source.where(({ body }) => lessThan(body.label, 1));
-  // @ts-expect-error lessThan only reads f32 columns
   source.where(({ body }) => lessThan(body.team, 1));
+  // @ts-expect-error spatial filters only read f32 columns
+  source.where(({ body }) => withinCircle(body.team, body.speed, center, 1));
   // @ts-expect-error views have no chunks()
   weak.chunks();
   // @ts-expect-error views have no chunks()

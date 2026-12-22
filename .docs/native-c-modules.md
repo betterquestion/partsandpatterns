@@ -163,7 +163,15 @@ Every call from JS enters `js_c_module_call` in [js_bindings_c_modules.c](file:/
 
 ## 6. Column Filter Kernels
 
-A *filter kernel* is an exported C function that `where()` can run. `defineFilter` turns it into a filter:
+A *filter kernel* is an exported C function that `where()` can run. `defineFilter` turns it into a filter. Check the [built-in filters](./ecs-and-app.md#built-in-filters) first, which need no C:
+
+| Built-in | For |
+| :--- | :--- |
+| `lessThan`, `atMost`, `greaterThan`, `atLeast`, `equalTo`, `between` | one numeric column of any element type |
+| `withinRect`, `withinCircle` | a point in two `f32` columns |
+| `withinSphere` | a point in three `f32` columns |
+
+For a condition they do not cover, write a kernel:
 
 ```c
 #include <partsandpatterns.h>
