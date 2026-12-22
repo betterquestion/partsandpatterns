@@ -42,6 +42,7 @@ export const Mesh3D = Component.Struct(
 
 - When `world.spawn(Mesh3D({ mesh }))` or `world.add(e, Mesh3D({ mesh }))` runs, any missing required components are inserted automatically with their defaults (recursively, with cycle detection).
 - Explicitly supplied components always override `requires` defaults.
+- `requires` factories and `managed` default factories may change the world. If one despawns the entity that is being given its components, `spawn()` or `add()` throws.
 - For high-level discoverability (IDE autocomplete), subsystems also export **typed bundle helpers** (e.g., `camera3D({ transform, projection, bloom, colorGrading })`) that return plain component tuples.
 
 ### Relations

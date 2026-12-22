@@ -59,7 +59,7 @@ function collectInputs(inputs: readonly Spawnable[], out: Resolution): void {
 
 // Recursively resolves `requires` with cycle detection. The factories run on every call, because
 // what they return may differ each time, so their results are never cached.
-function expandRequires(def: AnyComponentDef, out: Resolution, existing: Archetype): void {
+function expandRequires(def: AnyComponentDef, out: Resolution): void {
   if(out.visited.indexOf(def) !== -1) return;
   if(out.visiting.indexOf(def) !== -1) {
     throw new Error(`Circular component requirement detected involving "${def.name}"`);
@@ -78,15 +78,29 @@ function expandRequires(def: AnyComponentDef, out: Resolution, existing: Archety
     const reqInit = req.__kind === "struct-instance" ? (req.init as Record<string, unknown> | undefined) : undefined;
 
     // Explicit inputs and earlier requirers win over this default.
-    if(out.defs.indexOf(reqDef) === -1 && !existing.has(reqDef.id)) {
+    if(out.defs.indexOf(reqDef) === -1) {
       out.defs.push(reqDef);
       out.inits.push(reqInit);
     }
-    expandRequires(reqDef, out, existing);
+    expandRequires(reqDef, out);
   }
 
   out.visiting.pop();
   out.visited.push(def);
+}
+
+/** Drops the components `requires` brought in that the entity has. The first `explicitCount` stay. */
+function dropPresent(out: Resolution, explicitCount: number, arch: Archetype): void {
+  const { defs, inits } = out;
+  let kept = explicitCount;
+  for(let i = explicitCount; i < defs.length; i++) {
+    if(arch.has(defs[i]!.id)) continue;
+    defs[kept] = defs[i]!;
+    inits[kept] = inits[i];
+    kept++;
+  }
+  defs.length = kept;
+  inits.length = kept;
 }
 
 // Insertion sort, since inputs tend to arrive nearly in order.
@@ -273,8 +287,11 @@ export class World {
     try {
       this.addInputs(entity, inputs);
     } catch (err) {
-      if(this.entityArchetypes[idx] === undefined) this.placeEntity(entity, this.emptyArchetype);
-      this.despawn(entity);
+      // User code may have despawned it already, and its index may belong to another entity.
+      if(this.alive(entity)) {
+        if(this.entityArchetypes[idx] === undefined) this.placeEntity(entity, this.emptyArchetype);
+        this.despawn(entity);
+      }
       throw err;
     }
   }
@@ -301,9 +318,12 @@ export class World {
 
   // An entity being spawned has no row yet. It gets one in the empty archetype only if user code
   // can run before its components are known, and otherwise goes straight to where it belongs.
+  //
+  // `requires` and `managed` default factories may change the world. Where the entity is stored has
+  // to be looked up again after each of them.
   private addInputs(entity: Entity, inputs: readonly Spawnable[]): void {
     const idx = entityIndex(entity);
-    const oldArch = this.entityArchetypes[idx] ?? this.emptyArchetype;
+    let oldArch = this.entityArchetypes[idx] ?? this.emptyArchetype;
     let oldRow = this.entityRows[idx]!; // -1 without a row
 
     const depth = this.resolutionDepth++;
@@ -312,12 +332,20 @@ export class World {
     try {
       collectInputs(inputs, resolution);
       const explicitCount = defs.length;
+      let expanded = false;
       for(let i = 0; i < explicitCount; i++) {
         const def = defs[i]!;
         if(def.requires.length > 0) {
           if(oldRow < 0) oldRow = this.placeEntity(entity, oldArch);
-          expandRequires(def, resolution, oldArch);
+          expandRequires(def, resolution);
+          expanded = true;
         }
+      }
+      if(expanded) {
+        this.assertSurvived(entity);
+        oldArch = this.entityArchetypes[idx]!;
+        oldRow = this.entityRows[idx]!;
+        if(oldArch !== this.emptyArchetype) dropPresent(resolution, explicitCount, oldArch);
       }
 
       const ids = this.transitionIds;
@@ -346,10 +374,18 @@ export class World {
         targetRow = this.placeEntity(entity, oldArch);
       }
 
+      let relocated = false;
       for(let i = 0; i < defs.length; i++) {
         const def = defs[i]!;
+        if(relocated && !targetArch.has(def.id)) continue; // removed by a factory
         if(def.__kind === "struct") {
           targetArch.writeComponent(def, targetRow, inits[i], this._changeTick);
+          if(def.managedFieldNames.length > 0) {
+            this.writeManagedDefaults(entity, def, inits[i]);
+            targetArch = this.entityArchetypes[idx]!;
+            targetRow = this.entityRows[idx]!;
+            relocated = true;
+          }
         } else {
           targetArch.markChanged(def.id, targetRow, this._changeTick);
         }
@@ -368,6 +404,26 @@ export class World {
       if(resolution.visiting.length > 0) resolution.visiting.length = 0;
       if(resolution.visited.length > 0) resolution.visited.length = 0;
       this.resolutionDepth = depth;
+    }
+  }
+
+  private assertSurvived(entity: Entity): void {
+    if(!this.alive(entity)) {
+      throw new Error(`Entity ${entity} was despawned while components were being added to it`);
+    }
+  }
+
+  /** Makes the defaults that `Archetype.writeComponent()` left out. */
+  private writeManagedDefaults(entity: Entity, def: StructComponentDef, init: Record<string, unknown> | undefined): void {
+    const idx = entityIndex(entity);
+    for(let i = 0; i < def.managedFieldNames.length; i++) {
+      const fieldName = def.managedFieldNames[i]!;
+      if(init && init[fieldName] !== undefined) continue;
+      const value = (def.schema[fieldName]!.defaultValue as () => unknown)();
+      this.assertSurvived(entity);
+      const cols = this.entityArchetypes[idx]!.columns.get(def.id);
+      if(!cols) return; // removed by the factory
+      (cols[fieldName] as unknown[])[this.entityRows[idx]!] = value;
     }
   }
 
