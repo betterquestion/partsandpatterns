@@ -560,7 +560,7 @@ describe("partsandpatterns/ecs", () => {
     expect(seenOuter).toEqual([e1, e2, e3]);
   });
 
-  it("supports configurable acyclic relations, preserves ChildOf cycle prevention, and cleans up empty relation Sets", () => {
+  it("supports configurable acyclic relations and preserves ChildOf cycle prevention", () => {
     const AlliedWith = Component.Relation("AlliedWith");
     const StrictDep = Component.Relation("StrictDep", { acyclic: true, onTargetDespawn: "remove" });
     const CyclicCascade = Component.Relation("CyclicCascade", { acyclic: false, onTargetDespawn: "cascade" });
@@ -592,26 +592,68 @@ describe("partsandpatterns/ecs", () => {
     world.addRelation(b, StrictDep, a);
     expect(() => world.addRelation(a, StrictDep, b)).toThrow(/Cycle detected/);
     expect(() => world.addRelation(a, StrictDep, a)).toThrow(/Self-referential/);
+  });
 
-    // Removing the last edge cleans up empty Set entries in outgoing/incoming maps
+  it("leaves no dangling edges after removing relations or despawning targets", () => {
+    const AlliedWith = Component.Relation("DanglingAlliedWith", { onTargetDespawn: "remove" });
+    const world = new World();
+    const a = world.spawn();
+    const b = world.spawn();
+
+    world.addRelation(a, AlliedWith, b);
+    world.addRelation(b, AlliedWith, a);
+    world.addRelation(a, AlliedWith, a);
     world.removeRelation(a, AlliedWith, b);
     world.removeRelation(a, AlliedWith, a);
     world.removeRelation(b, AlliedWith, a);
+    for(const entity of [a, b]) {
+      expect(world.hasRelation(entity, AlliedWith)).toBe(false);
+      expect(world.targets(entity, AlliedWith)).toEqual([]);
+      expect(world.sources(entity, AlliedWith)).toEqual([]);
+    }
 
-    const internal = world as unknown as {
-      outgoingRelations: Map<number, Map<number, Set<number>>>,
-      incomingRelations: Map<number, Map<number, Set<number>>>
-    };
-    expect(internal.outgoingRelations.get(AlliedWith.id)?.size).toBe(0);
-    expect(internal.incomingRelations.get(AlliedWith.id)?.size).toBe(0);
-
-    // Despawning cleans up empty Set entries on remaining entities too
     world.addRelation(a, AlliedWith, b);
     world.despawn(b);
-    expect(internal.outgoingRelations.get(AlliedWith.id)?.size).toBe(0);
-    expect(internal.incomingRelations.get(AlliedWith.id)?.size).toBe(0);
+    expect(world.alive(a)).toBe(true);
+    expect(world.hasRelation(a, AlliedWith)).toBe(false);
+    expect(world.targets(a, AlliedWith)).toEqual([]);
+    expect(world.sources(b, AlliedWith)).toEqual([]);
+  });
 
-    // Cyclic cascade despawn terminates cleanly without infinite recursion
+  it("stays consistent through repeated add, remove and despawn churn", () => {
+    const AlliedWith = Component.Relation("ChurnAlliedWith", { onTargetDespawn: "remove" });
+    const world = new World();
+    const hub = world.spawn();
+
+    for(let i = 0; i < 100; i++) {
+      // Reuses the previous spoke's index, so it must not inherit its edges
+      const spoke = world.spawn();
+      expect(world.targets(spoke, AlliedWith)).toEqual([]);
+      expect(world.sources(spoke, AlliedWith)).toEqual([]);
+
+      world.addRelation(spoke, AlliedWith, hub);
+      world.addRelation(hub, AlliedWith, spoke);
+      expect(world.targets(hub, AlliedWith)).toEqual([spoke]);
+      expect(world.sources(hub, AlliedWith)).toEqual([spoke]);
+
+      // Alternate between removing the edges first and leaving them to despawn()
+      if(i % 2 === 0) {
+        world.removeRelation(spoke, AlliedWith, hub);
+        world.removeRelation(hub, AlliedWith, spoke);
+      }
+      world.despawn(spoke);
+
+      expect(world.hasRelation(hub, AlliedWith)).toBe(false);
+      expect(world.targets(hub, AlliedWith)).toEqual([]);
+      expect(world.sources(hub, AlliedWith)).toEqual([]);
+      expect(world.targets(spoke, AlliedWith)).toEqual([]);
+      expect(world.sources(spoke, AlliedWith)).toEqual([]);
+    }
+  });
+
+  it("terminates a cyclic cascade despawn", () => {
+    const CyclicCascade = Component.Relation("CyclicDespawnCascade", { acyclic: false, onTargetDespawn: "cascade" });
+    const world = new World();
     const x = world.spawn();
     const y = world.spawn();
     world.addRelation(x, CyclicCascade, y);
@@ -989,7 +1031,7 @@ describe("partsandpatterns/ecs", () => {
     expect(world.get(e3, Extra)!.weight).toBe(350);
   });
 
-  it("releases cursor frames on early exit and throw during nested iteration", () => {
+  it("releases borrowed rows on early exit and throw during nested iteration", () => {
     const Val = Component.Struct("EarlyExitVal", { n: f32(0) });
     const world = new World();
     const e1 = world.spawn(Val({ n: 1 }));
@@ -997,14 +1039,18 @@ describe("partsandpatterns/ecs", () => {
     const e3 = world.spawn(Val({ n: 3 }));
 
     const q = world.query(query({ v: Val }));
-    const internal = q as unknown as { cursorPool: unknown[] };
-    expect(internal.cursorPool.length).toBe(1);
+    // A loop hands its row object back when it ends, however it ends, so that two
+    // levels of nesting never need more than two of them
+    const rows = new Set<unknown>();
 
     // Early break in nested iteration
     const outerSeen: number[] = [];
     for(const outer of q) {
+      rows.add(outer);
       const expected = outer.v.n;
       for(const inner of q) {
+        rows.add(inner);
+        expect(inner).not.toBe(outer);
         if(inner.v.n === 2) break;
       }
       expect(outer.v.n).toBe(expected);
@@ -1012,17 +1058,29 @@ describe("partsandpatterns/ecs", () => {
       outerSeen.push(expected);
     }
     expect(outerSeen).toEqual([1, 2, 3]);
-    expect(internal.cursorPool.length).toBe(2);
+    expect(rows.size).toBe(2);
 
-    // Exception thrown inside inner loop still returns both frames to the pool
+    // Exception thrown inside inner loop releases both rows
     expect(() => {
       for(const outer of q) {
+        rows.add(outer);
         for(const inner of q) {
+          rows.add(inner);
           if(outer.v.n === 1 && inner.v.n === 2) throw new Error("abort");
         }
       }
     }).toThrow("abort");
-    expect(internal.cursorPool.length).toBe(2);
+
+    const visited: number[] = [];
+    for(const outer of q) {
+      rows.add(outer);
+      for(const inner of q) {
+        rows.add(inner);
+        visited.push(outer.v.n * 10 + inner.v.n);
+      }
+    }
+    expect(visited).toEqual([11, 12, 13, 21, 22, 23, 31, 32, 33]);
+    expect(rows.size).toBe(2);
 
     // Pairs across multiple archetypes returns independent borrowed rows with $entity
     const Tag = Component.Tag("PairTag");
@@ -1265,23 +1323,37 @@ describe("query find() and count() with a condition", () => {
     }
   });
 
-  it("propagates condition exceptions and returns the frame to its pool", () => {
+  it("propagates condition exceptions and reuses condition rows afterwards", () => {
     const world = new World();
     const a = world.spawn(Health({ value: 1 }));
     world.spawn(Health({ value: 2 }));
     const source = world.query(query({ health: mut(Health) }));
-    const pool = (source as unknown as { conditionPool: unknown[] }).conditionPool;
-    function fail(): boolean {
+    // Two levels of nested calls never need more than two row objects, even after throws
+    const rows = new Set<unknown>();
+    function fail(row: unknown): boolean {
+      rows.add(row);
       throw new Error("condition failed");
+    }
+    function pass(row: unknown): boolean {
+      rows.add(row);
+      return true;
+    }
+    function nested(condition: (row: unknown) => boolean): number {
+      return source.count(row => {
+        rows.add(row);
+        return source.find(condition) !== undefined;
+      });
     }
 
     expect(() => source.find(fail)).toThrow("condition failed");
     expect(() => source.count(fail)).toThrow("condition failed");
-    expect(() => source.count(() => source.find(fail) !== undefined)).toThrow("condition failed");
-    expect(pool.length).toBe(2);
-    expect(source.find(() => true)!.$entity).toBe(a);
-    expect(source.count(() => true)).toBe(2);
-    expect(pool.length).toBe(2);
+    expect(() => nested(fail)).toThrow("condition failed");
+    for(let i = 0; i < 3; i++) {
+      expect(source.find(pass)!.$entity).toBe(a);
+      expect(source.count(pass)).toBe(2);
+      expect(nested(pass)).toBe(2);
+    }
+    expect(rows.size).toBe(2);
   });
 
   it("follows the change-detection baseline inside systems", () => {

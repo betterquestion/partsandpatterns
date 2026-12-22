@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkBoundaries } from "./check-boundaries.ts";
+import { checkBoundaries, checkRepoHygiene } from "./check-boundaries.ts";
 
 const tempDirs: string[] = [];
 
@@ -97,6 +97,103 @@ describe("scripts/check-boundaries", () => {
       "packages/core/src/math/index.ts: forbidden host-only import \"node:fs\" in runtime module \"math\"",
       "packages/core/src/math/index.ts: forbidden host-only import \"@partsandpatterns/native\" in runtime module \"math\"",
       "packages/core/src/math/index.ts: module \"math\" cannot import from \"app\" (allowed: [])"
+    ]);
+  });
+
+  it("forbids core tests from importing examples or sibling packages", () => {
+    const dir = createFixture({
+      "packages/core/test/nested/bad.test.ts": [
+        "import game from \"../../../../examples/basic/src/main.ts\";",
+        "import { dim } from \"../../../physics-2d/src/index.ts\";",
+        "export async function lazy() { return import(\"../../../upscaling/src/index.ts\"); }",
+        "import host from \"@partsandpatterns/native\";"
+      ].join("\n") + "\n"
+    });
+
+    expect(checkBoundaries(dir).violations).toEqual([
+      "../../../../examples/basic/src/main.ts",
+      "../../../physics-2d/src/index.ts",
+      "../../../upscaling/src/index.ts",
+      "@partsandpatterns/native"
+    ].map(spec => `packages/core/test/nested/bad.test.ts: core tests cannot import "${spec}" from examples/ or a sibling package`));
+  });
+
+  it("allows core tests to import core sources, fixtures, and third-party modules", () => {
+    const dir = createFixture({
+      "packages/core/test/fixtures/scene/src/main.ts": "import { createGame } from \"../../../../src/app/index.ts\";\n",
+      "packages/core/test/ok.test.ts": [
+        "import { it } from \"bun:test\";",
+        "import { createGame } from \"partsandpatterns/app\";",
+        "import scene from \"./fixtures/scene/src/main.ts\";",
+        "const source = \"import game from '../../../examples/basic/src/main.ts';\";"
+      ].join("\n") + "\n"
+    });
+
+    expect(checkBoundaries(dir).violations).toEqual([]);
+  });
+});
+
+describe("scripts/check-boundaries repository hygiene", () => {
+  const license = "MIT License\n\nCopyright (c) 2026 betterquestion\n";
+  const mit = JSON.stringify({ license: "MIT" });
+  const scripts = {
+    start: "bun partsandpatterns",
+    build: "bun partsandpatterns build",
+    clean: "bun -e \"rmSync('dist', { recursive: true, force: true })\""
+  };
+
+  it("passes with a MIT license, MIT manifests, and standard example scripts", () => {
+    const dir = createFixture({
+      LICENSE: license,
+      "package.json": mit,
+      "packages/core/package.json": mit,
+      "packages/physics-shared/src/index.ts": "export {};\n",
+      "examples/basic/package.json": JSON.stringify({ scripts }),
+      "examples/test/examples.test.ts": "export {};\n"
+    });
+
+    expect(checkRepoHygiene(dir)).toEqual([]);
+  });
+
+  it("fails when the root LICENSE is missing", () => {
+    const dir = createFixture({ "package.json": mit });
+
+    expect(checkRepoHygiene(dir)).toEqual(["LICENSE: missing root license file"]);
+  });
+
+  it("fails when the root LICENSE text or a workspace license field is wrong", () => {
+    const dir = createFixture({
+      LICENSE: "Apache License\n",
+      "package.json": mit,
+      "packages/core/package.json": JSON.stringify({ license: "ISC" }),
+      "packages/native/package.json": "{}"
+    });
+
+    expect(checkRepoHygiene(dir)).toEqual([
+      "LICENSE: missing \"MIT License\"",
+      "LICENSE: missing \"Copyright (c) 2026 betterquestion\"",
+      "packages/core/package.json: \"license\" must be \"MIT\"",
+      "packages/native/package.json: \"license\" must be \"MIT\""
+    ]);
+  });
+
+  it("fails when an example is missing its manifest or standard scripts", () => {
+    const dir = createFixture(
+      {
+        LICENSE: license,
+        "examples/basic/package.json": JSON.stringify({ scripts: { ...scripts, start: "bun run main.ts", clean: "true" } }),
+        "examples/bare/package.json": "{}"
+      },
+      ["examples/empty"]
+    );
+
+    expect(checkRepoHygiene(dir)).toEqual([
+      "examples/bare/package.json: script \"start\" must be \"bun partsandpatterns\"",
+      "examples/bare/package.json: script \"build\" must be \"bun partsandpatterns build\"",
+      "examples/bare/package.json: script \"clean\" must remove dist with rmSync('dist', ...)",
+      "examples/basic/package.json: script \"start\" must be \"bun partsandpatterns\"",
+      "examples/basic/package.json: script \"clean\" must remove dist with rmSync('dist', ...)",
+      "examples/empty/package.json: missing example package.json"
     ]);
   });
 });

@@ -14,7 +14,7 @@ test("installed games launch without tooling, read packed assets, isolate saves 
   const install = join(dir, "installed game");
   const cli = resolve(import.meta.dir, "../src/cli/index.ts");
   const app = resolve(import.meta.dir, "../src/app/index.ts");
-  const plugin = resolveNativePluginPath(resolve(import.meta.dir, "../../../examples/platformer-2d"), "@partsandpatterns/physics-2d");
+  const plugin = resolveNativePluginPath(resolve(import.meta.dir, "../../physics-2d"), "@partsandpatterns/physics-2d");
   const exe = process.platform === "win32" ? "Probe.exe" : "Probe";
   function build() {
     return spawnSync(process.execPath, [cli, "build", "--summary"], { cwd: project, encoding: "utf8" });

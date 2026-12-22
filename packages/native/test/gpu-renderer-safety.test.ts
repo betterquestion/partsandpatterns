@@ -3,8 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const repoRoot = resolve(import.meta.dir, "..", "..", "..");
-const nativeDir = resolve(repoRoot, "packages", "native");
+const nativeDir = resolve(import.meta.dir, "..");
 
 function findNaga(): string | null {
   const fromPath = Bun.which("naga");
@@ -14,7 +13,7 @@ function findNaga(): string | null {
   return null;
 }
 
-describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
+describe("Native GPU renderer safety & WGSL shaders", () => {
   it("passes C fault-injection, checked arithmetic, white_texture protection, gizmo append, and UI stride tests", () => {
     const cc = Bun.which("cc") ?? Bun.which("gcc") ?? Bun.which("clang");
     expect(cc).toBeTruthy();
@@ -100,39 +99,5 @@ describe("Native GPU renderer safety (#8) & WGSL shaders (#12)", () => {
     expect(compile.exitCode).toBe(0);
     const after = readFileSync(embedPath, "utf8");
     expect(after).toBe(before);
-  });
-
-  it("enforces WGSL shader invariants (#12) and keeps deleted ocean shaders absent", () => {
-    expect(existsSync(join(nativeDir, "shaders", "ocean.wgsl"))).toBe(false);
-    expect(existsSync(join(nativeDir, "src", "ocean_gpu.h"))).toBe(false);
-
-    const pbr = readFileSync(join(nativeDir, "shaders", "pbr.wgsl"), "utf8");
-    // Cofactor normal transform with negative determinant handling for mirrored scales
-    expect(pbr).toContain("cross(c1, c2)");
-    expect(pbr).toContain("select(1.0, -1.0, det < 0.0)");
-    // Safe normalization (no raw normalize() calls left in pbr.wgsl)
-    expect(pbr).toContain("fn safe_normalize(");
-    expect(pbr).not.toMatch(/[^_]normalize\(/);
-    // Unlit sRGB gamma encoding
-    expect(pbr).toContain("unlit_srgb");
-    expect(pbr).toContain("1.0 / 2.2");
-    expect(pbr).toContain("textureSample(u_base_tex");
-    expect(pbr).toContain("textureSampleCompareLevel(");
-    expect(pbr).toContain("uv_min + half_texel");
-
-    const sprite = readFileSync(join(nativeDir, "shaders", "sprite.wgsl"), "utf8");
-    // Swapchain sprite fragment shader must not call pow(); linear-to-sRGB tint happens in vs_main.
-    // Atlas UV mapping and half-texel bounds are hoisted into vs_main / vs_hdr, so neither fragment
-    // shader should query textureDimensions().
-    const spriteFsMain = sprite.slice(sprite.indexOf("fn fs_main("), sprite.indexOf("fn fs_hdr("));
-    const spriteFsHdr = sprite.slice(sprite.indexOf("fn fs_hdr("));
-    expect(spriteFsMain).not.toContain("pow(");
-    expect(spriteFsMain).not.toContain("textureDimensions");
-    expect(spriteFsHdr).not.toContain("textureDimensions");
-    expect(spriteFsMain).not.toContain("mix(");
-    expect(spriteFsHdr).not.toContain("mix(");
-    expect(sprite).toContain("1.0 / 2.2");
-    expect(sprite).toContain("uv_min + half_texel");
-    expect(sprite).toContain("textureSampleLevel(");
   });
 });

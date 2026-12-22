@@ -10,6 +10,7 @@ import {
   Events,
   EventReader,
   fiber,
+  type FiberHandle,
   fiberSlot,
   First,
   FixedUpdate,
@@ -839,49 +840,50 @@ describe("partsandpatterns/app", () => {
     expect(nestedInnerCleaned).toBe(true);
   });
 
-  it("prunes settled AbortControllers and finished child FiberHandles from FiberScope", async () => {
+  it("leaves settled awaits and finished child fibers alone when the parent is cancelled", async () => {
     const game = createGame({ mode: "test", fixedDt: 0.05 }).start();
     const sharedSlot = fiberSlot({ onConflict: "ignore" });
 
-    let scopeRef: { abortControllers: Set<AbortController>, children: Set<unknown> } | null = null;
+    const signals: AbortSignal[] = [];
+    const children: FiberHandle[] = [];
     let awaitIterations = 0;
     let rejectedAwaits = 0;
-    let forkIterations = 0;
+    let childExits = 0;
 
-    const loopFiber = fiber(function* (ctx) {
-      scopeRef = (ctx as unknown as { scope: { abortControllers: Set<AbortController>, children: Set<unknown> } }).scope;
+    function settled<T>(promise: Promise<T>): (signal: AbortSignal) => Promise<T> {
+      return signal => {
+        signals.push(signal);
+        return promise;
+      };
+    }
+
+    const child = fiber(function* (ctx) {
+      ctx.onExit(() => { childExits++; });
+      yield* ctx.await(settled(Promise.resolve()));
+    }, "child");
+
+    const handle = game.fibers.spawn(fiber(function* (ctx) {
       for(let i = 0; i < 5; i++) {
-        yield* ctx.await(_signal => Promise.resolve(i));
+        yield* ctx.await(settled(Promise.resolve(i)));
         awaitIterations++;
       }
       for(let i = 0; i < 3; i++) {
         try {
-          yield* ctx.await(_signal => Promise.reject(new Error(`reject-${i}`)));
+          yield* ctx.await(settled(Promise.reject(new Error(`reject-${i}`))));
         } catch {
           rejectedAwaits++;
         }
       }
       for(let i = 0; i < 5; i++) {
-        // oxlint-disable-next-line require-yield
-        ctx.fork(fiber(function* () {
-          forkIterations++;
-        }, `child-${i}`));
+        children.push(ctx.fork(child));
         yield* ctx.nextFrame();
       }
-      // Slot with onConflict:"ignore" returns an alias handle; both handles must be pruned on completion
-      ctx.fork(fiber(function* (childCtx) {
-        yield* childCtx.nextFrame();
-      }, "slot-primary"), { slot: sharedSlot });
-      ctx.fork(fiber(function* (childCtx) {
-        yield* childCtx.nextFrame();
-      }, "slot-ignored"), { slot: sharedSlot });
-      yield* ctx.nextFrame();
-      yield* ctx.nextFrame();
-      // Keep parent alive so scope has not been closed yet
+      // With onConflict:"ignore", the second fork returns an alias of the first
+      children.push(ctx.fork(child, { slot: sharedSlot }));
+      children.push(ctx.fork(child, { slot: sharedSlot }));
       yield* ctx.wait(10);
-    }, "long-loop");
+    }, "long-loop"), { schedule: Update });
 
-    const handle = game.fibers.spawn(loopFiber, { schedule: Update });
     for(let i = 0; i < 30; i++) {
       game.frame(0.016);
       await Promise.resolve();
@@ -889,13 +891,58 @@ describe("partsandpatterns/app", () => {
 
     expect(awaitIterations).toBe(5);
     expect(rejectedAwaits).toBe(3);
-    expect(forkIterations).toBe(5);
+    expect(children.map(c => c.done)).toEqual(Array(7).fill(true));
+    expect(childExits).toBe(6);
     expect(handle.done).toBe(false);
-    expect(scopeRef).not.toBeNull();
-    expect(scopeRef!.abortControllers.size).toBe(0);
-    expect(scopeRef!.children.size).toBe(0);
 
     handle.cancel();
+
+    expect(signals.length).toBe(14);
+    expect(signals.some(signal => signal.aborted)).toBe(false);
+    expect(children.some(c => c.cancelled)).toBe(false);
+    expect(childExits).toBe(6);
+  });
+
+  it("aborts in-flight awaits and cancels running child fibers when the parent is cancelled", async () => {
+    const game = createGame({ mode: "test", fixedDt: 0.05 }).start();
+
+    const signals = new Map<string, AbortSignal>();
+    let child: FiberHandle | undefined;
+
+    function pending(name: string): (signal: AbortSignal) => Promise<void> {
+      return signal => {
+        signals.set(name, signal);
+        return new Promise(() => {});
+      };
+    }
+
+    const handle = game.fibers.spawn(fiber(function* (ctx) {
+      child = ctx.fork(fiber(function* (childCtx) {
+        yield* childCtx.await(pending("child"));
+      }, "running-child"));
+      yield* ctx.all(
+        ctx.await(signal => {
+          signals.set("settled", signal);
+          return Promise.resolve();
+        }),
+        ctx.await(pending("parent"))
+      );
+    }, "waiting-parent"), { schedule: Update });
+
+    for(let i = 0; i < 3; i++) {
+      game.frame(0.016);
+      await Promise.resolve();
+    }
+    expect([...signals.keys()].sort()).toEqual(["child", "parent", "settled"]);
+    expect([...signals.values()].some(signal => signal.aborted)).toBe(false);
+    expect(child!.done).toBe(false);
+
+    handle.cancel();
+
+    expect(signals.get("parent")!.aborted).toBe(true);
+    expect(signals.get("child")!.aborted).toBe(true);
+    expect(signals.get("settled")!.aborted).toBe(false);
+    expect(child!.cancelled).toBe(true);
   });
 
   it("routes despawn cancellation errors to onError without aborting remaining fibers in step()", () => {

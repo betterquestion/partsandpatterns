@@ -32,6 +32,11 @@ const PACKAGE_SOURCE_DIRS = [
   "packages/upscaling/src"
 ] as const;
 
+const EXAMPLE_SCRIPTS = {
+  start: "bun partsandpatterns",
+  build: "bun partsandpatterns build"
+} as const;
+
 const BUN_SHEBANG_RE = /^#!\/usr\/bin\/env\s+bun\b/;
 
 function walkTsFiles(dir: string, out: string[] = []): string[] {
@@ -343,6 +348,72 @@ export function collectModuleSpecifiers(filePath: string, content: string): stri
   return specifiers;
 }
 
+// packages/core tests may only reach into packages/core; examples and sibling packages have their own suites
+function isForbiddenCoreTestImport(rootDir: string, filePath: string, spec: string): boolean {
+  if(spec.startsWith("@partsandpatterns/")) return true;
+  if(!spec.startsWith(".")) return false;
+  const rel = relative(rootDir, resolve(dirname(filePath), spec)).replaceAll("\\", "/");
+  const [top, pkg] = rel.split("/");
+  return top === "examples" || (top === "packages" && pkg !== "core");
+}
+
+function listSubdirs(dir: string): string[] {
+  if(!existsSync(dir)) return [];
+  return readdirSync(dir).filter(entry => statSync(join(dir, entry)).isDirectory()).sort();
+}
+
+interface PackageManifest {
+  license?: string,
+  scripts?: Record<string, string>
+}
+
+function readManifest(filePath: string): PackageManifest {
+  return JSON.parse(readFileSync(filePath, "utf8")) as PackageManifest;
+}
+
+export function checkRepoHygiene(rootDir = repoRoot): string[] {
+  const violations: string[] = [];
+
+  const licensePath = join(rootDir, "LICENSE");
+  if(!existsSync(licensePath)) {
+    violations.push("LICENSE: missing root license file");
+  } else {
+    const license = readFileSync(licensePath, "utf8");
+    for(const required of ["MIT License", "Copyright (c) 2026 betterquestion"]) {
+      if(!license.includes(required)) violations.push(`LICENSE: missing "${required}"`);
+    }
+  }
+
+  const manifests = [
+    "package.json",
+    ...listSubdirs(join(rootDir, "packages")).map(name => `packages/${name}/package.json`)
+  ];
+  for(const relPath of manifests) {
+    const fullPath = join(rootDir, relPath);
+    if(!existsSync(fullPath)) continue;
+    if(readManifest(fullPath).license !== "MIT") violations.push(`${relPath}: "license" must be "MIT"`);
+  }
+
+  for(const name of listSubdirs(join(rootDir, "examples"))) {
+    if(name === "test") continue; // the examples smoke suite, not an example
+    const relPath = `examples/${name}/package.json`;
+    const fullPath = join(rootDir, relPath);
+    if(!existsSync(fullPath)) {
+      violations.push(`${relPath}: missing example package.json`);
+      continue;
+    }
+    const scripts = readManifest(fullPath).scripts ?? {};
+    for(const [script, command] of Object.entries(EXAMPLE_SCRIPTS)) {
+      if(scripts[script] !== command) violations.push(`${relPath}: script "${script}" must be "${command}"`);
+    }
+    if(!scripts.clean?.includes("rmSync('dist'")) {
+      violations.push(`${relPath}: script "clean" must remove dist with rmSync('dist', ...)`);
+    }
+  }
+
+  return violations;
+}
+
 export function checkBoundaries(rootDir = repoRoot) {
   const coreSrc = join(rootDir, "packages", "core", "src");
   const coreFiles = walkTsFiles(coreSrc);
@@ -401,6 +472,15 @@ export function checkBoundaries(rootDir = repoRoot) {
     }
   }
 
+  for(const file of walkTsFiles(join(rootDir, "packages", "core", "test"))) {
+    const relFile = relative(rootDir, file).replaceAll("\\", "/");
+    for(const spec of collectModuleSpecifiers(file, readFileSync(file, "utf8"))) {
+      if(isForbiddenCoreTestImport(rootDir, file, spec)) {
+        violations.push(`${relFile}: core tests cannot import "${spec}" from examples/ or a sibling package`);
+      }
+    }
+  }
+
   return {
     coreFiles: coreFiles.length,
     packageFiles: packageFiles.length,
@@ -410,9 +490,10 @@ export function checkBoundaries(rootDir = repoRoot) {
 
 if(import.meta.main) {
   const result = checkBoundaries(repoRoot);
-  if(result.violations.length > 0) {
-    console.error("Module boundary violations detected:");
-    for(const v of result.violations) {
+  const violations = [...result.violations, ...checkRepoHygiene(repoRoot)];
+  if(violations.length > 0) {
+    console.error("Module boundary or repository violations detected:");
+    for(const v of violations) {
       console.error(`  - ${v}`);
     }
     process.exit(1);
