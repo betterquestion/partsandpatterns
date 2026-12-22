@@ -815,7 +815,7 @@ hooks.onShutdown = () => {
     }
   });
 
-  it.skipIf(process.platform !== "linux" || !Bun.which("xvfb-run") || !Bun.which("xdotool") || !Bun.which("python3"))(
+  it.skipIf(process.platform !== "linux" || !Bun.which("Xvfb") || !Bun.which("xdotool") || !Bun.which("python3"))(
     "forwards real X11 SDL3 key modifiers, text input, mouse, window resize, focus, and WM_DELETE_WINDOW close events",
     async () => {
       const artifact = resolveNativeHostArtifact();
@@ -898,13 +898,21 @@ hooks.onShutdown = () => {
 
         const driverScript = `
 set -e
+# Xvfb picks a free display and writes its number once it accepts connections. xvfb-run would
+# always sleep for 3 seconds instead.
+mkfifo "${tmp}/display"
+Xvfb -displayfd 3 -screen 0 1280x800x24 3> "${tmp}/display" 2> "${tmp}/xvfb.log" &
+XVFB_PID=$!
+trap 'kill $XVFB_PID 2>/dev/null || true' EXIT
+read -r DISPLAY_NUMBER < "${tmp}/display"
+export DISPLAY=":$DISPLAY_NUMBER"
 export SDL_VIDEODRIVER=x11
 export SDL_AUDIODRIVER=dummy
-"${artifact.path}" --title "pp-x11-test-win" --width 640 --height 480 --max-fps 60 --frames 240 --app "${bundleJs}" > "${outJson}" &
+"${artifact.path}" --title "pp-x11-test-win" --width 640 --height 480 --max-fps 60 --frames 1800 --app "${bundleJs}" > "${outJson}" &
 APP_PID=$!
 
 WIN_ID=""
-for i in $(seq 1 60); do
+for i in $(seq 1 200); do
   WIN_ID=$(xdotool search --name "pp-x11-test-win" 2>/dev/null | head -n 1 || true)
   if [ -n "$WIN_ID" ]; then break; fi
   sleep 0.05
@@ -924,7 +932,7 @@ xdotool click 4
 xdotool keydown Shift_L
 # The window may appear before the first rendered frame. Hold Shift until
 # the application has sampled it, including during cold GPU initialization.
-for i in $(seq 1 60); do
+for i in $(seq 1 300); do
   if grep -qx shift-held "${outJson}"; then break; fi
   sleep 0.05
 done
@@ -965,7 +973,7 @@ PYEOF
 wait $APP_PID
 `;
 
-        const proc = Bun.spawnSync(["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "bash", "-c", driverScript], {
+        const proc = Bun.spawnSync(["bash", "-c", driverScript], {
           stdout: "pipe",
           stderr: "pipe"
         });
@@ -999,6 +1007,7 @@ wait $APP_PID
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
-    }
+    },
+    30000
   );
 });
