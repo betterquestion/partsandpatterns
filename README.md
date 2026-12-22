@@ -6,6 +6,8 @@
 
 Install the `.tgz` asset from a [GitHub release](https://github.com/betterquestion/partsandpatterns/releases) with `bun add <asset-url>`. The package includes the native host for Linux x64 and requires a Vulkan driver. For a starting project, copy the `src` directory and config from [the basic example](./examples/basic), then run `bun run partsandpatterns` in your project.
 
+Optional add-ons have their own releases on the same page: [`upscaling`](./packages/upscaling), [`physics-2d`](./packages/physics-2d) and [`physics-3d`](./packages/physics-3d). Each release says which versions of `partsandpatterns` it works with.
+
 ## Specification Index
 
 | Document | Scope |
@@ -154,6 +156,21 @@ Everything outside the native host adapters (`platform/native-host.ts`, `native`
 Games can [import WGSL graphics and compute shaders](./.docs/rendering-and-subsystems.md#wgsl-shader-pipeline) and use them with `CustomMaterial` and `ComputePass`. The Linux x64 release includes Naga, `glslangValidator` and `spirv-cross` for local Vulkan runs. Source checkouts use the same tools from PATH. Direct3D 12 and portable builds also require `dxc`.
 
 To pack a Linux release locally, stage the three executable files as `naga`, `glslangValidator` and `spirv-cross` in `packages/native/build/shader-tools/` alongside their license notices named `<executable>.txt`. The Linux release workflow stages them before `bun run pack:linux`. Exported games do not include these tools.
+
+### Releasing
+
+Core and each add-on have their own version. From an up-to-date `main` with passing CI, release one of them:
+
+```sh
+bun release core patch
+bun release physics-2d 0.2.0-alpha.1
+```
+
+The second argument is `patch`, `minor`, `major` or an exact version. `patch` and `minor` turn `0.1.0-alpha.9` into `0.1.0`. Add `--dry-run` to see what would happen.
+
+The command commits the new version and pushes it with a tag, `v1.2.3` for core and `physics-2d@1.2.3` for an add-on. The tag starts the release workflow, which tests the package together with the published versions of the others before creating its GitHub release.
+
+Add-ons declare the core versions they accept in `peerDependencies`. Releasing an add-on sets this to the current core version and newer compatible ones. If a core release would leave a published add-on behind, the command stops unless you pass `--allow-incompatible`.
 
 Normal builds use the checked-in shader variants after checking the source and output hashes. To change engine WGSL, put Naga 31.0.1, `glslangValidator`, `spirv-cross` and `dxc` on PATH and run `bun packages/native/scripts/compile-shaders.ts --force`. Commit the regenerated header with the source. The GLSL fragment step pairs WGSL textures with samplers and keeps SDL's descriptor sets. Inspect intermediate files in `packages/native/dist/shaders/` if a binding fails. Linux tests exercise Vulkan. Metal and DXIL runtime testing needs the corresponding platform.
 
