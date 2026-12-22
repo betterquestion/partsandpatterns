@@ -928,13 +928,9 @@ export function writeFieldValue(field: FieldDescriptor, col: ColumnStorage, row:
       break;
     }
     case "mat4": {
-      const buf = col as Float32Array;
-      if(value instanceof Mat4) {
-        buf.set(value.data, offset);
-      } else {
-        const def = field.defaultValue as readonly number[];
-        for(let i = 0; i < 16; i++) buf[offset + i] = def[i]!;
-      }
+      // set() copies in native code, far faster than a loop over 16 elements.
+      const source = value instanceof Mat4 ? value.data : (field.defaultValue as readonly number[]);
+      (col as Float32Array).set(source, offset);
       break;
     }
     case "color": {

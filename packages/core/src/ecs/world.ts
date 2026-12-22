@@ -1,9 +1,7 @@
-import { Archetype, archetypeKey } from "./archetype.ts";
+import { Archetype, archetypeKey, type Transition } from "./archetype.ts";
 import {
   createEntityCursorView,
-  flattenSpawnables,
   type AnyComponentDef,
-  type ComponentInput,
   type RelationDef,
   type RelationInstance,
   type Spawnable,
@@ -14,72 +12,92 @@ import { entityGeneration, entityIndex, nextGeneration, packEntity, type Entity 
 import { Query, type QueryDescriptor, type QueryShape } from "./query.ts";
 import type { ResourceToken } from "./resource.ts";
 
-interface NormalizedInput {
-  readonly components: Map<number, { def: AnyComponentDef, init?: Record<string, unknown> }>,
-  readonly relations: RelationInstance[]
+/**
+ * What one add() call resolves its inputs to. Reused between calls: nothing is allocated once it
+ * has grown to the largest call.
+ */
+interface Resolution {
+  /** Components to write: explicit ones in input order, then those `requires` brings in. */
+  readonly defs: AnyComponentDef[],
+  readonly inits: Array<Record<string, unknown> | undefined>, // parallel to defs
+  readonly relations: RelationInstance[],
+  /** `requires` expansion: the chain being expanded, and what is done. */
+  readonly visiting: AnyComponentDef[],
+  readonly visited: AnyComponentDef[]
 }
 
-function normalizeComponentInputs(
-  inputs: readonly ComponentInput[],
-  existingComponentIds?: ReadonlySet<number>
-): NormalizedInput {
-  const components = new Map<number, { def: AnyComponentDef, init?: Record<string, unknown> }>();
-  const relations: RelationInstance[] = [];
-  const explicitIds = new Set<number>();
+// A later duplicate replaces the init and keeps the position.
+function setComponent(out: Resolution, def: AnyComponentDef, init: Record<string, unknown> | undefined): void {
+  const at = out.defs.indexOf(def);
+  if(at === -1) {
+    out.defs.push(def);
+    out.inits.push(init);
+  } else {
+    out.inits[at] = init;
+  }
+}
 
-  // First pass: record explicit inputs so they always override `requires` defaults
-  for(const input of inputs) {
+function collectInputs(inputs: readonly Spawnable[], out: Resolution): void {
+  for(let i = 0; i < inputs.length; i++) {
+    const item = inputs[i]!;
+    if(Array.isArray(item)) {
+      collectInputs(item, out);
+      continue;
+    }
+    const input = item as Exclude<Spawnable, readonly Spawnable[]>;
     if(input.__kind === "relation-instance") {
-      relations.push(input);
+      out.relations.push(input);
     } else if(input.__kind === "struct-instance") {
-      components.set(input.component.id, { def: input.component, init: input.init as Record<string, unknown> | undefined });
-      explicitIds.add(input.component.id);
+      setComponent(out, input.component, input.init as Record<string, unknown> | undefined);
     } else if(input.__kind === "tag-instance") {
-      components.set(input.component.id, { def: input.component });
-      explicitIds.add(input.component.id);
+      setComponent(out, input.component, undefined);
     } else if(input.__kind === "tag") {
-      components.set(input.id, { def: input });
-      explicitIds.add(input.id);
+      setComponent(out, input, undefined);
     }
   }
+}
 
-  // Second pass: recursively resolve `requires` with cycle detection
-  const visiting = new Set<number>();
-  const visited = new Set<number>();
+// Recursively resolves `requires` with cycle detection. The factories run on every call, because
+// what they return may differ each time, so their results are never cached.
+function expandRequires(def: AnyComponentDef, out: Resolution, existing: Archetype): void {
+  if(out.visited.indexOf(def) !== -1) return;
+  if(out.visiting.indexOf(def) !== -1) {
+    throw new Error(`Circular component requirement detected involving "${def.name}"`);
+  }
+  out.visiting.push(def);
 
-  function expandRequires(def: AnyComponentDef): void {
-    if(visited.has(def.id)) return;
-    if(visiting.has(def.id)) {
-      throw new Error(`Circular component requirement detected involving "${def.name}"`);
+  const requires = def.requires;
+  for(let i = 0; i < requires.length; i++) {
+    const req = requires[i]!();
+    if(req.__kind === "relation-instance") {
+      out.relations.push(req);
+      continue;
     }
-    visiting.add(def.id);
+    const reqDef: AnyComponentDef =
+      req.__kind === "struct-instance" || req.__kind === "tag-instance" ? req.component : req;
+    const reqInit = req.__kind === "struct-instance" ? (req.init as Record<string, unknown> | undefined) : undefined;
 
-    for(const factory of def.requires) {
-      const req = factory();
-      if(req.__kind === "relation-instance") {
-        relations.push(req);
-        continue;
-      }
-      const reqDef: AnyComponentDef =
-        req.__kind === "struct-instance" || req.__kind === "tag-instance" ? req.component : req;
-      const reqInit = req.__kind === "struct-instance" ? (req.init as Record<string, unknown> | undefined) : undefined;
-
-      if(!explicitIds.has(reqDef.id) && !components.has(reqDef.id) && !existingComponentIds?.has(reqDef.id)) {
-        components.set(reqDef.id, { def: reqDef, init: reqInit });
-      }
-      expandRequires(reqDef);
+    // Explicit inputs and earlier requirers win over this default.
+    if(out.defs.indexOf(reqDef) === -1 && !existing.has(reqDef.id)) {
+      out.defs.push(reqDef);
+      out.inits.push(reqInit);
     }
-
-    visiting.delete(def.id);
-    visited.add(def.id);
+    expandRequires(reqDef, out, existing);
   }
 
-  const initialEntries = Array.from(components.values());
-  for(const entry of initialEntries) {
-    expandRequires(entry.def);
-  }
+  out.visiting.pop();
+  out.visited.push(def);
+}
 
-  return { components, relations };
+// Insertion sort, since inputs tend to arrive nearly in order.
+function insertSorted(ids: number[], id: number): void {
+  let at = ids.length;
+  ids.push(id);
+  while(at > 0 && ids[at - 1]! > id) {
+    ids[at] = ids[at - 1]!;
+    at--;
+  }
+  ids[at] = id;
 }
 
 export type RelationChangeKind = "add" | "remove";
@@ -97,6 +115,12 @@ export class World {
   private readonly archetypes = new Map<string, Archetype>();
   private readonly emptyArchetype: Archetype;
   private _archetypeVersion = 0;
+
+  // One per level of re-entrancy: a factory or listener may add components while add() runs.
+  private readonly resolutions: Resolution[] = [];
+  private resolutionDepth = 0;
+  // Scratch for one lookup. Emptied before filling, in case a bad input made an earlier call throw.
+  private readonly transitionIds: number[] = [];
 
   private readonly resources = new Map<number, unknown>();
 
@@ -177,6 +201,33 @@ export class World {
     return arch;
   }
 
+  /** Follows the cached path for the ids collected in transitionIds. */
+  private findTransition(root: Transition): Transition {
+    const ids = this.transitionIds;
+    let node = root;
+    for(let i = 0; i < ids.length; i++) node = node.step(ids[i]!);
+    return node;
+  }
+
+  /** Gives the entity a row in `arch`, without taking it out of another one. */
+  private placeEntity(entity: Entity, arch: Archetype): number {
+    const idx = entityIndex(entity);
+    const row = arch.allocateRow(entity, this._changeTick);
+    this.entityArchetypes[idx] = arch;
+    this.entityRows[idx] = row;
+    return row;
+  }
+
+  private moveEntity(entity: Entity, from: Archetype, fromRow: number, to: Archetype): number {
+    const row = this.placeEntity(entity, to);
+    from.copyRowTo(fromRow, to, row);
+    const moved = from.swapRemove(fromRow);
+    if(moved !== null) {
+      this.entityRows[entityIndex(moved)] = fromRow;
+    }
+    return row;
+  }
+
   /** Reserves an entity ID immediately for deferred Commands.spawn() without making it alive or queryable. */
   _reserveEntity(): Entity {
     let index: number;
@@ -215,16 +266,16 @@ export class World {
     const idx = entityIndex(entity);
     this.aliveFlags[idx] = 1;
     this._entityCount++;
-    const row = this.emptyArchetype.allocateRow(entity, this._changeTick);
-    this.entityArchetypes[idx] = this.emptyArchetype;
-    this.entityRows[idx] = row;
-    if(inputs.length > 0) {
-      try {
-        this.add(entity, ...inputs);
-      } catch (err) {
-        this.despawn(entity);
-        throw err;
-      }
+    if(inputs.length === 0) {
+      this.placeEntity(entity, this.emptyArchetype);
+      return;
+    }
+    try {
+      this.addInputs(entity, inputs);
+    } catch (err) {
+      if(this.entityArchetypes[idx] === undefined) this.placeEntity(entity, this.emptyArchetype);
+      this.despawn(entity);
+      throw err;
     }
   }
 
@@ -245,52 +296,78 @@ export class World {
       throw new Error(`Cannot add components to dead entity ${entity}`);
     }
     if(inputs.length === 0) return;
+    this.addInputs(entity, inputs);
+  }
 
-    const flatInputs = flattenSpawnables(inputs);
-    if(flatInputs.length === 0) return;
-
+  // An entity being spawned has no row yet. It gets one in the empty archetype only if user code
+  // can run before its components are known, and otherwise goes straight to where it belongs.
+  private addInputs(entity: Entity, inputs: readonly Spawnable[]): void {
     const idx = entityIndex(entity);
-    const oldArch = this.entityArchetypes[idx]!;
-    const oldRow = this.entityRows[idx]!;
+    const oldArch = this.entityArchetypes[idx] ?? this.emptyArchetype;
+    let oldRow = this.entityRows[idx]!; // -1 without a row
 
-    const { components, relations } = normalizeComponentInputs(flatInputs, oldArch.componentSet);
-
-    if(components.size > 0) {
-      const mergedDefs = new Map<number, AnyComponentDef>(oldArch.components);
-      let archetypeChanged = false;
-      for(const [id, entry] of components) {
-        if(!mergedDefs.has(id)) {
-          mergedDefs.set(id, entry.def);
-          archetypeChanged = true;
+    const depth = this.resolutionDepth++;
+    const resolution = this.resolutions[depth] ??= { defs: [], inits: [], relations: [], visiting: [], visited: [] };
+    const { defs, inits, relations } = resolution;
+    try {
+      collectInputs(inputs, resolution);
+      const explicitCount = defs.length;
+      for(let i = 0; i < explicitCount; i++) {
+        const def = defs[i]!;
+        if(def.requires.length > 0) {
+          if(oldRow < 0) oldRow = this.placeEntity(entity, oldArch);
+          expandRequires(def, resolution, oldArch);
         }
+      }
+
+      const ids = this.transitionIds;
+      ids.length = 0;
+      for(let i = 0; i < defs.length; i++) {
+        const id = defs[i]!.id;
+        if(!oldArch.has(id)) insertSorted(ids, id);
       }
 
       let targetArch = oldArch;
       let targetRow = oldRow;
-
-      if(archetypeChanged) {
-        targetArch = this.getOrCreateArchetype([...mergedDefs.values()]);
-        targetRow = targetArch.allocateRow(entity, this._changeTick);
-        oldArch.copyRowTo(oldRow, targetArch, targetRow);
-        const moved = oldArch.swapRemove(oldRow);
-        if(moved !== null) {
-          this.entityRows[entityIndex(moved)] = oldRow;
-        }
-        this.entityArchetypes[idx] = targetArch;
-        this.entityRows[idx] = targetRow;
-      }
-
-      for(const entry of components.values()) {
-        if(entry.def.__kind === "struct") {
-          targetArch.writeComponent(entry.def, targetRow, entry.init, this._changeTick);
+      if(ids.length > 0) {
+        const transition = this.findTransition(oldArch.added);
+        targetArch = transition.target ??= this.getOrCreateArchetype([
+          ...oldArch.components.values(),
+          ...defs.filter(def => !oldArch.has(def.id))
+        ]);
+        if(oldRow < 0) {
+          targetRow = this.placeEntity(entity, targetArch);
+          // As if it had passed through the empty archetype.
+          this.emptyArchetype.rowRevision += 2;
         } else {
-          targetArch.markChanged(entry.def.id, targetRow, this._changeTick);
+          targetRow = this.moveEntity(entity, oldArch, oldRow, targetArch);
+        }
+      } else if(oldRow < 0) {
+        targetRow = this.placeEntity(entity, oldArch);
+      }
+
+      for(let i = 0; i < defs.length; i++) {
+        const def = defs[i]!;
+        if(def.__kind === "struct") {
+          targetArch.writeComponent(def, targetRow, inits[i], this._changeTick);
+        } else {
+          targetArch.markChanged(def.id, targetRow, this._changeTick);
         }
       }
-    }
 
-    for(const rel of relations) {
-      this.addRelation(entity, rel.relation, rel.target);
+      for(let i = 0; i < relations.length; i++) {
+        const rel = relations[i]!;
+        this.addRelation(entity, rel.relation, rel.target);
+      }
+    } finally {
+      // Emptied, so that no init object outlives the call.
+      defs.length = 0;
+      inits.length = 0;
+      // Rarely used, and truncating costs more than looking.
+      if(relations.length > 0) relations.length = 0;
+      if(resolution.visiting.length > 0) resolution.visiting.length = 0;
+      if(resolution.visited.length > 0) resolution.visited.length = 0;
+      this.resolutionDepth = depth;
     }
   }
 
@@ -300,27 +377,23 @@ export class World {
     const oldArch = this.entityArchetypes[idx]!;
     const oldRow = this.entityRows[idx]!;
 
-    const remainingDefs = new Map<number, AnyComponentDef>(oldArch.components);
-    const removedIds: number[] = [];
-    for(const def of defs) {
-      if(remainingDefs.delete(def.id)) {
-        removedIds.push(def.id);
-      }
+    const ids = this.transitionIds;
+    ids.length = 0;
+    for(let i = 0; i < defs.length; i++) {
+      const def = defs[i]!;
+      if(oldArch.has(def.id) && defs.indexOf(def) === i) insertSorted(ids, def.id);
     }
-    if(removedIds.length === 0) return;
+    if(ids.length === 0) return;
 
-    const newArch = this.getOrCreateArchetype([...remainingDefs.values()]);
-    const newRow = newArch.allocateRow(entity, this._changeTick);
-    oldArch.copyRowTo(oldRow, newArch, newRow);
-    const moved = oldArch.swapRemove(oldRow);
-    if(moved !== null) {
-      this.entityRows[entityIndex(moved)] = oldRow;
-    }
-    this.entityArchetypes[idx] = newArch;
-    this.entityRows[idx] = newRow;
+    const transition = this.findTransition(oldArch.removed);
+    const newArch = transition.target ??= this.getOrCreateArchetype(
+      Array.from(oldArch.components.values()).filter(kept => !defs.some(def => def.id === kept.id))
+    );
+    this.moveEntity(entity, oldArch, oldRow, newArch);
 
-    for(let i = 0; i < removedIds.length; i++) {
-      this.notifyComponentRemove(removedIds[i]!, entity);
+    for(let i = 0; i < defs.length; i++) {
+      const def = defs[i]!;
+      if(oldArch.has(def.id) && defs.indexOf(def) === i) this.notifyComponentRemove(def.id, entity);
     }
   }
 
@@ -369,37 +442,42 @@ export class World {
     if(!this.alive(entity)) return false;
 
     // Collect cascade targets before removing this entity
-    const toCascade: Entity[] = [];
-    for(const [relId, incMap] of this.incomingRelations) {
-      const sources = incMap.get(entity);
-      if(!sources || sources.size === 0) continue;
-      const relDef = this.relationDefs.get(relId)!;
-      const outMap = this.outgoingRelations.get(relId)!;
-      for(const src of sources) {
-        const removed = outMap.get(src)?.delete(entity) ?? false;
-        if(outMap.get(src)?.size === 0) outMap.delete(src);
-        if(relDef.onTargetDespawn === "cascade") {
-          toCascade.push(src);
-        } else if(removed) {
-          this.notifyRelationChange(relId, src, entity, "remove");
+    let toCascade: Entity[] | undefined;
+    // Looked at first, because iterating even an empty map allocates.
+    if(this.incomingRelations.size > 0) {
+      for(const [relId, incMap] of this.incomingRelations) {
+        const sources = incMap.get(entity);
+        if(!sources || sources.size === 0) continue;
+        const relDef = this.relationDefs.get(relId)!;
+        const outMap = this.outgoingRelations.get(relId)!;
+        for(const src of sources) {
+          const removed = outMap.get(src)?.delete(entity) ?? false;
+          if(outMap.get(src)?.size === 0) outMap.delete(src);
+          if(relDef.onTargetDespawn === "cascade") {
+            (toCascade ??= []).push(src);
+          } else if(removed) {
+            this.notifyRelationChange(relId, src, entity, "remove");
+          }
         }
+        incMap.delete(entity);
       }
-      incMap.delete(entity);
     }
 
     // Remove outgoing relations from this entity
-    for(const [relId, outMap] of this.outgoingRelations) {
-      const targets = outMap.get(entity);
-      if(!targets) continue;
-      const incMap = this.incomingRelations.get(relId)!;
-      for(const target of targets) {
-        const incSet = incMap.get(target);
-        if(incSet) {
-          incSet.delete(entity);
-          if(incSet.size === 0) incMap.delete(target);
+    if(this.outgoingRelations.size > 0) {
+      for(const [relId, outMap] of this.outgoingRelations) {
+        const targets = outMap.get(entity);
+        if(!targets) continue;
+        const incMap = this.incomingRelations.get(relId)!;
+        for(const target of targets) {
+          const incSet = incMap.get(target);
+          if(incSet) {
+            incSet.delete(entity);
+            if(incSet.size === 0) incMap.delete(target);
+          }
         }
+        outMap.delete(entity);
       }
-      outMap.delete(entity);
     }
 
     const idx = entityIndex(entity);
@@ -417,8 +495,10 @@ export class World {
     this.freeList.push(idx);
     this._entityCount--;
 
-    for(const child of toCascade) {
-      this.despawn(child);
+    if(toCascade) {
+      for(const child of toCascade) {
+        this.despawn(child);
+      }
     }
 
     return true;
