@@ -35,7 +35,7 @@ for (const chunk of movers.chunks()) {
 
 User `.c` modules include only `<partsandpatterns.h>` ([partsandpatterns.h](file:///home/jack/.t3/projects/tsdl/packages/native/include/partsandpatterns.h)). It depends only on `<stdbool.h>`, `<stddef.h>`, and `<stdint.h>` and is completely independent of QuickJS internals.
 
-The internal ABI header `<partsandpatterns_c_abi.h>` ([partsandpatterns_c_abi.h](file:///home/jack/.t3/projects/tsdl/packages/native/include/partsandpatterns_c_abi.h)) defines `PNP_C_ABI_VERSION`, `PnpValueKind`, `PnpRawView`, `PnpArg`, `PnpThunkFn`, `PnpExportDesc`, and the registry entrypoints used only by generated thunks and the native host.
+The internal ABI header `<partsandpatterns_c_abi.h>` ([partsandpatterns_c_abi.h](file:///home/jack/.t3/projects/tsdl/packages/native/include/partsandpatterns_c_abi.h)) defines `PNP_C_ABI_VERSION`, `PnpValueKind`, `PnpRawView`, `PnpRawColumn`, `PnpArg`, `PnpThunkFn`, `PnpExportDesc`, and the registry entrypoints used only by generated thunks and the native host.
 
 ### `PNP_EXPORT`
 
@@ -62,6 +62,24 @@ Every view struct has the same two-field layout: a typed pointer `data` and a `u
 | `PnpInt64View` | `ReadonlyBigInt64Array` | `PnpMutableInt64View` | `BigInt64Array` | 8 bytes (`int64_t`) |
 | `PnpUint64View` | `ReadonlyBigUint64Array` | `PnpMutableUint64View` | `BigUint64Array` | 8 bytes (`uint64_t`) |
 
+### Column Structs (Read-Only, Strided)
+
+A column is one number per row that may be interleaved with others, such as `y` in `x0, y0, z0, x1, y1, z1`. Every column struct has a `const` pointer `data`, a `uint32_t length` counting **rows** and a `uint32_t stride`, and row `i` is `data[i * stride]`. There are no mutable columns. They exist for [column filter kernels](#6-column-filter-kernels), though any export may take them.
+
+| C Column | TS Type | Element |
+| :--- | :--- | :--- |
+| `PnpFloat32Column` | `Float32Column` | `float` |
+| `PnpFloat64Column` | `Float64Column` | `double` |
+| `PnpInt32Column` | `Int32Column` | `int32_t` |
+| `PnpUint32Column` | `Uint32Column` | `uint32_t` |
+
+From TypeScript a column is an object, `{ data, offset, stride, length }`: the whole typed array, the element of row 0, the elements from one row to the next, and the number of rows. The host adds `offset` to the pointer, so C does not see it.
+
+```ts
+// The y of every row of an interleaved vec3 column
+sum_heights({ data: positions, offset: 1, stride: 3, length: rowCount });
+```
+
 ### Scalar Type Mappings
 
 | C Type | TypeScript Type | Notes |
@@ -83,7 +101,7 @@ The parser in [c-modules.ts](file:///home/jack/.t3/projects/tsdl/packages/core/s
 | `PNP_RAW_POINTER` | `1001` | `float *`, `const float *`, `void *`, `const char *`, `PnpFloat32View *`, pointer returns | Raw pointers hide element count, mutability, alignment, and ownership across the JS/C boundary. Use a typed `Pnp*View` struct instead. |
 | `PNP_ARRAY_PARAM` | `1002` | `float values[]`, `uint8_t buf[16]` | C array parameters decay to raw pointers and discard length information. |
 | `PNP_VARIADIC_PARAM` | `1003` | `...` | Variadic arguments cannot be statically typed, range-checked, or described in a fixed `PnpExportDesc` parameter table. |
-| `PNP_NON_SCALAR_RETURN` | `1004` | Returning any `Pnp*View` | Views borrow JS `ArrayBuffer` storage for a single call; returning a view cannot express ownership or safe lifetime. |
+| `PNP_NON_SCALAR_RETURN` | `1004` | Returning any `Pnp*View` or `Pnp*Column` | Views borrow JS `ArrayBuffer` storage for a single call; returning a view cannot express ownership or safe lifetime. |
 | `PNP_UNSUPPORTED_TYPE` | `1005` | `int`, `long`, `size_t`, arbitrary structs, `void` parameters | Non-fixed-width C types vary across LP64, LLP64, and console ABIs, making JS/TypedArray mappings ambiguous. Always use fixed-width `stdint.h` types or `Pnp*View`. |
 | `PNP_DUPLICATE_EXPORT` | `1006` | Repeated `PNP_EXPORT` name | Symbol names must be unique within a module (and across modules at link/compile time). |
 | `PNP_STATIC_EXPORT` | `1007` | `static` before or after `PNP_EXPORT` | Internal linkage prevents generated thunk code from referencing the function. |
@@ -106,6 +124,7 @@ Every call from JS enters `js_c_module_call` in [js_bindings_c_modules.c](file:/
   - `byteOffset <= bufferByteLength` and `byteLength <= bufferByteLength - byteOffset` (`RangeError`).
   - Element count fits in `uint32_t` (`count <= UINT32_MAX`, `RangeError`).
 - **Empty views:** when `byteLength == 0`, the runtime sets `length = 0` and points `data` at an 8-byte aligned internal sentinel buffer (`k_empty_view_sentinel`) rather than `NULL`, avoiding null-pointer UB inside C loops or helpers.
+- **Columns:** the argument must be an object, and `offset`, `stride` and `length` must be integer numbers in `uint32_t` range with `stride >= 1` (`TypeError` for a non-number, otherwise `RangeError`). `data` is checked like a view of the column's element type. Unless `length` is 0, `offset + (length - 1) * stride` must be below the element count of `data` (`RangeError`), computed so that it cannot overflow. An empty column gets the same sentinel pointer as an empty view. The host reads these properties before it uses any argument's buffer, so a getter cannot detach a buffer already checked.
 - **Integer and boolean scalar checks:**
   - `bool`: requires a strict JS boolean (`JS_IsBool`, otherwise `TypeError`).
   - `float` / `double`: requires a JS number (`JS_IsNumber`, otherwise `TypeError`).
@@ -153,8 +172,8 @@ A *filter kernel* is an exported C function that `where()` can run. `defineFilte
 PNP_EXPORT uint32_t within_hex_distance(
   PnpMutableUint32View selected,
   uint32_t count,
-  PnpInt32View q,
-  PnpInt32View r,
+  PnpInt32Column q,
+  PnpInt32Column r,
   int32_t center_q,
   int32_t center_r,
   int32_t max_distance
@@ -168,8 +187,8 @@ PNP_EXPORT uint32_t within_hex_distance(
     if (row >= q.length || row >= r.length) {
       continue;
     }
-    const int64_t dq = (int64_t)q.data[row] - center_q;
-    const int64_t dr = (int64_t)r.data[row] - center_r;
+    const int64_t dq = (int64_t)q.data[row * q.stride] - center_q;
+    const int64_t dr = (int64_t)r.data[row * r.stride] - center_r;
     const int64_t ds = -dq - dr;
     const int64_t distance = ((dq < 0 ? -dq : dq) + (dr < 0 ? -dr : dr) + (ds < 0 ? -ds : ds)) / 2;
     if (distance <= max_distance) {
@@ -189,21 +208,36 @@ const withinHexDistance = defineFilter(within_hex_distance);
 const near = units.where(({ hex }) => withinHexDistance(hex.q, hex.r, 2, -1, 3));
 ```
 
-The filter's arguments follow the kernel's parameters after `selected` and `count`: a column reference for each view, and a value for each scalar. `defineFilter` checks these types, including each column's element type.
+The filter's arguments follow the kernel's parameters after `selected` and `count`: a column reference for each column struct, and a value for each scalar. `defineFilter` checks these types, including each column's element type. The same kernel filters a scalar field such as `hex.q` and a component of a composite one such as `transform.position.x`; only the stride differs.
 
 ### The kernel contract
 
 - **Signature:** the first two parameters are `PnpMutableUint32View selected` and `uint32_t count`, and the result is `uint32_t`.
 - **Input:** `selected[0..count)` holds candidate row numbers in ascending order.
 - **Output:** move the rows that pass to the front of `selected`, **in the same order**, and return how many there are. Returning more than `count` throws.
-- **Columns are read-only.** Declare them as const views (`PnpFloat32View`, not `PnpMutableFloat32View`). `defineFilter` rejects mutable views as a type error. Writes would skip change tracking and could change what other filters see.
-- **Columns are whole archetype buffers**, at least as long as the archetype's live row count and usually longer. Only the rows listed in `selected` are live entities. Bounds-check each row against every view you index.
-- **One stride-1 element per row.** Match the field: `f32` is `PnpFloat32View`, `u32` and `handle` are `PnpUint32View`, `i32` is `PnpInt32View`, `entityRef` is `PnpFloat64View`. Composite, `bool` and `managed` fields cannot be passed.
-- **No state between calls.** A kernel runs at most once per archetype per traversal, or with a single row for `get()`. It is skipped when no candidates are left, and for archetypes lacking a filtered component. Do not keep `data` pointers, and do not assume two views are distinct.
+- **Take columns, not views.** `defineFilter` rejects `Pnp*View` parameters after `selected` as a type error, mutable or not. Columns are read-only, since writes would skip change tracking and could change what other filters see.
+- **Row `i` is `data[i * stride]`.** Always multiply by `stride`: it is 1 for a scalar field, 3 for a component of a `vec3` and 16 for a matrix translation. A kernel on a hot path may give stride 1 its own loop, as the built-ins do.
+- **`length` is the archetype's live row count.** Only the rows listed in `selected` are candidates. Bounds-check each row against every column you index.
+- **Match the element type:** `f32` fields and every component of `vec2`, `vec3`, `vec4`, `quat`, `color` and `mat4` are `PnpFloat32Column`; `u32` and `handle` are `PnpUint32Column`; `i32` is `PnpInt32Column`; `entityRef` is `PnpFloat64Column`. `bool` and `managed` fields cannot be passed.
+- **No state between calls.** A kernel runs at most once per archetype per traversal, or with a single row for `get()`. It is skipped when no candidates are left, and for archetypes lacking a filtered component. Do not keep `data` pointers, and do not assume two columns are distinct: `position.x` and `position.y` share a buffer.
 
-The host validates views and scalars on each call as described above. It does not check the ordering or read-only rules.
+The host validates columns and scalars on each call as described above. It does not check the ordering rule.
 
-A function written in TypeScript with the same signature also works, taking `ReadonlyFloat32Array` and the like from `partsandpatterns/ecs`. It needs no host, which helps in tests, but it is interpreted per row and gains little over a loop.
+A function written in TypeScript with the same signature also works, taking `Float32Column` and the like from `partsandpatterns/ecs`. Row `i` is `column.data[column.offset + i * column.stride]`. The column objects are reused from one archetype to the next, so do not keep them. Such a kernel needs no host, which helps in tests, but it is interpreted per row and gains little over a loop.
+
+```ts
+import type { Float32Column } from "partsandpatterns/ecs";
+import { defineFilter } from "partsandpatterns/math";
+
+const above = defineFilter((selected: Uint32Array, count: number, values: Float32Column, limit: number) => {
+  let kept = 0;
+  for (let i = 0; i < count; i++) {
+    const row = selected[i]!;
+    if (values.data[values.offset + row * values.stride]! > limit) selected[kept++] = row;
+  }
+  return kept;
+});
+```
 
 ---
 
