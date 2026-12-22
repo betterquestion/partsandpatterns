@@ -56,9 +56,16 @@ const values = new Float32Array([25 - 0.000002, 25, 25 + 0.000002, -Infinity, In
 const healthViews = new Map([[health, values]]);
 const limits = [25, 0, NaN, Infinity, -Infinity].map(limit => ({
   rows: run([lessThan(health, limit)], values.length, healthViews),
-  expected: reference(values.length, i => values[i] < Math.fround(limit))
+  expected: reference(values.length, i => values[i] < limit)
 }));
-const rounded = run([lessThan(health, 0.1)], 1, new Map([[health, new Float32Array([0.1])]]));
+// Neither 0.7 nor 0.1 is exact in f32: one rounds below the limit and one above it.
+const inexact = [0.7, 0.1].map(limit => {
+  const stored = new Float32Array([limit]);
+  return {
+    rows: run([lessThan(health, limit)], 1, new Map([[health, stored]])),
+    expected: reference(1, i => stored[i] < limit)
+  };
+});
 
 // Boundaries of withinCircle.
 const px = new Float32Array([3, 5, 5.000001, 0, NaN, 0, Infinity, -Infinity, -3]);
@@ -146,7 +153,7 @@ const errors = {
 };
 
 console.log("RESULT:" + JSON.stringify({
-  limits, rounded, circles, random: randomCases, all, none, empty, contract, errors
+  limits, inexact, circles, random: randomCases, all, none, empty, contract, errors
 }));
 `;
 
@@ -191,7 +198,7 @@ describe("filter kernels in the embedded host", () => {
       const line = run.stdout.split("\n").find(l => l.startsWith("RESULT:"))!;
       const data = JSON.parse(line.slice("RESULT:".length)) as {
         limits: Compared[],
-        rounded: number[],
+        inexact: Compared[],
         circles: Compared[],
         random: Compared[],
         all: number,
@@ -201,11 +208,11 @@ describe("filter kernels in the embedded host", () => {
         errors: Record<string, string>
       };
 
-      for(const { rows, expected } of [...data.limits, ...data.circles, ...data.random]) {
+      for(const { rows, expected } of [...data.limits, ...data.inexact, ...data.circles, ...data.random]) {
         expect(rows).toEqual(expected);
       }
       expect(data.limits.map(c => c.rows)).toEqual([[0, 3, 6, 7], [3], [], [0, 1, 2, 3, 6, 7], []]);
-      expect(data.rounded).toEqual([]);
+      expect(data.inexact.map(c => c.rows)).toEqual([[0], []]);
       expect(data.circles.map(c => c.rows)).toEqual([[0, 1, 3, 8], [3], [], [], [0, 1, 2, 3, 6, 7, 8], []]);
       for(const { rows } of data.random) {
         expect(rows.length).toBeGreaterThan(0);

@@ -7,12 +7,13 @@
 
 #define BUILTIN_MODULE_ID "partsandpatterns:filters"
 
-static uint32_t less_than(PnpMutableUint32View selected, uint32_t count, PnpFloat32View values, float limit) {
+/* Compared in double, like the same condition written in TypeScript. */
+static uint32_t less_than(PnpMutableUint32View selected, uint32_t count, PnpFloat32View values, double limit) {
   if (count > selected.length) count = selected.length;
   uint32_t kept = 0;
   for (uint32_t i = 0; i < count; i++) {
     const uint32_t row = selected.data[i];
-    if (row < values.length && values.data[row] < limit) selected.data[kept++] = row;
+    if (row < values.length && (double)values.data[row] < limit) selected.data[kept++] = row;
   }
   return kept;
 }
@@ -49,7 +50,7 @@ static PnpFloat32View f32_arg(const PnpArg *args, uint32_t index) {
 }
 
 static void less_than_thunk(const PnpArg *args, PnpArg *ret) {
-  ret->u32 = less_than(selected_arg(args), args[1].u32, f32_arg(args, 2), args[3].f32);
+  ret->u32 = less_than(selected_arg(args), args[1].u32, f32_arg(args, 2), args[3].f64);
 }
 
 static void within_circle_thunk(const PnpArg *args, PnpArg *ret) {
@@ -60,7 +61,7 @@ static void within_circle_thunk(const PnpArg *args, PnpArg *ret) {
 }
 
 static const uint8_t less_than_params[] = {
-  PNP_TYPE_MUT_U32_VIEW, PNP_TYPE_U32, PNP_TYPE_F32_VIEW, PNP_TYPE_F32
+  PNP_TYPE_MUT_U32_VIEW, PNP_TYPE_U32, PNP_TYPE_F32_VIEW, PNP_TYPE_F64
 };
 
 static const uint8_t within_circle_params[] = {

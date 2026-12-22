@@ -154,6 +154,15 @@ describe("built-in filters without a host", () => {
     expect(() => untypedCircle(health, armor, [0, 0], 1)).toThrow(/withinCircle\(\) only supports f32 columns/);
   });
 
+  test("reject a negative radius", () => {
+    const x = columnRef("f32", "position.x");
+    for(const radius of [-1, -Infinity]) {
+      expect(() => withinCircle(x, x, [0, 0], radius)).toThrow(RangeError);
+      expect(() => withinCircle(x, x, [0, 0], radius)).toThrow(/radius must not be negative/);
+    }
+    expect(withinCircle(x, x, [0, 0], 0).columns.length).toBe(2);
+  });
+
   test("fail clearly when used, not when imported or described", () => {
     const global = globalThis as { __partsAndPatternsHost?: unknown };
     const previous = global.__partsAndPatternsHost;

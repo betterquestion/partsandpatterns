@@ -50,13 +50,16 @@ function requireFloat32Column(filter: string, ref: ColumnRef): void {
   }
 }
 
-/** Rows where `value < limit`, with `limit` rounded to f32. NaN never matches. */
+/** Rows where `value < limit`, compared in double as in TypeScript. NaN never matches. */
 export function lessThan(values: ColumnRef<"f32", 1>, limit: number): FilterDescriptor {
   requireFloat32Column("lessThan", values);
   return lessThanFilter(values, limit);
 }
 
-/** Rows whose point is inside the circle or on its edge. NaN never matches. */
+/**
+ * Rows whose point is inside the circle or on its edge. NaN never matches. `center` and
+ * `radius` are read now, not when rows are filtered. A negative radius throws.
+ */
 export function withinCircle(
   x: ColumnRef<"f32", 1>,
   y: ColumnRef<"f32", 1>,
@@ -65,5 +68,8 @@ export function withinCircle(
 ): FilterDescriptor {
   requireFloat32Column("withinCircle", x);
   requireFloat32Column("withinCircle", y);
+  if(radius < 0) {
+    throw new RangeError(`withinCircle() radius must not be negative, got ${radius}.`);
+  }
   return withinCircleFilter(x, y, readVec2X(center), readVec2Y(center), radius);
 }
