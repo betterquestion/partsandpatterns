@@ -65,6 +65,27 @@ function createFixtureRepo(options: { includeLicense?: boolean } = {}): {
     "utf8"
   );
 
+  mkdirSync(join(dir, "packages/core/bin"));
+  cpSync(join(repoRoot, "packages/core/bin/pnp-c-mapper.mjs"), join(dir, "packages/core/bin/pnp-c-mapper.mjs"));
+  mkdirSync(join(dir, "packages/native/include"));
+  for(const header of ["partsandpatterns.h", "partsandpatterns_c_abi.h"]) {
+    cpSync(join(repoRoot, "packages/native/include", header), join(dir, "packages/native/include", header));
+  }
+  const build = join(dir, "packages/native/build");
+  for(const archive of ["libpartsandpatterns-host-static.a", "libhost-services.a", "_deps/libqjs.a"]) {
+    writeFileSync(join(build, archive), archive);
+  }
+  const libc = readFileSync("/proc/self/maps", "utf8").match(/\/\S*\/libc\.so\.6/)?.[0];
+  writeFileSync(join(build, "build.ninja"), [
+    "build other: RULE",
+    "  LINK_LIBRARIES = -lwrong",
+    "build partsandpatterns-host: RULE main.o",
+    "  LINK_FLAGS = -pthread -Wl,--dependency-file=link.d",
+    `  LINK_LIBRARIES = libhost-services.a  _deps/libqjs.a  ${libc}  -lm  -lgcc_s_asneeded`,
+    "",
+    ""
+  ].join("\n"));
+
   const corePkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8")) as {
     name: string,
     version: string
@@ -130,11 +151,25 @@ describe("scripts/pack-linux", () => {
       const archivedPkg = JSON.parse(readTarEntry(archivePath, "package/package.json").toString("utf8")) as {
         name: string,
         license: string,
-        dependencies: Record<string, string>
+        dependencies: Record<string, string>,
+        typescript: { contentMapper: { exec: string[] } }
       };
       expect(archivedPkg.name).toBe("partsandpatterns");
       expect(archivedPkg.license).toBe("MIT");
       expect(archivedPkg.dependencies.esbuild).toBeTruthy();
+
+      // What importing C modules needs.
+      expect(readTarEntry(archivePath, join("package", archivedPkg.typescript.contentMapper.exec[1]!)).length).toBeGreaterThan(0);
+      for(const header of ["partsandpatterns.h", "partsandpatterns_c_abi.h"]) {
+        expect(readTarEntry(archivePath, "package/native-runtime/include/" + header).length).toBeGreaterThan(0);
+      }
+      for(const archive of ["libpartsandpatterns-host-static.a", "libhost-services.a", "libqjs.a"]) {
+        expect(readTarEntry(archivePath, "package/native-runtime/build/" + archive).toString()).toContain(archive);
+      }
+      expect(JSON.parse(readTarEntry(archivePath, "package/native-runtime/build/link.json").toString())).toEqual({
+        linkFlags: ["-pthread"],
+        linkLibraries: ["libhost-services.a", "libqjs.a", "-l:libc.so.6", "-lm"]
+      });
 
       for(const notice of [
         "package/third-party/QuickJS-NG.txt",

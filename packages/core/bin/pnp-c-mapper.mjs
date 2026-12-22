@@ -7,10 +7,11 @@ const entryPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", 
 
 async function main() {
   let mod;
-  if(process.features?.typescript) {
+  // Node does not strip types from files under node_modules.
+  if(process.features?.typescript && !/[\\/]node_modules[\\/]/.test(entryPath)) {
     mod = await import("../src/cli/c-content-mapper.ts");
   } else {
-    // Fallback for Node versions without built-in TypeScript type stripping.
+    // Installed packages, and Node versions without built-in TypeScript type stripping.
     const require = createRequire(import.meta.url);
     const { buildSync } = require("esbuild");
     const bundled = buildSync({

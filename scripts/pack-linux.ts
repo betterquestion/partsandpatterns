@@ -1,6 +1,6 @@
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import core from "../packages/core/package.json";
 import { assertNativeHostBuilt, getNativeArtifactManifest } from "../packages/native/src/index.ts";
 
@@ -13,11 +13,49 @@ if(process.platform !== "linux" || process.arch !== "x64" || manifest?.platform 
   throw new Error("Run BUILD_TYPE=Release bun run build:native on Linux x64 before packing.");
 }
 
+/**
+ * Stages what linking a host with a game's C modules needs: the static archives, and link.json
+ * with the flags and libraries that CMake linked the host with.
+ */
+async function stageStaticHost(target: string): Promise<void> {
+  const build = join(root, "packages/native/build");
+  const rule = /^build partsandpatterns-host:.*\n((?:[ \t].*\n)+)/m.exec(readFileSync(join(build, "build.ninja"), "utf8"))?.[1];
+  if(!rule) throw new Error("Could not find how the native host is linked.");
+  function tokens(name: string): string[] {
+    return (new RegExp(`^ *${name} = (.*)$`, "m").exec(rule!)?.[1] ?? "").split(/\s+/).filter(Boolean);
+  }
+
+  const archives = ["libpartsandpatterns-host-static.a"];
+  const linkLibraries: string[] = [];
+  for(const library of tokens("LINK_LIBRARIES")) {
+    if(library.startsWith("-lgcc")) continue; // named by the local compiler, which adds its own
+    if(library.startsWith("-")) {
+      linkLibraries.push(library);
+    } else if(isAbsolute(library)) {
+      // The exact library the host loads is always installed. Development packages may not be.
+      const dynamic = Bun.spawnSync(["readelf", "-d", library]).stdout.toString();
+      const soname = /\(SONAME\).*\[(.+)\]/.exec(dynamic)?.[1];
+      if(!soname) throw new Error(`Could not read the shared library name of ${library}.`);
+      linkLibraries.push(`-l:${soname}`);
+    } else {
+      archives.push(library);
+      linkLibraries.push(basename(library));
+    }
+  }
+  for(const archive of archives) cpSync(join(build, archive), join(target, basename(archive)));
+  await Bun.write(join(target, "link.json"), JSON.stringify({
+    linkFlags: tokens("LINK_FLAGS").filter(flag => !flag.startsWith("-Wl,--dependency-file=")),
+    linkLibraries
+  }, null, 2) + "\n");
+}
+
 const stage = mkdtempSync(join(tmpdir(), "partsandpatterns-pack-"));
 try {
   const runtime = join(stage, "native-runtime");
   mkdirSync(join(runtime, "src"), { recursive: true });
   mkdirSync(join(runtime, "dist"));
+  mkdirSync(join(runtime, "include"));
+  mkdirSync(join(runtime, "build"));
   mkdirSync(join(stage, "third-party"));
   mkdirSync(join(stage, "bin"));
   mkdirSync(output, { recursive: true });
@@ -36,6 +74,11 @@ try {
   cpSync(join(root, "packages/native/src/index.ts"), join(runtime, "src/index.ts"));
   cpSync(assertNativeHostBuilt(), join(runtime, "dist", manifest.binary));
   cpSync(join(root, "packages/native/dist/artifact.json"), join(runtime, "dist/artifact.json"));
+  for(const header of ["partsandpatterns.h", "partsandpatterns_c_abi.h"]) {
+    cpSync(join(root, "packages/native/include", header), join(runtime, "include", header));
+  }
+  await stageStaticHost(join(runtime, "build"));
+  cpSync(join(root, "packages/core/bin/pnp-c-mapper.mjs"), join(stage, "bin/pnp-c-mapper.mjs"));
   cpSync(join(root, "LICENSE"), join(stage, "LICENSE"));
   cpSync(join(root, "packages/native/LICENSE-FSR1.txt"), join(stage, "third-party/FSR1.txt"));
 
@@ -60,6 +103,7 @@ try {
     type: core.type,
     bin: { partsandpatterns: "./bin/partsandpatterns" },
     exports: core.exports,
+    typescript: core.typescript,
     imports: { "#native-host": "./native-runtime/src/index.ts" },
     dependencies: {
       esbuild: core.dependencies.esbuild,

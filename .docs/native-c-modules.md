@@ -308,7 +308,9 @@ There is **no runtime C compilation** anywhere in the native host or exported ga
 - **Release / Static & Console Targets (`partsandpatterns build`):**
   - `compileCModulesStaticObjects()` compiles each `.c` file and a generated `"static"` thunk (`pnp_get_static_exports`) into `.o` object files (under `.pp-build-*/c-obj`).
   - The native host provides a weak default `pnp_get_static_exports` returning `0` / `NULL` ([c_static_default.c](file:///home/jack/.t3/projects/tsdl/packages/native/src/c_static_default.c)) and builds `libpartsandpatterns-host-static.a`.
-  - Linking the compiled `.o` objects (including `pnp_c_static_thunk.o`) with `libpartsandpatterns-host-static.a` overrides the weak symbol so static and console targets execute imported C modules with no dynamic loader and no runtime compilation. (Currently `partsandpatterns build` emits the `.o` objects and warns that linking them into the exported executable is an explicit native link step.)
+  - Linking the compiled `.o` objects (including `pnp_c_static_thunk.o`) with `libpartsandpatterns-host-static.a` overrides the weak symbol so static and console targets execute imported C modules with no dynamic loader and no runtime compilation.
+
+The Linux x64 release package includes the headers, the static host archives and the content mapper. Importing C modules from an installed package needs a C compiler for `run` and `dev`, and also a C++ compiler for `build`.
 
 ### Exercised Toolchains
 
